@@ -38,17 +38,38 @@ struct RecognitionBenchmark {
             print("单帧一次交互、失焦、未命中、动画跳过与取消检查通过")
         }
 
-        let filter = PickNameFilter(enabled: true, ignoredKeywords: "矿石, 蘑菇")
+        let resources = URL(fileURLWithPath: CommandLine.arguments[1])
+        let rules = try PickNameRules(resources: resources)
+        let filter = PickNameFilter(enabled: true, rules: rules, ignoredKeywords: "矿石, 蘑菇")
         guard filter.decide("日落果").shouldPick else { fatalError("普通物品被名称过滤拦截") }
         guard !filter.decide("铁矿石").shouldPick else { fatalError("忽略关键词未生效") }
         guard !filter.decide("长时间").shouldPick else { fatalError("内置排除词未生效") }
         guard filter.decide("盐").shouldPick, !filter.decide("石").shouldPick else { fatalError("单字物品过滤异常") }
-        let flowerFilter = PickNameFilter(enabled: true, ignoredKeywords: "风车菊")
+        guard !filter.decide("| 烹饪 .").shouldPick, !filter.decide("进入[靶场").shouldPick,
+              filter.decide("烹饪食材").shouldPick else { fatalError("默认黑名单或 OCR 清理判断异常") }
+        let blacklistOverrides = PickNameFilter(enabled: true, rules: rules, ignoredKeywords: "烹饪", excludedNames: "薄荷",
+                                                allowedNames: "烹饪；长时间")
+        guard blacklistOverrides.decide("烹饪", isExcludedIcon: true).shouldPick,
+              !blacklistOverrides.decide("薄荷").shouldPick, !blacklistOverrides.decide("长时间").shouldPick else {
+            fatalError("黑名单的允许项、排除项优先级异常")
+        }
+        let flowerFilter = PickNameFilter(enabled: true, rules: rules, ignoredKeywords: "风车菊")
         guard !flowerFilter.decide("风车菊").shouldPick, !flowerFilter.decide("车菊").shouldPick,
               flowerFilter.decide("甜甜花").shouldPick, flowerFilter.decide("小车菊").shouldPick else {
             fatalError("漏读首字过滤范围不正确")
         }
-        print("物品名称过滤检查通过")
+        let whitelist = PickNameFilter(enabled: true, mode: .whitelist, rules: rules, allowedNames: "测试物品")
+        let excludeName = PickNameFilter(enabled: true, mode: .whitelist, rules: rules, excludedNames: "金蕨")
+        let excludeOCR = PickNameFilter(enabled: true, mode: .whitelist, rules: rules, excludedNames: "金厥")
+        guard whitelist.decide("薄荷").shouldPick, whitelist.decide("测试物品").shouldPick,
+              !whitelist.decide("烹饪").shouldPick, !whitelist.decide("薄荷", isExcludedIcon: true).shouldPick,
+              whitelist.decide("金厥").reason.contains("金蕨"), !whitelist.decide("金小厥").shouldPick,
+              !excludeName.decide("金蕨").shouldPick, !excludeName.decide("金厥").shouldPick, !excludeOCR.decide("金厥").shouldPick else {
+            fatalError("白名单的精确匹配、模糊匹配或排除优先级异常")
+        }
+        guard !PickNameFilter(enabled: true, rules: nil).decide("薄荷").shouldPick,
+              PickNameFilter(enabled: false, rules: nil).decide(nil).shouldPick else { fatalError("名单不可用时的判断异常") }
+        print("原版黑白名单、单字模糊规则与自定义过滤检查通过")
 
         let textWidth = 1920
         let textHeight = 1080
@@ -71,7 +92,6 @@ struct RecognitionBenchmark {
         guard ocrResult.text.contains("薄荷") else { fatalError("中文物品名称 OCR 未命中: \(ocrResult.text)") }
         print("中文物品名称 OCR 检查通过")
 
-        let resources = URL(fileURLWithPath: CommandLine.arguments[1])
         let template = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithURL(resources.appending(path: "F.png") as CFURL, nil)!, 0, nil)!
         var templatePixels = [UInt8](repeating: 0, count: template.width * template.height)
         templatePixels.withUnsafeMutableBytes { buffer in

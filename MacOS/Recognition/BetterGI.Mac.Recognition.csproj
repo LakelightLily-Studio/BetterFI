@@ -8,8 +8,14 @@
   <ItemGroup>
     <PackageReference Include="OpenCvSharp4" Version="4.11.0.20250507" />
     <PackageReference Include="Sdcb.OpenCvSharp4.mini.runtime.osx-arm64" Version="4.11.0.34" />
+    <PackageReference Include="BetterGI.Assets.Other" Version="[$(BetterGIPickAssetsVersion)]" ExcludeAssets="all"
+                      GeneratePathProperty="true" Condition="'$(BetterGIPickAssetsVersion)' != ''" />
     <Compile Include="../../BetterGenshinImpact/Core/Recognition/OpenCv/TemplateMatch/TemplateMatchHelper.cs" Link="Shared/TemplateMatchHelper.cs" />
     <Compile Include="../../BetterGenshinImpact/Core/Recognition/OpenCv/TemplateMatch/TemplateMatchNormalizer.cs" Link="Shared/TemplateMatchNormalizer.cs" />
     <Compile Include="../../BetterGenshinImpact/Core/Recognition/OpenCv/TemplateMatch/SubPixMatch.cs" Link="Shared/SubPixMatch.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(PkgBetterGI_Assets_Other)' != ''">
+    <None Include="$(PkgBetterGI_Assets_Other)/contentFiles/any/any/Assets/Config/Pick/default_pick_*_lists.json"
+          TargetPath="PickRules/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

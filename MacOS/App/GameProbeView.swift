@@ -3,6 +3,7 @@ import SwiftUI
 /// 显示自动拾取状态、截图预览和手动诊断入口。
 struct GameProbeView: View {
     @Bindable var model: GameProbeModel
+    @State private var showsPickRules = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -30,10 +31,11 @@ struct GameProbeView: View {
             HStack(spacing: 12) {
                 Toggle("跳过对话/设置交互", isOn: $model.skipNonPickIcons)
                 Toggle("按物品名称过滤", isOn: $model.nameFilterEnabled)
-                TextField("忽略关键词，逗号分隔", text: $model.ignoredKeywords)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(minWidth: 220)
+                Button("名单设置…", action: showPickRules)
                     .disabled(!model.nameFilterEnabled)
+                    .popover(isPresented: $showsPickRules) {
+                        PickFilterSettingsView(model: model)
+                    }
                 Spacer()
                 Text(model.lastItemName.isEmpty ? model.lastPickDecision : "最近物品：\(model.lastItemName)")
                     .foregroundStyle(.secondary)
@@ -87,5 +89,9 @@ struct GameProbeView: View {
         .padding(22)
         .frame(minWidth: 680, minHeight: 440)
         .task { model.refreshPermissions() }
+    }
+
+    private func showPickRules() {
+        showsPickRules = true
     }
 }

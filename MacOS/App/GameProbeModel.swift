@@ -15,11 +15,17 @@ final class GameProbeModel {
     private(set) var lastItemName = ""
     private(set) var lastPickDecision = ""
     var nameFilterEnabled = false
+    var pickFilterMode: PickNameFilter.Mode = .blacklist
     var ignoredKeywords = ""
+    var blacklistExcludedNames = ""
+    var blacklistAllowedNames = ""
+    var whitelistExcludedNames = ""
+    var whitelistAllowedNames = ""
     var skipNonPickIcons = true
     private var operation: Task<Void, Never>?
     private let recognizer = PickPromptRecognizer()
     private let itemNameRecognizer = ItemNameRecognizer()
+    private let pickNameRules = Bundle.main.resourceURL.flatMap { try? PickNameRules(resources: $0) }
     var isBusy: Bool { operation != nil }
 
     func refreshPermissions() {
@@ -133,14 +139,16 @@ final class GameProbeModel {
                 self.status = "未识别到 F 提示（最高匹配度 \(score)）。"
                 return
             }
-            if match.isExcludedIcon {
-                self.status = "识别到 F（匹配度 \(score)），图标属于对话或设置类交互。"
+            if let decision = self.nameFilter.decisionWithoutName(isExcludedIcon: match.isExcludedIcon), !decision.shouldPick {
+                self.lastItemName = ""
+                self.lastPickDecision = decision.reason
+                self.status = "识别到 F（匹配度 \(score)）。\(decision.reason)"
                 return
             }
             let name = try await self.readItemName(match: match)
-            let decision = self.nameFilter.decide(name)
+            let decision = self.nameFilter.decide(name, isExcludedIcon: match.isExcludedIcon)
             self.lastPickDecision = decision.reason
-            self.status = "识别到 F（匹配度 \(score)），物品名称：\(name ?? "未识别")。"
+            self.status = "识别到 F（匹配度 \(score)），物品名称：\(name ?? "未识别")。\(decision.reason)"
         }
     }
 
@@ -174,7 +182,11 @@ final class GameProbeModel {
     }
 
     private var nameFilter: PickNameFilter {
-        PickNameFilter(enabled: nameFilterEnabled, ignoredKeywords: ignoredKeywords)
+        let isBlacklist = pickFilterMode == .blacklist
+        return PickNameFilter(enabled: nameFilterEnabled, mode: pickFilterMode, rules: pickNameRules,
+                              skipNonPickIcons: skipNonPickIcons, ignoredKeywords: isBlacklist ? ignoredKeywords : "",
+                              excludedNames: isBlacklist ? blacklistExcludedNames : whitelistExcludedNames,
+                              allowedNames: isBlacklist ? blacklistAllowedNames : whitelistAllowedNames)
     }
 
     private func readItemName(match: PickPrompt) async throws -> String? {
@@ -187,12 +199,14 @@ final class GameProbeModel {
     }
 
     private func evaluatePick(match: PickPrompt) async throws -> PickDecision {
-        if skipNonPickIcons && match.isExcludedIcon {
-            return .skip("检测到对话或设置类图标，已跳过")
+        let filter = nameFilter
+        if let decision = filter.decisionWithoutName(isExcludedIcon: match.isExcludedIcon) {
+            lastItemName = ""
+            lastPickDecision = decision.reason
+            return decision
         }
-        guard nameFilterEnabled else { return .pick("名称过滤已关闭") }
         let name = try await readItemName(match: match)
-        let decision = nameFilter.decide(name)
+        let decision = nameFilter.decide(name, isExcludedIcon: match.isExcludedIcon)
         lastPickDecision = decision.reason
         return decision
     }

@@ -27,7 +27,16 @@ xcrun swiftc -parse-as-library -swift-version 6 -O -target arm64-apple-macosx14.
     "$project_dir"/App/*.swift -o "$contents/MacOS/BetterGI Mac"
 cp "$project_dir/App/Info.plist" "$contents/Info.plist"
 
-codesign --force --sign - "$staging/BetterGI Mac.app"
+identity="BetterGI Local Development"
+keychain="$HOME/Library/Keychains/BetterGI-Mac-Signing.keychain-db"
+password_file="$HOME/Library/Application Support/BetterGI Mac Signing/keychain-password"
+if [[ -f "$keychain" && -f "$password_file" ]]; then
+    security unlock-keychain -p "$(<"$password_file")" "$keychain"
+    codesign --force --sign "$identity" "$staging/BetterGI Mac.app"
+else
+    printf '提示：未找到固定签名身份，本次使用临时签名。运行 zsh MacOS/setup-signing.sh 可避免重复授权。\n' >&2
+    codesign --force --sign - "$staging/BetterGI Mac.app"
+fi
 codesign --verify --strict "$staging/BetterGI Mac.app"
 if [[ -d "$bundle" ]]; then
     rm -r -- "$bundle"

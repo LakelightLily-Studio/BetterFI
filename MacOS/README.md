@@ -4,6 +4,14 @@
 
 ## 构建
 
+首次构建前运行一次固定签名设置：
+
+```zsh
+zsh MacOS/setup-signing.sh
+```
+
+脚本会在本机创建只用于开发构建的 `BetterGI Local Development` 证书和独立钥匙串，构建脚本随后自动使用它。macOS 首次仍会要求为「屏幕录制」和「辅助功能」授权；同一路径、同一 Bundle ID 的后续重建会沿用同一个 designated requirement，通常不需要重复授权。
+
 安装 .NET 10 SDK 与支持 Swift 6 的 Xcode，然后在仓库根目录执行：
 
 ```zsh

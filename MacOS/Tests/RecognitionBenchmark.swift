@@ -7,7 +7,7 @@ import ImageIO
 struct RecognitionBenchmark {
     @MainActor static func main() async throws {
         var presses = 0
-        let ready = PickPrompt(detected: true, score: 1, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1, isTransitioning: false)
+        let ready = PickPrompt(detected: true, score: 1, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1, isTransitioning: false, isExcludedIcon: false)
         let sent = try await PickFrameRunner.run(prompt: ready, isForeground: { true }) {
             presses += 1
         }
@@ -17,8 +17,8 @@ struct RecognitionBenchmark {
             presses += 1
         }
         guard !lostFocus, presses == 0 else { fatalError("失焦后继续交互") }
-        for prompt in [PickPrompt(detected: false, score: 0, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1, isTransitioning: false),
-                       PickPrompt(detected: true, score: 1, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1, isTransitioning: true)] {
+        for prompt in [PickPrompt(detected: false, score: 0, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1, isTransitioning: false, isExcludedIcon: false),
+                       PickPrompt(detected: true, score: 1, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1, isTransitioning: true, isExcludedIcon: false)] {
             _ = try await PickFrameRunner.run(prompt: prompt, isForeground: { true }) {
                 presses += 1
             }

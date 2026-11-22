@@ -9,6 +9,9 @@ try
     if (args is ["--stream", var streamTemplatePath])
     {
         using var streamTemplate = LoadGrayImage(streamTemplatePath);
+        var assetDirectory = Path.GetDirectoryName(streamTemplatePath) ?? ".";
+        using var settingsTemplate = LoadOptionalGrayImage(Path.Combine(assetDirectory, "icon_settings.png"));
+        using var chatTemplate = LoadOptionalGrayImage(Path.Combine(assetDirectory, "icon_option.png"));
         using var input = Console.OpenStandardInput();
         var header = new byte[8];
         var pixels = Array.Empty<byte>();
@@ -32,7 +35,7 @@ try
             input.ReadExactly(pixels);
             using var image = new Mat(height, width, MatType.CV_8UC1);
             Marshal.Copy(pixels, 0, image.Data, length);
-            Console.WriteLine(JsonSerializer.Serialize(MatchPrompt(image, streamTemplate), options));
+            Console.WriteLine(JsonSerializer.Serialize(MatchPrompt(image, streamTemplate, settingsTemplate, chatTemplate), options));
             Console.Out.Flush();
         }
     }
@@ -40,25 +43,39 @@ try
     if (args is ["--self-test", var fixturePath])
     {
         using var fixture = LoadGrayImage(fixturePath);
+        var fixtureDirectory = Path.GetDirectoryName(fixturePath) ?? ".";
+        using var settings = LoadOptionalGrayImage(Path.Combine(fixtureDirectory, "icon_settings.png"));
+        using var chat = LoadOptionalGrayImage(Path.Combine(fixtureDirectory, "icon_option.png"));
         using var frame = new Mat(new Size(1920, 1080), MatType.CV_8UC1, Scalar.Black);
         using (var target = new Mat(frame, new Rect(1100, 400, fixture.Width, fixture.Height)))
         {
             fixture.CopyTo(target);
         }
 
-        var match = MatchPrompt(frame, fixture);
+        var match = MatchPrompt(frame, fixture, settings, chat);
         if (!match.Detected || match.IsTransitioning || match.X != 1100 || match.Y != 400)
             throw new InvalidOperationException($"模板匹配结果异常：{match}");
 
+        if (settings is not null)
+        {
+            using var iconFrame = new Mat(new Size(1920, 1080), MatType.CV_8UC1, Scalar.Black);
+            using (var target = new Mat(iconFrame, new Rect(1100, 400, fixture.Width, fixture.Height)))
+                fixture.CopyTo(target);
+            using (var target = new Mat(iconFrame, new Rect(1160, 400, settings.Width, settings.Height)))
+                settings.CopyTo(target);
+            if (!MatchPrompt(iconFrame, fixture, settings, chat).IsExcludedIcon)
+                throw new InvalidOperationException("设置图标排除判断未生效。");
+        }
+
         using var resized = new Mat();
         Cv2.Resize(frame, resized, new Size(1280, 720), interpolation: InterpolationFlags.Area);
-        if (!MatchPrompt(resized, fixture).Detected)
+        if (!MatchPrompt(resized, fixture, settings, chat).Detected)
             throw new InvalidOperationException("缩小后的帧未识别模板。");
 
         using var narrowerFrame = new Mat(frame, new Rect(96, 0, 1728, 1080));
         using var windowFrame = new Mat();
         Cv2.CopyMakeBorder(narrowerFrame, windowFrame, 36, 0, 0, 0, BorderTypes.Constant, Scalar.Black);
-        var narrowerMatch = MatchPrompt(windowFrame, fixture);
+        var narrowerMatch = MatchPrompt(windowFrame, fixture, settings, chat);
         if (!narrowerMatch.Detected || Math.Abs(narrowerMatch.X - 1004) > 2 || Math.Abs(narrowerMatch.Y - 436) > 2)
             throw new InvalidOperationException($"带标题栏的 16:10 窗口匹配结果异常：{narrowerMatch}");
 
@@ -67,7 +84,7 @@ try
         {
             fixture.CopyTo(outside);
         }
-        if (MatchPrompt(frame, fixture).Detected)
+        if (MatchPrompt(frame, fixture, settings, chat).Detected)
             throw new InvalidOperationException("搜索区域之外的模板被误识别。");
 
         foreach (var row in new[] { 400, 470, 540, 610 })
@@ -75,7 +92,7 @@ try
             using var target = new Mat(frame, new Rect(1100, row, fixture.Width, fixture.Height));
             fixture.CopyTo(target);
         }
-        if (!MatchPrompt(frame, fixture).Detected)
+        if (!MatchPrompt(frame, fixture, settings, chat).Detected)
             throw new InvalidOperationException("多个 F 提示中未找到匹配项。");
 
         frame.SetTo(Scalar.Black);
@@ -86,7 +103,7 @@ try
             for (var column = -1; column <= 285; column++)
                 frame.Set(row, 1215 + column, (byte)Math.Clamp(255 - column * 255 / 284, 0, 255));
         }
-        if (!MatchPrompt(frame, fixture).IsTransitioning)
+        if (!MatchPrompt(frame, fixture, settings, chat).IsTransitioning)
             throw new InvalidOperationException("拾取列表动画判断未生效。");
 
         Console.WriteLine("模板命中、缩放与区域排除检查通过。");
@@ -108,7 +125,7 @@ catch (Exception exception)
 }
 
 /// <summary>以 Windows 拾取任务的 1080P 搜索区域和默认阈值检查 F 键提示。</summary>
-static PromptMatch MatchPrompt(Mat screenshot, Mat template)
+static PromptMatch MatchPrompt(Mat screenshot, Mat template, Mat? settingsTemplate = null, Mat? chatTemplate = null)
 {
     var aspect = screenshot.Width / (double)screenshot.Height;
     if (screenshot.Width < 800 || screenshot.Height < 450 || aspect is < 1.5 or > 1.82)
@@ -137,7 +154,10 @@ static PromptMatch MatchPrompt(Mat screenshot, Mat template)
 
     var confidence = double.IsFinite(score) ? Math.Clamp(score, -1, 1) : 0;
     var detected = confidence >= 0.8;
-    var transitioning = detected && IsPickListTransitioning(referenceFrame, position + region.Location, scale);
+    var promptPoint = position + region.Location;
+    var transitioning = detected && IsPickListTransitioning(referenceFrame, promptPoint, scale);
+    var excludedIcon = detected && HasNonPickIcon(referenceFrame, promptPoint, resizedTemplate.Height,
+        scale, settingsTemplate, chatTemplate);
     var imageScaleX = screenshot.Width / (double)size.Width;
     var imageScaleY = screenshot.Height / (double)size.Height;
     var promptX = position.X + region.X;
@@ -149,7 +169,34 @@ static PromptMatch MatchPrompt(Mat screenshot, Mat template)
         (int)Math.Round(promptX * imageScaleX), (int)Math.Round(promptY * imageScaleY),
         (int)Math.Round(textX * imageScaleX), (int)Math.Round(promptY * imageScaleY),
         Math.Max(1, (int)Math.Round(textWidth * imageScaleX)),
-        Math.Max(1, (int)Math.Round(textHeight * imageScaleY)), transitioning);
+        Math.Max(1, (int)Math.Round(textHeight * imageScaleY)), transitioning, excludedIcon);
+}
+
+/// <summary>检查 F 与物品名称之间的图标，识别对话和设置类交互。</summary>
+static bool HasNonPickIcon(Mat frame, Point prompt, int promptHeight, double scale,
+    Mat? settingsTemplate, Mat? chatTemplate)
+{
+    var left = prompt.X + (int)(60 * scale);
+    var width = (int)(55 * scale);
+    if (left < 0 || left + width > frame.Width || prompt.Y < 0 || prompt.Y + promptHeight > frame.Height)
+        return false;
+
+    using var iconArea = new Mat(frame, new Rect(left, prompt.Y, width, promptHeight));
+    return MatchesTemplate(iconArea, settingsTemplate, scale) || MatchesTemplate(iconArea, chatTemplate, scale);
+}
+
+/// <summary>在指定区域执行一次模板匹配，模板不存在时返回 false。</summary>
+static bool MatchesTemplate(Mat source, Mat? template, double scale)
+{
+    if (template is null || template.Empty())
+        return false;
+
+    using var resized = new Mat();
+    Cv2.Resize(template, resized, default, scale, scale, InterpolationFlags.Area);
+    if (resized.Width > source.Width || resized.Height > source.Height)
+        return false;
+    var (_, score) = TemplateMatchHelper.MatchTemplate(source, resized, TemplateMatchModes.CCoeffNormed);
+    return double.IsFinite(score) && score >= 0.8;
 }
 
 /// <summary>沿用 AutoPickTrigger 对文字区域顶部三行的 Sobel 梯度判断，跳过拾取中的动画。</summary>
@@ -176,6 +223,15 @@ static Mat LoadGrayImage(string path)
     throw new IOException($"无法读取图像：{path}");
 }
 
+/// <summary>读取可选的图标模板，资源缺失时返回 null。</summary>
+static Mat? LoadOptionalGrayImage(string path)
+{
+    if (!File.Exists(path))
+        return null;
+    var image = Cv2.ImRead(path, ImreadModes.Grayscale);
+    return image.Empty() ? null : image;
+}
+
 /// <summary>输出可供 macOS 客户端解析的识别结果，坐标使用原截图像素。</summary>
 internal readonly record struct PromptMatch(bool Detected, double Score, int X, int Y,
-    int TextX, int TextY, int TextWidth, int TextHeight, bool IsTransitioning);
+    int TextX, int TextY, int TextWidth, int TextHeight, bool IsTransitioning, bool IsExcludedIcon);

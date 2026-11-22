@@ -9,4 +9,5 @@ struct PickPrompt: Decodable, Sendable {
     let textWidth: Int
     let textHeight: Int
     let isTransitioning: Bool
+    let isExcludedIcon: Bool
 }

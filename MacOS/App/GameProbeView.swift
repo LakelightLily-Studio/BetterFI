@@ -28,6 +28,7 @@ struct GameProbeView: View {
                     .monospacedDigit()
             }
             HStack(spacing: 12) {
+                Toggle("跳过对话/设置交互", isOn: $model.skipNonPickIcons)
                 Toggle("按物品名称过滤", isOn: $model.nameFilterEnabled)
                 TextField("忽略关键词，逗号分隔", text: $model.ignoredKeywords)
                     .textFieldStyle(.roundedBorder)

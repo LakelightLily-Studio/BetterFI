@@ -16,6 +16,7 @@ final class GameProbeModel {
     private(set) var lastPickDecision = ""
     var nameFilterEnabled = false
     var ignoredKeywords = ""
+    var skipNonPickIcons = true
     private var operation: Task<Void, Never>?
     private let recognizer = PickPromptRecognizer()
     private let itemNameRecognizer = ItemNameRecognizer()
@@ -119,6 +120,10 @@ final class GameProbeModel {
                 self.status = "未识别到 F 提示（最高匹配度 \(score)）。"
                 return
             }
+            if match.isExcludedIcon {
+                self.status = "识别到 F（匹配度 \(score)），图标属于对话或设置类交互。"
+                return
+            }
             let name = try await self.readItemName(match: match)
             let decision = self.nameFilter.decide(name)
             self.lastPickDecision = decision.reason
@@ -173,6 +178,9 @@ final class GameProbeModel {
     }
 
     private func evaluatePick(match: PickPrompt) async throws -> PickDecision {
+        if skipNonPickIcons && match.isExcludedIcon {
+            return .skip("检测到对话或设置类图标，已跳过")
+        }
         guard nameFilterEnabled else { return .pick("名称过滤已关闭") }
         let name = try await readItemName(match: match)
         let decision = nameFilter.decide(name)

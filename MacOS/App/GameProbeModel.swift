@@ -12,8 +12,13 @@ final class GameProbeModel {
     private(set) var isAutoPicking = false
     private(set) var interactionCount = 0
     private(set) var recognitionMilliseconds = 0
+    private(set) var lastItemName = ""
+    private(set) var lastPickDecision = ""
+    var nameFilterEnabled = false
+    var ignoredKeywords = ""
     private var operation: Task<Void, Never>?
     private let recognizer = PickPromptRecognizer()
+    private let itemNameRecognizer = ItemNameRecognizer()
     var isBusy: Bool { operation != nil }
 
     func refreshPermissions() {
@@ -50,13 +55,19 @@ final class GameProbeModel {
                     self.status = "本帧识别耗时较长，等待新画面。"
                 } else if match.detected {
                     do {
+                        let decision = try await self.evaluatePick(match: match)
+                        guard decision.shouldPick else {
+                            self.status = decision.reason
+                            try await Task.sleep(for: .milliseconds(200))
+                            continue
+                        }
                         let sent = try await PickFrameRunner.run(prompt: match, isForeground: { PlayCoverGame.isForeground(app) }) {
-                            try await PlayCoverGame.tap(kVK_ANSI_F, in: app, holdDuration: .milliseconds(20))
+                            try await PlayCoverGame.tap(kVK_ANSI_F, in: app, holdDuration: .milliseconds(10))
                         }
                         if sent {
                             self.interactionCount += 1
                             self.status = "自动拾取运行中，已发送 \(self.interactionCount) 次交互。"
-                            try await Task.sleep(for: .milliseconds(20))
+                            try await Task.sleep(for: .milliseconds(10))
                             continue
                         } else if match.isTransitioning {
                             self.status = "拾取列表正在变化，等待下一帧。"
@@ -102,9 +113,16 @@ final class GameProbeModel {
             let score = match.score.formatted(.percent.precision(.fractionLength(0)))
             if match.isTransitioning {
                 self.status = "识别到 F，拾取列表正在变化。"
-            } else {
-                self.status = match.detected ? "识别到 F 提示（匹配度 \(score)）。" : "未识别到 F 提示（最高匹配度 \(score)）。"
+                return
             }
+            guard match.detected else {
+                self.status = "未识别到 F 提示（最高匹配度 \(score)）。"
+                return
+            }
+            let name = try await self.readItemName(match: match)
+            let decision = self.nameFilter.decide(name)
+            self.lastPickDecision = decision.reason
+            self.status = "识别到 F（匹配度 \(score)），物品名称：\(name ?? "未识别")。"
         }
     }
 
@@ -122,8 +140,13 @@ final class GameProbeModel {
                 self.status = "拾取列表正在变化，请稍后重试。"
                 return
             }
+            let decision = try await self.evaluatePick(match: match)
+            guard decision.shouldPick else {
+                self.status = decision.reason
+                return
+            }
 
-            try await PlayCoverGame.tap(kVK_ANSI_F, in: app)
+            try await PlayCoverGame.tap(kVK_ANSI_F, in: app, holdDuration: .milliseconds(10))
             self.status = "已发送 F，正在复查提示…"
             try await Task.sleep(for: .milliseconds(250))
             let remaining = try await self.capturePrompt(in: app)
@@ -134,6 +157,27 @@ final class GameProbeModel {
     private func prepareInput(in app: NSRunningApplication) async throws {
         status = "等待原神切到前台。如果没有自动切换，请在 10 秒内点一下游戏窗口。"
         try await PlayCoverGame.waitForForeground(app)
+    }
+
+    private var nameFilter: PickNameFilter {
+        PickNameFilter(enabled: nameFilterEnabled, ignoredKeywords: ignoredKeywords)
+    }
+
+    private func readItemName(match: PickPrompt) async throws -> String? {
+        guard let frame else { return nil }
+        let result = try await itemNameRecognizer.recognize(in: frame, prompt: match)
+        try Task.checkCancellation()
+        let name = result.text.isEmpty ? nil : result.text
+        lastItemName = name ?? ""
+        return name
+    }
+
+    private func evaluatePick(match: PickPrompt) async throws -> PickDecision {
+        guard nameFilterEnabled else { return .pick("名称过滤已关闭") }
+        let name = try await readItemName(match: match)
+        let decision = nameFilter.decide(name)
+        lastPickDecision = decision.reason
+        return decision
     }
 
     private func capturePrompt(in app: NSRunningApplication) async throws -> PickPrompt {

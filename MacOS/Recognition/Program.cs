@@ -138,9 +138,18 @@ static PromptMatch MatchPrompt(Mat screenshot, Mat template)
     var confidence = double.IsFinite(score) ? Math.Clamp(score, -1, 1) : 0;
     var detected = confidence >= 0.8;
     var transitioning = detected && IsPickListTransitioning(referenceFrame, position + region.Location, scale);
+    var imageScaleX = screenshot.Width / (double)size.Width;
+    var imageScaleY = screenshot.Height / (double)size.Height;
+    var promptX = position.X + region.X;
+    var promptY = position.Y + region.Y;
+    var textX = promptX + 115 * scale;
+    var textWidth = 285 * scale;
+    var textHeight = resizedTemplate.Height;
     return new PromptMatch(detected, confidence,
-        (int)Math.Round((position.X + region.X) * screenshot.Width / (double)size.Width),
-        (int)Math.Round((position.Y + region.Y) * screenshot.Height / (double)size.Height), transitioning);
+        (int)Math.Round(promptX * imageScaleX), (int)Math.Round(promptY * imageScaleY),
+        (int)Math.Round(textX * imageScaleX), (int)Math.Round(promptY * imageScaleY),
+        Math.Max(1, (int)Math.Round(textWidth * imageScaleX)),
+        Math.Max(1, (int)Math.Round(textHeight * imageScaleY)), transitioning);
 }
 
 /// <summary>沿用 AutoPickTrigger 对文字区域顶部三行的 Sobel 梯度判断，跳过拾取中的动画。</summary>
@@ -168,4 +177,5 @@ static Mat LoadGrayImage(string path)
 }
 
 /// <summary>输出可供 macOS 客户端解析的识别结果，坐标使用原截图像素。</summary>
-internal readonly record struct PromptMatch(bool Detected, double Score, int X, int Y, bool IsTransitioning);
+internal readonly record struct PromptMatch(bool Detected, double Score, int X, int Y,
+    int TextX, int TextY, int TextWidth, int TextHeight, bool IsTransitioning);

@@ -7,7 +7,7 @@ import ImageIO
 struct RecognitionBenchmark {
     @MainActor static func main() async throws {
         var presses = 0
-        let ready = PickPrompt(detected: true, score: 1, isTransitioning: false)
+        let ready = PickPrompt(detected: true, score: 1, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1, isTransitioning: false)
         let sent = try await PickFrameRunner.run(prompt: ready, isForeground: { true }) {
             presses += 1
         }
@@ -17,8 +17,8 @@ struct RecognitionBenchmark {
             presses += 1
         }
         guard !lostFocus, presses == 0 else { fatalError("失焦后继续交互") }
-        for prompt in [PickPrompt(detected: false, score: 0, isTransitioning: false),
-                       PickPrompt(detected: true, score: 1, isTransitioning: true)] {
+        for prompt in [PickPrompt(detected: false, score: 0, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1, isTransitioning: false),
+                       PickPrompt(detected: true, score: 1, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1, isTransitioning: true)] {
             _ = try await PickFrameRunner.run(prompt: prompt, isForeground: { true }) {
                 presses += 1
             }
@@ -35,6 +35,13 @@ struct RecognitionBenchmark {
             guard presses == 0 else { fatalError("已取消的帧发送了按键") }
             print("单帧一次交互、失焦、未命中、动画跳过与取消检查通过")
         }
+
+        let filter = PickNameFilter(enabled: true, ignoredKeywords: "矿石, 蘑菇")
+        guard filter.decide("日落果").shouldPick else { fatalError("普通物品被名称过滤拦截") }
+        guard !filter.decide("铁矿石").shouldPick else { fatalError("忽略关键词未生效") }
+        guard !filter.decide("长时间").shouldPick else { fatalError("内置排除词未生效") }
+        guard filter.decide("盐").shouldPick, !filter.decide("石").shouldPick else { fatalError("单字物品过滤异常") }
+        print("物品名称过滤检查通过")
 
         let resources = URL(fileURLWithPath: CommandLine.arguments[1])
         let template = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithURL(resources.appending(path: "F.png") as CFURL, nil)!, 0, nil)!

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 显示自动拾取状态、截图预览和手动诊断入口。
 struct GameProbeView: View {
-    let model: GameProbeModel
+    @Bindable var model: GameProbeModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -26,6 +26,17 @@ struct GameProbeView: View {
                 Text("已发送 \(model.interactionCount) 次交互")
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
+            }
+            HStack(spacing: 12) {
+                Toggle("按物品名称过滤", isOn: $model.nameFilterEnabled)
+                TextField("忽略关键词，逗号分隔", text: $model.ignoredKeywords)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(minWidth: 220)
+                    .disabled(!model.nameFilterEnabled)
+                Spacer()
+                Text(model.lastItemName.isEmpty ? model.lastPickDecision : "最近物品：\(model.lastItemName)")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             Text("切回游戏后自动识别 F 提示；失焦时暂停。可从菜单栏停止。F 也会触发对话等交互。")
                 .font(.callout)

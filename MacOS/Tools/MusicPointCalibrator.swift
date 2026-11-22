@@ -1,16 +1,18 @@
+#!/usr/bin/env swift
 import AppKit
 import CoreGraphics
 import Foundation
 
-/// 在原神窗口上覆盖透明取点层，记录六个判定点的归一化坐标。
-@main
-struct MusicPointCalibrator {
-    static func main() {
+MainActor.assumeIsolated {
+    if CommandLine.arguments.dropFirst().contains("--help") {
+        print("进入千音雅集演奏界面后运行脚本，按 A → S → D → J → K → L 点击六个判定点。")
+        print("按 Esc 取消。完成后坐标会写入 /tmp/bettergi-music-points.json。")
+    } else {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let delegate = CalibratorDelegate()
         app.delegate = delegate
-        app.run()
+        withExtendedLifetime(delegate) { app.run() }
     }
 }
 
@@ -39,8 +41,9 @@ final class CalibratorDelegate: NSObject, NSApplicationDelegate {
         let screenHeight = NSScreen.screens.first?.frame.height ?? frame.maxY
         let content = NSRect(x: frame.minX, y: screenHeight - frame.maxY,
                              width: frame.width, height: frame.height)
-        let overlay = NSWindow(contentRect: content, styleMask: .borderless,
-                               backing: .buffered, defer: false)
+        let overlay = CalibrationWindow(contentRect: content, styleMask: .borderless,
+                                        backing: .buffered, defer: false)
+        overlay.isReleasedWhenClosed = false
         overlay.isOpaque = false
         overlay.backgroundColor = .clear
         overlay.hasShadow = false
@@ -118,6 +121,12 @@ final class CalibratorDelegate: NSObject, NSApplicationDelegate {
             return frame
         }.max { $0.width * $0.height < $1.width * $1.height }
     }
+}
+
+/// 让无边框取点层可以成为键盘焦点窗口，从而接收 Esc。
+@MainActor
+final class CalibrationWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
 }
 
 /// 透明取点层：左键记录坐标，Esc 取消，六点后回调。

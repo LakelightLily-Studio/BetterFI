@@ -250,25 +250,12 @@ struct RecognitionBenchmark {
 
     /// 用合成 BGRA 帧验证坐标、通道、和弦和长按，不捕获游戏也不发送按键。
     private static func checkMusicNotes() {
-        var buffer: CVPixelBuffer?
-        let width = 1920
-        let height = 1200
-        guard CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &buffer) == kCVReturnSuccess,
-              let buffer, CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess,
-              let base = CVPixelBufferGetBaseAddress(buffer) else { fatalError("无法创建音游测试帧") }
-        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
-        base.initializeMemory(as: UInt8.self, repeating: 0, count: bytesPerRow * height)
         let playing: [UInt8] = [219, 230, 210, 255, 230, 250]
-        let positions = [(325, 1027), (582, 1027), (836, 1030), (1088, 1030), (1339, 1028), (1591, 1030)]
-        for (position, blue) in zip(positions, playing) {
-            let (column, row) = position
-            let pixel = base.advanced(by: row * bytesPerRow + column * 4).assumingMemoryBound(to: UInt8.self)
-            pixel[0] = blue
-            pixel[2] = 255
-            pixel[3] = 255
+        let fullFrame = makeMusicFrame(region: CGRect(x: 0, y: 0, width: 1920, height: 1200), blue: playing)
+        let paddedFrame = makeMusicFrame(region: CGRect(x: 0, y: 56, width: 1831, height: 1144), blue: playing)
+        guard MusicNoteDetector.sample(fullFrame) == playing, MusicNoteDetector.sample(paddedFrame) == playing else {
+            fatalError("音游六键取色或透明留边坐标换算错误")
         }
-        CVPixelBufferUnlockBaseAddress(buffer, [])
-        guard MusicNoteDetector.sample(buffer) == playing else { fatalError("音游像素采样位置或通道错误") }
 
         var detector = MusicNoteDetector()
         let idle = [UInt8](repeating: 220, count: 6)
@@ -290,6 +277,31 @@ struct RecognitionBenchmark {
               staggered.update(blue: playing, at: .milliseconds(20)) == [.press(0), .press(2)] else {
             fatalError("各轨道在不同帧空闲时应能完成就绪检查")
         }
-        print("千音雅集 16:10 六键取色、和弦与长按检查通过")
+        print("千音雅集 16:10 透明留边、六键取色、和弦与长按检查通过")
+    }
+
+    /// 按给定区域生成不透明游戏内容，缓冲区的其余位置保持透明。
+    private static func makeMusicFrame(region: CGRect, blue: [UInt8]) -> CVPixelBuffer {
+        var buffer: CVPixelBuffer?
+        let width = 1920
+        let height = 1200
+        guard CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &buffer) == kCVReturnSuccess,
+              let buffer, CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess,
+              let base = CVPixelBufferGetBaseAddress(buffer) else { fatalError("无法创建音游测试帧") }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        base.initializeMemory(as: UInt8.self, repeating: 0, count: bytesPerRow * height)
+        for row in Int(region.minY)..<Int(region.maxY) {
+            let firstPixel = base.advanced(by: row * bytesPerRow + Int(region.minX) * 4)
+            firstPixel.initializeMemory(as: UInt8.self, repeating: 255, count: Int(region.width) * 4)
+        }
+        let positions = [(325.0, 1027.0), (582.0, 1027.0), (836.0, 1030.0), (1088.0, 1030.0), (1339.0, 1028.0), (1591.0, 1030.0)]
+        for ((calibratedX, calibratedY), value) in zip(positions, blue) {
+            let column = Int((region.minX + calibratedX * region.width / 1920).rounded())
+            let row = Int((region.minY + calibratedY * region.height / 1200).rounded())
+            let pixel = base.advanced(by: row * bytesPerRow + column * 4).assumingMemoryBound(to: UInt8.self)
+            pixel[0] = value
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        return buffer
     }
 }

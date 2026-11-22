@@ -53,7 +53,7 @@ struct MusicNoteDetector {
         return transitions
     }
 
-    /// BGRA 的首字节是蓝色。只读六个像素，不复制游戏帧，也不假定每行紧密排列。
+    /// 先排除 ScreenCaptureKit 的透明留边，再按实际游戏区域读取六个蓝色分量。
     static func sample(_ buffer: CVPixelBuffer) -> [UInt8]? {
         guard CVPixelBufferGetWidth(buffer) == width, CVPixelBufferGetHeight(buffer) == height,
               CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
@@ -62,6 +62,34 @@ struct MusicNoteDetector {
         guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
         let bytes = base.assumingMemoryBound(to: UInt8.self)
         let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
-        return lanePositions.map { bytes[$0.row * bytesPerRow + $0.column * 4] }
+        guard let region = gameRegion(in: bytes, bytesPerRow: bytesPerRow) else { return nil }
+        let scaleX = Double(region.columns.count) / Double(width)
+        let scaleY = Double(region.rows.count) / Double(height)
+        return lanePositions.map { point in
+            let column = region.columns.lowerBound + Int((Double(point.column) * scaleX).rounded())
+            let row = region.rows.lowerBound + Int((Double(point.row) * scaleY).rounded())
+            return bytes[row * bytesPerRow + column * 4]
+        }
+    }
+
+    /// 在游戏这类不透明窗口中，两条中线足以区分不透明画面和透明填充。
+    private static func gameRegion(in bytes: UnsafePointer<UInt8>, bytesPerRow: Int)
+        -> (columns: ClosedRange<Int>, rows: ClosedRange<Int>)? {
+        let middleRow = bytes.advanced(by: (height / 2) * bytesPerRow)
+        let columns = 0..<width
+        guard let left = columns.first(where: { middleRow[$0 * 4 + 3] >= 128 }),
+              let right = columns.last(where: { middleRow[$0 * 4 + 3] >= 128 }),
+              right - left >= width / 2 else { return nil }
+
+        let middleColumn = bytes.advanced(by: ((left + right) / 2) * 4 + 3)
+        let rows = 0..<height
+        guard let top = rows.first(where: { middleColumn[$0 * bytesPerRow] >= 128 }),
+              let bottom = rows.last(where: { middleColumn[$0 * bytesPerRow] >= 128 }),
+              bottom - top >= height / 2 else { return nil }
+
+        let contentWidth = Double(right - left + 1)
+        let contentHeight = Double(bottom - top + 1)
+        guard abs(contentWidth - contentHeight * Double(width) / Double(height)) <= 8 else { return nil }
+        return (left...right, top...bottom)
     }
 }

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="OpenCvSharp4" Version="4.11.0.20250507" />
+    <PackageReference Include="Sdcb.OpenCvSharp4.mini.runtime.osx-arm64" Version="4.11.0.34" />
+    <Compile Include="../../BetterGenshinImpact/Core/Recognition/OpenCv/TemplateMatch/TemplateMatchHelper.cs" Link="Shared/TemplateMatchHelper.cs" />
+    <Compile Include="../../BetterGenshinImpact/Core/Recognition/OpenCv/TemplateMatch/TemplateMatchNormalizer.cs" Link="Shared/TemplateMatchNormalizer.cs" />
+    <Compile Include="../../BetterGenshinImpact/Core/Recognition/OpenCv/TemplateMatch/SubPixMatch.cs" Link="Shared/SubPixMatch.cs" />
+  </ItemGroup>
+</Project>

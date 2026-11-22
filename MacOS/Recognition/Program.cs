@@ -1,0 +1,103 @@
+using System.Text.Json;
+using BetterGenshinImpact.Core.Recognition.OpenCv.TemplateMatch;
+using OpenCvSharp;
+
+try
+{
+    if (args is ["--self-test", var fixturePath])
+    {
+        using var fixture = LoadGrayImage(fixturePath);
+        using var frame = new Mat(new Size(1920, 1080), MatType.CV_8UC1, Scalar.Black);
+        using (var target = new Mat(frame, new Rect(1100, 400, fixture.Width, fixture.Height)))
+        {
+            fixture.CopyTo(target);
+        }
+
+        var match = MatchPrompt(frame, fixture);
+        if (!match.Detected || match.X != 1100 || match.Y != 400)
+            throw new InvalidOperationException($"模板匹配结果异常：{match}");
+
+        using var resized = new Mat();
+        Cv2.Resize(frame, resized, new Size(1280, 720), interpolation: InterpolationFlags.Area);
+        if (!MatchPrompt(resized, fixture).Detected)
+            throw new InvalidOperationException("缩小后的帧未识别模板。");
+
+        using var narrowerFrame = new Mat(frame, new Rect(96, 0, 1728, 1080));
+        using var windowFrame = new Mat();
+        Cv2.CopyMakeBorder(narrowerFrame, windowFrame, 36, 0, 0, 0, BorderTypes.Constant, Scalar.Black);
+        var narrowerMatch = MatchPrompt(windowFrame, fixture);
+        if (!narrowerMatch.Detected || Math.Abs(narrowerMatch.X - 1004) > 2 || Math.Abs(narrowerMatch.Y - 436) > 2)
+            throw new InvalidOperationException($"带标题栏的 16:10 窗口匹配结果异常：{narrowerMatch}");
+
+        frame.SetTo(Scalar.Black);
+        using (var outside = new Mat(frame, new Rect(500, 400, fixture.Width, fixture.Height)))
+        {
+            fixture.CopyTo(outside);
+        }
+        if (MatchPrompt(frame, fixture).Detected)
+            throw new InvalidOperationException("搜索区域之外的模板被误识别。");
+
+        Console.WriteLine("模板命中、缩放与区域排除检查通过。");
+        return 0;
+    }
+
+    if (args is not [var framePath, var templatePath])
+        throw new ArgumentException("用法：BetterGI.Mac.Recognition <截图 PNG> <F 键模板 PNG>");
+
+    using var screenshot = LoadGrayImage(framePath);
+    using var template = LoadGrayImage(templatePath);
+    Console.WriteLine(JsonSerializer.Serialize(MatchPrompt(screenshot, template), new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+    return 0;
+}
+catch (Exception exception)
+{
+    Console.Error.WriteLine(exception.Message);
+    return 1;
+}
+
+/// <summary>以 Windows 拾取任务的 1080P 搜索区域和默认阈值检查 F 键提示。</summary>
+static PromptMatch MatchPrompt(Mat screenshot, Mat template)
+{
+    var aspect = screenshot.Width / (double)screenshot.Height;
+    if (screenshot.Width < 800 || screenshot.Height < 450 || aspect is < 1.5 or > 1.82)
+        throw new ArgumentException($"需要窗口化 16:9 或 16:10 画面，当前为 {screenshot.Width} × {screenshot.Height}。");
+
+    using var referenceFrame = new Mat();
+    var resize = Math.Min(1080d / screenshot.Height, 1);
+    var size = new Size((int)Math.Round(screenshot.Width * resize), (int)Math.Round(screenshot.Height * resize));
+    Cv2.Resize(screenshot, referenceFrame, size, interpolation: InterpolationFlags.Area);
+
+    var scale = referenceFrame.Height / 1080d;
+    var region = new Rect((int)(referenceFrame.Width / 2d + 105 * scale), (int)(315 * scale),
+        (int)(110 * scale), (int)(460 * scale));
+    using var searchArea = new Mat(referenceFrame, region);
+    var position = default(Point);
+    var score = double.NegativeInfinity;
+    using var resizedTemplate = new Mat();
+    foreach (var factor in new[] { 1d, 0.9d, 1.1d })
+    {
+        Cv2.Resize(template, resizedTemplate, default, scale * factor, scale * factor, InterpolationFlags.Linear);
+        var (location, candidateScore) = TemplateMatchHelper.MatchTemplate(searchArea, resizedTemplate, TemplateMatchModes.CCoeffNormed);
+        if (double.IsFinite(candidateScore) && candidateScore > score)
+            (position, score) = (location, candidateScore);
+    }
+
+    var confidence = double.IsFinite(score) ? Math.Clamp(score, -1, 1) : 0;
+    return new PromptMatch(confidence >= 0.8, confidence,
+        (int)Math.Round((position.X + region.X) * screenshot.Width / (double)size.Width),
+        (int)Math.Round((position.Y + region.Y) * screenshot.Height / (double)size.Height));
+}
+
+/// <summary>读取截图或模板，拒绝无法解码的文件。</summary>
+static Mat LoadGrayImage(string path)
+{
+    var image = Cv2.ImRead(path, ImreadModes.Grayscale);
+    if (!image.Empty())
+        return image;
+
+    image.Dispose();
+    throw new IOException($"无法读取图像：{path}");
+}
+
+/// <summary>输出可供 macOS 客户端解析的识别结果，坐标使用原截图像素。</summary>
+internal readonly record struct PromptMatch(bool Detected, double Score, int X, int Y);

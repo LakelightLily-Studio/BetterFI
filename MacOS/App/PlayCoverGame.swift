@@ -61,7 +61,7 @@ enum PlayCoverGame {
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
     }
 
-    static func tap(_ key: Int, in app: NSRunningApplication) async throws {
+    static func tap(_ key: Int, in app: NSRunningApplication, holdDuration: Duration = .milliseconds(120)) async throws {
         try Task.checkCancellation()
         guard CGPreflightPostEventAccess() else { throw failure("缺少辅助功能授权，已取消发送按键。") }
         guard let source = CGEventSource(stateID: .combinedSessionState),
@@ -78,7 +78,7 @@ enum PlayCoverGame {
             if isForeground(app) { up.post(tap: .cghidEventTap) }
             else if !app.isTerminated { up.postToPid(app.processIdentifier) }
         }
-        try await Task.sleep(for: .milliseconds(120))
+        try await Task.sleep(for: holdDuration)
     }
 
     nonisolated static func failure(_ message: String) -> NSError {

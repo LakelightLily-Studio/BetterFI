@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 显示自动拾取状态、截图预览和手动诊断入口。
 struct GameProbeView: View {
-    @Bindable var model: GameProbeModel
+    let model: GameProbeModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -27,9 +27,6 @@ struct GameProbeView: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
-            Stepper("每批最多 \(model.maxBatchCount) 次交互", value: $model.maxBatchCount, in: 1...8)
-                .disabled(model.isBusy)
-                .help("本批按可见 F 提示数与上限的较小值执行，结束后重新截图计数。")
             Text("切回游戏后自动识别 F 提示；失焦时暂停。可从菜单栏停止。F 也会触发对话等交互。")
                 .font(.callout)
                 .foregroundStyle(.secondary)

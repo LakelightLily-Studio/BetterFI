@@ -12,7 +12,6 @@ final class GameProbeModel {
     private(set) var isAutoPicking = false
     private(set) var interactionCount = 0
     private(set) var recognitionMilliseconds = 0
-    var maxBatchCount = 3
     private var operation: Task<Void, Never>?
     private let recognizer = PickPromptRecognizer()
     var isBusy: Bool { operation != nil }
@@ -51,17 +50,20 @@ final class GameProbeModel {
                     self.status = "本帧识别耗时较长，等待新画面。"
                 } else if match.detected {
                     do {
-                        _ = try await PickBatchRunner.run(visibleCount: match.count, limit: self.maxBatchCount,
-                                                         isForeground: { PlayCoverGame.isForeground(app) }) {
-                            try await PlayCoverGame.tap(kVK_ANSI_F, in: app)
+                        let sent = try await PickFrameRunner.run(prompt: match, isForeground: { PlayCoverGame.isForeground(app) }) {
+                            try await PlayCoverGame.tap(kVK_ANSI_F, in: app, holdDuration: .milliseconds(60))
+                        }
+                        if sent {
                             self.interactionCount += 1
+                            self.status = "自动拾取运行中，已发送 \(self.interactionCount) 次交互。"
+                            try await Task.sleep(for: .milliseconds(60))
+                        } else if match.isTransitioning {
+                            self.status = "拾取列表正在变化，等待下一帧。"
                         }
                     } catch {
                         if !PlayCoverGame.isForeground(app) { continue }
                         throw error
                     }
-                    self.status = "本帧发现 \(match.count) 个 F 提示，已累计发送 \(self.interactionCount) 次交互。"
-                    try await Task.sleep(for: .milliseconds(100))
                 } else {
                     self.status = "自动拾取运行中，等待 F 提示。"
                 }
@@ -97,7 +99,11 @@ final class GameProbeModel {
             try self.requireScreenAccess()
             let match = try await self.capturePrompt(in: app)
             let score = match.score.formatted(.percent.precision(.fractionLength(0)))
-            self.status = match.detected ? "识别到 \(match.count) 个 F 提示（最高匹配度 \(score)）。" : "未识别到 F 提示（最高匹配度 \(score)）。"
+            if match.isTransitioning {
+                self.status = "识别到 F，拾取列表正在变化。"
+            } else {
+                self.status = match.detected ? "识别到 F 提示（匹配度 \(score)）。" : "未识别到 F 提示（最高匹配度 \(score)）。"
+            }
         }
     }
 
@@ -109,6 +115,10 @@ final class GameProbeModel {
             let match = try await self.capturePrompt(in: app)
             guard match.detected else {
                 self.status = "未发现 F 提示（最高匹配度 \(match.score.formatted(.percent.precision(.fractionLength(0))))）。"
+                return
+            }
+            guard !match.isTransitioning else {
+                self.status = "拾取列表正在变化，请稍后重试。"
                 return
             }
 

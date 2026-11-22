@@ -7,29 +7,34 @@ import ImageIO
 struct RecognitionBenchmark {
     @MainActor static func main() async throws {
         var presses = 0
-        let capped = try await PickBatchRunner.run(visibleCount: 5, limit: 3, isForeground: { true }) {
+        let ready = PickPrompt(detected: true, score: 1, isTransitioning: false)
+        let sent = try await PickFrameRunner.run(prompt: ready, isForeground: { true }) {
             presses += 1
         }
-        guard capped == 3, presses == 3 else { fatalError("批次上限未生效") }
+        guard sent, presses == 1 else { fatalError("一帧没有恰好发送一次交互") }
         presses = 0
-        let interruptedBatch = try await PickBatchRunner.run(visibleCount: 3, limit: 3, isForeground: { presses == 0 }) {
+        let lostFocus = try await PickFrameRunner.run(prompt: ready, isForeground: { false }) {
             presses += 1
         }
-        guard interruptedBatch == 1, presses == 1 else { fatalError("失焦后继续执行旧批次") }
-        presses = 0
-        for visible in [4, 1, 2, 0] {
-            _ = try await PickBatchRunner.run(visibleCount: visible, limit: 3, isForeground: { true }) {
+        guard !lostFocus, presses == 0 else { fatalError("失焦后继续交互") }
+        for prompt in [PickPrompt(detected: false, score: 0, isTransitioning: false),
+                       PickPrompt(detected: true, score: 1, isTransitioning: true)] {
+            _ = try await PickFrameRunner.run(prompt: prompt, isForeground: { true }) {
                 presses += 1
             }
         }
-        guard presses == 6 else { fatalError("重新识别后的批次数异常") }
-        let cancelledBatch = Task { @MainActor in
-            try await PickBatchRunner.run(visibleCount: 3, limit: 3, isForeground: { true }) {
-                withUnsafeCurrentTask { $0?.cancel() }
+        guard presses == 0 else { fatalError("未命中或动画帧发生交互") }
+        let cancelledFrame = Task { @MainActor in
+            try await PickFrameRunner.run(prompt: ready, isForeground: { true }) {
+                presses += 1
             }
         }
-        do { _ = try await cancelledBatch.value; fatalError("取消后继续批次") }
-        catch is CancellationError { print("批次上限、失焦、重新计数与取消检查通过") }
+        cancelledFrame.cancel()
+        do { _ = try await cancelledFrame.value; fatalError("取消后继续交互") }
+        catch is CancellationError {
+            guard presses == 0 else { fatalError("已取消的帧发送了按键") }
+            print("单帧一次交互、失焦、未命中、动画跳过与取消检查通过")
+        }
 
         let resources = URL(fileURLWithPath: CommandLine.arguments[1])
         let template = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithURL(resources.appending(path: "F.png") as CFURL, nil)!, 0, nil)!

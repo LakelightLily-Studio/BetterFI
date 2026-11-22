@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import Vision
 
@@ -10,30 +11,70 @@ struct ItemNameResult: Sendable {
 
 /// 使用 macOS 原生 Vision 识别 F 提示右侧的物品名称。
 actor ItemNameRecognizer {
+    /// 缓存同一画面区域的 OCR 结果，避免 F 提示停留时每帧重复识别。
+    private struct CacheEntry {
+        let key: CacheKey
+        let result: ItemNameResult
+    }
+
+    /// 画面区域和像素指纹共同决定缓存是否可复用。
+    private struct CacheKey: Equatable {
+        let imageWidth: Int
+        let imageHeight: Int
+        let x: Int
+        let y: Int
+        let width: Int
+        let height: Int
+        let fingerprint: UInt64
+    }
+
+    private var cache: CacheEntry?
+    private var isWarmedUp = false
+
+    /// 提前加载 Vision 中文模型，避免第一次识别等待模型初始化。
+    func warmUp() async {
+        guard !isWarmedUp else { return }
+        isWarmedUp = true
+        if let image = Self.warmUpImage() {
+            _ = try? performRecognition(on: image)
+        }
+    }
+
     func recognize(in image: CGImage, prompt: PickPrompt) async throws -> ItemNameResult {
         try Task.checkCancellation()
         guard image.width > 0, image.height > 0 else { return ItemNameResult(text: "", confidence: 0) }
-        let imageBounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-        let textBounds = CGRect(x: prompt.textX, y: prompt.textY,
-                                width: prompt.textWidth, height: prompt.textHeight)
-            .intersection(imageBounds)
-        guard textBounds.width > 2, textBounds.height > 2 else {
+        let minX = max(0, prompt.textX)
+        let minY = max(0, prompt.textY)
+        let maxX = min(image.width, prompt.textX + prompt.textWidth)
+        let maxY = min(image.height, prompt.textY + prompt.textHeight)
+        guard maxX - minX > 2, maxY - minY > 2,
+              let cropped = image.cropping(to: CGRect(x: minX, y: minY,
+                                                      width: maxX - minX, height: maxY - minY)),
+              let fingerprint = Self.fingerprint(of: cropped) else {
             return ItemNameResult(text: "", confidence: 0)
         }
 
-        // Vision 的归一化区域以左下角为原点，截图坐标以左上角为原点。
-        let region = CGRect(x: textBounds.minX / CGFloat(image.width),
-                            y: 1 - textBounds.maxY / CGFloat(image.height),
-                            width: textBounds.width / CGFloat(image.width),
-                            height: textBounds.height / CGFloat(image.height))
+        let key = CacheKey(imageWidth: image.width, imageHeight: image.height, x: minX, y: minY,
+                           width: maxX - minX, height: maxY - minY, fingerprint: fingerprint)
+        if let cache, cache.key == key {
+            return cache.result
+        }
+
+        // 只把名称区域交给 Vision，避免每帧处理整张游戏截图。
+        let result = try performRecognition(on: cropped)
+        try Task.checkCancellation()
+        cache = CacheEntry(key: key, result: result)
+        return result
+    }
+
+    /// 对已经裁剪的名称区域执行 Vision 文字识别。
+    private func performRecognition(on image: CGImage) throws -> ItemNameResult {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["zh-Hans", "en-US"]
         request.usesLanguageCorrection = true
-        request.regionOfInterest = region
         let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
         try handler.perform([request])
-        try Task.checkCancellation()
 
         let candidates = (request.results ?? [])
             .compactMap { observation -> (text: String, confidence: Float, box: CGRect)? in
@@ -47,5 +88,52 @@ actor ItemNameRecognizer {
         let text = candidates.map(\.text).joined()
         let confidence = candidates.map(\.confidence).max() ?? 0
         return ItemNameResult(text: text, confidence: confidence)
+    }
+
+    /// 用灰度像素的 64 位指纹判断名称区域是否与上一帧完全相同。
+    private static func fingerprint(of image: CGImage) -> UInt64? {
+        let width = image.width
+        let height = image.height
+        guard width > 0, height > 0 else { return nil }
+        var pixels = [UInt8](repeating: 0, count: width * height)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height,
+                                          bitsPerComponent: 8, bytesPerRow: width,
+                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else {
+                return false
+            }
+            context.interpolationQuality = .none
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            context.flush()
+            return true
+        }
+        guard drawn else { return nil }
+
+        var fingerprint: UInt64 = 14_695_981_039_346_656_037
+        for pixel in pixels {
+            fingerprint = (fingerprint ^ UInt64(pixel)) &* 1_099_511_628_211
+        }
+        return fingerprint
+    }
+
+    /// 用一小段中文触发 Vision 中文模型初始化，而不是只加载通用识别器。
+    private static func warmUpImage() -> CGImage? {
+        let width = 128
+        let height = 48
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            return nil
+        }
+        context.setFillColor(CGColor(gray: 0.15, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: CTFontCreateWithName("PingFang SC" as CFString, 28, nil),
+            NSAttributedString.Key(rawValue: kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1)
+        ]
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: "薄荷", attributes: attributes))
+        context.textPosition = CGPoint(x: 8, y: 8)
+        CTLineDraw(line, context)
+        return context.makeImage()
     }
 }

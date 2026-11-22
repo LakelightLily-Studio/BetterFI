@@ -12,6 +12,8 @@ final class GameProbeModel {
     private(set) var isAutoPicking = false
     private(set) var interactionCount = 0
     private(set) var recognitionMilliseconds = 0
+    /// 最近一次名称 OCR 耗时，命中同画面缓存时接近 0。
+    private(set) var itemNameMilliseconds = 0
     private(set) var lastItemName = ""
     private(set) var lastPickDecision = ""
     var nameFilterEnabled = false
@@ -27,6 +29,11 @@ final class GameProbeModel {
     private let itemNameRecognizer = ItemNameRecognizer()
     private let pickNameRules = Bundle.main.resourceURL.flatMap { try? PickNameRules(resources: $0) }
     var isBusy: Bool { operation != nil }
+
+    /// 启动时在后台预热 Vision 中文模型，避免第一次识别等待模型加载。
+    init() {
+        Task { await itemNameRecognizer.warmUp() }
+    }
 
     func refreshPermissions() {
         hasGame = PlayCoverGame.running != nil
@@ -191,8 +198,11 @@ final class GameProbeModel {
 
     private func readItemName(match: PickPrompt) async throws -> String? {
         guard let frame else { return nil }
+        let started = ContinuousClock.now
         let result = try await itemNameRecognizer.recognize(in: frame, prompt: match)
         try Task.checkCancellation()
+        let elapsed = ContinuousClock.now - started
+        itemNameMilliseconds = Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
         let name = result.text.isEmpty ? nil : result.text
         lastItemName = name ?? ""
         return name

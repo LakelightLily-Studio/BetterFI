@@ -88,9 +88,33 @@ struct RecognitionBenchmark {
         let ocrPrompt = PickPrompt(detected: true, score: 1, x: 1100, y: 400,
                                    textX: 1205, textY: 400, textWidth: 453, textHeight: 51,
                                    isTransitioning: false, isExcludedIcon: false)
-        let ocrResult = try await ItemNameRecognizer().recognize(in: context.makeImage()!, prompt: ocrPrompt)
+        let itemNameRecognizer = ItemNameRecognizer()
+        await itemNameRecognizer.warmUp()
+        let ocrImage = context.makeImage()!
+        let ocrStart = ContinuousClock.now
+        let ocrResult = try await itemNameRecognizer.recognize(in: ocrImage, prompt: ocrPrompt)
+        let ocrElapsed = ContinuousClock.now - ocrStart
         guard ocrResult.text.contains("薄荷") else { fatalError("中文物品名称 OCR 未命中: \(ocrResult.text)") }
-        print("中文物品名称 OCR 检查通过")
+        let cachedStart = ContinuousClock.now
+        let cachedResult = try await itemNameRecognizer.recognize(in: ocrImage, prompt: ocrPrompt)
+        let cachedElapsed = ContinuousClock.now - cachedStart
+        guard cachedResult.text == ocrResult.text else { fatalError("相同画面 OCR 缓存结果不一致") }
+        let changedContext = CGContext(data: nil, width: 1920, height: 1080, bitsPerComponent: 8,
+                                       bytesPerRow: 1920 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        changedContext.setFillColor(NSColor.black.cgColor)
+        changedContext.fill(CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        changedContext.textPosition = CGPoint(x: 1210, y: 640)
+        CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: "风车菊", attributes: [
+            .font: font,
+            .foregroundColor: NSColor.white
+        ])), changedContext)
+        let changedResult = try await itemNameRecognizer.recognize(in: changedContext.makeImage()!, prompt: ocrPrompt)
+        guard changedResult.text == "风车菊" else { fatalError("名称区域变化后未重新识别：\(changedResult.text)") }
+        func milliseconds(_ duration: Duration) -> Double {
+            Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15
+        }
+        print("中文物品名称 OCR 检查通过，首次 \(milliseconds(ocrElapsed)) ms，同画面缓存 \(milliseconds(cachedElapsed)) ms")
 
         let template = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithURL(resources.appending(path: "F.png") as CFURL, nil)!, 0, nil)!
         var templatePixels = [UInt8](repeating: 0, count: template.width * template.height)

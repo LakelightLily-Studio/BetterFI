@@ -81,6 +81,11 @@ struct GameProbeView: View {
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
+                if model.itemNameMilliseconds > 0 {
+                    Text("名称 \(model.itemNameMilliseconds) ms")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
                 Button("检查权限", action: model.refreshPermissions)
                     .disabled(model.isBusy)
             }

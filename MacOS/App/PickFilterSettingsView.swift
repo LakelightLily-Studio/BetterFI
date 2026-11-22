@@ -11,14 +11,37 @@ struct PickFilterSettingsView: View {
                 Text("白名单").tag(PickNameFilter.Mode.whitelist)
             }
             if model.pickFilterMode == .blacklist {
-                TextField("不拾取（精确）", text: $model.blacklistExcludedNames, axis: .vertical)
-                TextField("忽略关键词", text: $model.ignoredKeywords, axis: .vertical)
-                TextField("允许拾取（精确）", text: $model.blacklistAllowedNames, axis: .vertical)
+                LabeledContent("不拾取（精确）") {
+                    TextField("不拾取（精确）", text: $model.blacklistExcludedNames, axis: .vertical)
+                        .labelsHidden()
+                }
+                LabeledContent("模糊不拾取（包含）") {
+                    TextField("模糊不拾取（包含）", text: $model.blacklistFuzzyNames, axis: .vertical)
+                        .labelsHidden()
+                }
+                LabeledContent("忽略关键词（包含）") {
+                    TextField("忽略关键词（包含）", text: $model.ignoredKeywords, axis: .vertical)
+                        .labelsHidden()
+                }
+                Toggle("启用允许拾取名单", isOn: $model.blacklistAllowedEnabled)
+                LabeledContent("允许拾取（精确）") {
+                    TextField("允许拾取（精确）", text: $model.blacklistAllowedNames, axis: .vertical)
+                        .labelsHidden()
+                        .disabled(!model.blacklistAllowedEnabled)
+                }
                 Text("默认跳过内置黑名单。精确允许项可覆盖黑名单、关键词及图标排除。")
                     .foregroundStyle(.secondary)
             } else {
-                TextField("追加拾取（精确）", text: $model.whitelistAllowedNames, axis: .vertical)
-                TextField("不拾取（精确）", text: $model.whitelistExcludedNames, axis: .vertical)
+                LabeledContent("追加拾取（精确）") {
+                    TextField("追加拾取（精确）", text: $model.whitelistAllowedNames, axis: .vertical)
+                        .labelsHidden()
+                }
+                Toggle("启用不拾取名单", isOn: $model.whitelistExcludedEnabled)
+                LabeledContent("不拾取（精确）") {
+                    TextField("不拾取（精确）", text: $model.whitelistExcludedNames, axis: .vertical)
+                        .labelsHidden()
+                        .disabled(!model.whitelistExcludedEnabled)
+                }
                 Text("只拾取内置白名单、追加项和匹配到允许项的内置模糊规则。不拾取项优先。")
                     .foregroundStyle(.secondary)
             }

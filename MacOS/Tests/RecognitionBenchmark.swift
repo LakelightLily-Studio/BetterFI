@@ -58,6 +58,9 @@ struct RecognitionBenchmark {
               flowerFilter.decide("甜甜花").shouldPick, flowerFilter.decide("小车菊").shouldPick else {
             fatalError("漏读首字过滤范围不正确")
         }
+        let fuzzyBlacklist = PickNameFilter(enabled: true, rules: rules, fuzzyExcludedNames: "矿石, 蘑菇")
+        guard !fuzzyBlacklist.decide("铁矿石").shouldPick, !fuzzyBlacklist.decide("蘑菇").shouldPick,
+              fuzzyBlacklist.decide("日落果").shouldPick else { fatalError("模糊不拾取规则异常") }
         let whitelist = PickNameFilter(enabled: true, mode: .whitelist, rules: rules, allowedNames: "测试物品")
         let excludeName = PickNameFilter(enabled: true, mode: .whitelist, rules: rules, excludedNames: "金蕨")
         let excludeOCR = PickNameFilter(enabled: true, mode: .whitelist, rules: rules, excludedNames: "金厥")

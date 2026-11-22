@@ -11,7 +11,7 @@ struct PickDecision: Sendable {
 
 /// 按 Windows 名单优先级判断 OCR 文本，保留 macOS 的用户关键词漏字保护。
 struct PickNameFilter: Sendable {
-    enum Mode: String, Sendable {
+    enum Mode: String, Codable, Sendable {
         case blacklist
         case whitelist
     }
@@ -21,16 +21,19 @@ struct PickNameFilter: Sendable {
     private let rules: PickNameRules?
     private let skipNonPickIcons: Bool
     private let ignoredKeywords: [String]
+    private let fuzzyExcludedNames: [String]
     private let excludedNames: Set<String>
     private let allowedNames: Set<String>
 
     init(enabled: Bool, mode: Mode = .blacklist, rules: PickNameRules?, skipNonPickIcons: Bool = true,
-         ignoredKeywords: String = "", excludedNames: String = "", allowedNames: String = "") {
+         ignoredKeywords: String = "", excludedNames: String = "", fuzzyExcludedNames: String = "",
+         allowedNames: String = "") {
         self.enabled = enabled
         self.mode = mode
         self.rules = rules
         self.skipNonPickIcons = skipNonPickIcons
         self.ignoredKeywords = Self.list(ignoredKeywords)
+        self.fuzzyExcludedNames = Self.list(fuzzyExcludedNames)
         self.excludedNames = Set(Self.list(excludedNames))
         self.allowedNames = Set(Self.list(allowedNames))
     }
@@ -70,6 +73,9 @@ struct PickNameFilter: Sendable {
         if allowedNames.contains(text) { return .pick("拾取：\(text)") }
         if skipNonPickIcons && isExcludedIcon { return .skip("检测到对话或设置类图标，已跳过") }
         if excludedNames.contains(text) || rules.blacklist.contains(text) { return .skip("命中不拾取名单：\(text)") }
+        if let keyword = fuzzyExcludedNames.first(where: { text.range(of: $0, options: .literal) != nil }) {
+            return .skip("命中模糊不拾取「\(keyword)」：\(text)")
+        }
         if let keyword = ignoredKeywords.first(where: { text.range(of: $0, options: .literal) != nil }) {
             return .skip("命中忽略关键词「\(keyword)」：\(text)")
         }

@@ -95,7 +95,7 @@ enum PlayCoverGame {
         return (window.filter, window.width, window.height)
     }
 
-    static func tap(_ key: Int, in app: NSRunningApplication, holdDuration: Duration = .milliseconds(120)) async throws {
+    static func tap(_ key: Int, in app: NSRunningApplication, holdDuration: Duration = .milliseconds(10)) async throws {
         try Task.checkCancellation()
         guard CGPreflightPostEventAccess() else { throw failure("缺少辅助功能授权，已取消发送按键。") }
         guard let source = CGEventSource(stateID: .combinedSessionState),

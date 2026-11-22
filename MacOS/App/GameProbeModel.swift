@@ -51,12 +51,13 @@ final class GameProbeModel {
                 } else if match.detected {
                     do {
                         let sent = try await PickFrameRunner.run(prompt: match, isForeground: { PlayCoverGame.isForeground(app) }) {
-                            try await PlayCoverGame.tap(kVK_ANSI_F, in: app, holdDuration: .milliseconds(60))
+                            try await PlayCoverGame.tap(kVK_ANSI_F, in: app, holdDuration: .milliseconds(20))
                         }
                         if sent {
                             self.interactionCount += 1
                             self.status = "自动拾取运行中，已发送 \(self.interactionCount) 次交互。"
-                            try await Task.sleep(for: .milliseconds(60))
+                            try await Task.sleep(for: .milliseconds(20))
+                            continue
                         } else if match.isTransitioning {
                             self.status = "拾取列表正在变化，等待下一帧。"
                         }

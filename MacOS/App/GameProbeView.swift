@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 显示连接状态、截图和一次性操作入口。
+/// 显示自动拾取状态、截图预览和手动诊断入口。
 struct GameProbeView: View {
     let model: GameProbeModel
 
@@ -14,6 +14,22 @@ struct GameProbeView: View {
                       systemImage: model.hasGame ? "checkmark.circle" : "circle.dashed")
                     .foregroundStyle(.secondary)
             }
+
+            HStack(spacing: 12) {
+                Button("启动自动拾取", systemImage: "play.fill", action: model.startAutoPick)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.isBusy)
+                Button("停止", systemImage: "stop.fill", action: model.cancel)
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(!model.isBusy)
+                Spacer()
+                Text("已发送 \(model.interactionCount) 次交互")
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            Text("切回游戏后自动识别 F 提示；失焦时暂停。可从菜单栏停止。F 也会触发对话等交互。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
 
             Group {
                 if let frame = model.frame {
@@ -32,7 +48,6 @@ struct GameProbeView: View {
 
             HStack(spacing: 10) {
                 Button("截取画面", systemImage: "camera", action: model.capturePreview)
-                    .buttonStyle(.borderedProminent)
                     .disabled(model.isBusy)
                 Button("测试地图键 M", action: model.testMapKey)
                     .help("等待游戏切到前台并发送一次 M。预期地图打开，若已打开则关闭。")
@@ -42,10 +57,6 @@ struct GameProbeView: View {
                 Button("尝试拾取一次", action: model.pickOnce)
                     .help("只在游戏前台且画面匹配 F 提示时，发送一次 F。")
                     .disabled(model.isBusy)
-                Spacer()
-                Button("取消", action: model.cancel)
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(!model.isBusy)
             }
             HStack(alignment: .firstTextBaseline) {
                 Text(model.status)

@@ -33,7 +33,7 @@ enum PlayCoverGame {
         throw failure("未检测到原神处于前台。请重试，并在 10 秒内点一下游戏窗口。")
     }
 
-    private static func isForeground(_ app: NSRunningApplication) -> Bool {
+    static func isForeground(_ app: NSRunningApplication) -> Bool {
         !app.isTerminated && NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
     }
 

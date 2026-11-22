@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -9,7 +10,8 @@ struct PickPrompt: Decodable, Sendable {
     let score: Double
 
     static func detect(in frame: CGImage) async throws -> Self {
-        try await Task.detached(priority: .userInitiated) {
+        let detection = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
             guard let resources = Bundle.main.resourceURL else {
                 throw CocoaError(.fileNoSuchFile)
             }
@@ -32,6 +34,22 @@ struct PickPrompt: Decodable, Sendable {
             recognizer.standardOutput = output
             recognizer.standardError = output
             try recognizer.run()
+            defer {
+                if recognizer.isRunning {
+                    recognizer.terminate()
+                    if recognizer.isRunning { kill(recognizer.processIdentifier, SIGKILL) }
+                }
+            }
+            let clock = ContinuousClock()
+            let deadline = clock.now + .seconds(3)
+            while recognizer.isRunning {
+                try Task.checkCancellation()
+                guard clock.now < deadline else {
+                    throw NSError(domain: "io.bettergi.mac.recognition", code: 2,
+                                  userInfo: [NSLocalizedDescriptionKey: "识别超时，任务已停止。"])
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
             let result = output.fileHandleForReading.readDataToEndOfFile()
             recognizer.waitUntilExit()
             guard recognizer.terminationStatus == 0 else {
@@ -40,6 +58,11 @@ struct PickPrompt: Decodable, Sendable {
                               userInfo: [NSLocalizedDescriptionKey: reason.isEmpty ? "识别进程已退出。" : reason])
             }
             return try JSONDecoder().decode(Self.self, from: result)
-        }.value
+        }
+        return try await withTaskCancellationHandler {
+            try await detection.value
+        } onCancel: {
+            detection.cancel()
+        }
     }
 }

@@ -2,13 +2,15 @@ import AppKit
 import Carbon.HIToolbox
 import Observation
 
-/// 管理截图预览与两项一次性操作，操作结束后恢复到可再次运行的状态。
+/// 管理截图、单次操作和前台自动拾取，保证同一时间只有一个任务运行。
 @MainActor
 @Observable
 final class GameProbeModel {
     private(set) var status = "正在检查连接…"
     private(set) var frame: CGImage?
     private(set) var hasGame = false
+    private(set) var isAutoPicking = false
+    private(set) var interactionCount = 0
     private var operation: Task<Void, Never>?
     var isBusy: Bool { operation != nil }
 
@@ -21,6 +23,48 @@ final class GameProbeModel {
 
     func cancel() {
         operation?.cancel()
+    }
+
+    func startAutoPick() {
+        run { app in
+            try self.requireScreenAccess()
+            try self.requireInputAccess()
+            self.isAutoPicking = true
+            self.interactionCount = 0
+            defer { self.isAutoPicking = false }
+            let clock = ContinuousClock()
+            var nextInput = clock.now
+            while !app.isTerminated {
+                try Task.checkCancellation()
+                guard PlayCoverGame.isForeground(app) else {
+                    self.status = "自动拾取已暂停，切回原神后继续。"
+                    try await Task.sleep(for: .milliseconds(250))
+                    continue
+                }
+
+                let capturedAt = clock.now
+                let match = try await self.capturePrompt(in: app)
+                if !PlayCoverGame.isForeground(app) { continue }
+                if clock.now - capturedAt > .seconds(1) {
+                    self.status = "本帧识别耗时较长，等待新画面。"
+                } else if match.detected && clock.now >= nextInput {
+                    do {
+                        try await PlayCoverGame.tap(kVK_ANSI_F, in: app)
+                    } catch {
+                        if !PlayCoverGame.isForeground(app) { continue }
+                        throw error
+                    }
+                    self.interactionCount += 1
+                    nextInput = clock.now + .milliseconds(600)
+                    self.status = "自动拾取运行中，已发送 \(self.interactionCount) 次交互。"
+                } else {
+                    self.status = "自动拾取运行中，等待 F 提示。"
+                }
+                try await Task.sleep(for: .milliseconds(350))
+            }
+            self.hasGame = false
+            self.status = "原神已退出，自动拾取已停止。"
+        }
     }
 
     func capturePreview() {

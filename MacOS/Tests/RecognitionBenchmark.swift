@@ -281,6 +281,15 @@ struct RecognitionBenchmark {
               detector.update(blue: playing, at: .milliseconds(210)) == [.press(0), .press(2)] else {
             fatalError("音游空闲校验、和弦、长按或重复触发状态错误")
         }
+
+        var staggered = MusicNoteDetector()
+        guard staggered.update(blue: [220, 219, 220, 219, 220, 219], at: .zero).isEmpty,
+              staggered.missingIdleLanes == [1, 3, 5], !staggered.isArmed,
+              staggered.update(blue: [219, 220, 219, 220, 219, 220], at: .milliseconds(10)).isEmpty,
+              staggered.isArmed,
+              staggered.update(blue: playing, at: .milliseconds(20)) == [.press(0), .press(2)] else {
+            fatalError("各轨道在不同帧空闲时应能完成就绪检查")
+        }
         print("千音雅集 16:10 六键取色、和弦与长按检查通过")
     }
 }

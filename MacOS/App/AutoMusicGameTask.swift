@@ -2,11 +2,14 @@ import AppKit
 import Carbon.HIToolbox
 import CoreMedia
 import ScreenCaptureKit
+import os
 
 /// 千音雅集单曲演奏：将游戏窗口的持续采样转换为前台六键输入。
 @MainActor
 enum AutoMusicGameTask {
     private static let keys = [kVK_ANSI_A, kVK_ANSI_S, kVK_ANSI_D, kVK_ANSI_J, kVK_ANSI_K, kVK_ANSI_L]
+    private static let keyNames = ["A", "S", "D", "J", "K", "L"]
+    private static let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "MusicGame")
 
     /// 独占运行直到停止、游戏失焦或窗口不再产出画面。
     static func run(in app: NSRunningApplication, reportArmed: () -> Void) async throws {
@@ -34,9 +37,13 @@ enum AutoMusicGameTask {
         let stream = SCStream(filter: window.filter, configuration: configuration, delegate: output)
         try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: DispatchQueue(label: "BetterGI.MusicCapture", qos: .userInteractive))
         try await setCapture(stream, running: true)
+        logger.notice("千音雅集已启动画面捕获，游戏窗口 \(size, privacy: .public)。")
         do {
             try await play(in: app, output: output, reportArmed: reportArmed)
         } catch {
+            if !(error is CancellationError) {
+                logger.notice("千音雅集停止：\(error.localizedDescription, privacy: .public)")
+            }
             try? await setCapture(stream, running: false)
             throw error
         }
@@ -64,7 +71,13 @@ enum AutoMusicGameTask {
         var lastFrame = started
         var detector = MusicNoteDetector()
         var releases: [Int: CGEvent] = [:]
-        defer { for event in releases.values { release(event, in: app) } }
+        var brightest = [UInt8](repeating: 0, count: keys.count)
+        var receivedFrames = 0
+        var postedKeys = 0
+        defer {
+            for event in releases.values { release(event, in: app) }
+            logger.notice("千音雅集处理了 \(receivedFrames) 帧，发送 \(postedKeys) 次按下事件。")
+        }
 
         while true {
             try Task.checkCancellation()
@@ -76,7 +89,11 @@ enum AutoMusicGameTask {
                 lastFrame = time
                 let now = ContinuousClock.now
                 if time.duration(to: now) < .milliseconds(100) {
+                    receivedFrames += 1
                     let wasArmed = detector.isArmed
+                    if !wasArmed {
+                        for index in brightest.indices { brightest[index] = max(brightest[index], blue[index]) }
+                    }
                     for transition in detector.update(blue: blue, at: started.duration(to: now)) {
                         switch transition {
                         case let .press(index):
@@ -92,11 +109,15 @@ enum AutoMusicGameTask {
                             up.flags = []
                             releases[index] = up
                             down.post(tap: .cghidEventTap)
+                            postedKeys += 1
                         case let .release(index):
                             if let event = releases.removeValue(forKey: index) { release(event, in: app) }
                         }
                     }
-                    if !wasArmed && detector.isArmed { reportArmed() }
+                    if !wasArmed && detector.isArmed {
+                        logger.notice("千音雅集六键已就绪，开始演奏。")
+                        reportArmed()
+                    }
                 }
             case let .stopped(reason):
                 throw PlayCoverGame.failure(reason)
@@ -109,7 +130,8 @@ enum AutoMusicGameTask {
                 throw PlayCoverGame.failure("持续未收到游戏画面，已停止自动演奏。")
             }
             guard detector.isArmed || started.duration(to: now) < .seconds(8) else {
-                throw PlayCoverGame.failure("未找到空闲判定点。请检查 16:10、垂落模式和「疏影引蝶映梅红」样式。")
+                let missing = detector.missingIdleLanes.map { "\(keyNames[$0])=\(brightest[$0])" }.joined(separator: "、")
+                throw PlayCoverGame.failure("判定点就绪超时。未检测到空闲亮点的键及蓝色峰值：\(missing)。")
             }
             try await Task.sleep(for: .milliseconds(4))
         }

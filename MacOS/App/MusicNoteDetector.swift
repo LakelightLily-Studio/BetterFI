@@ -20,13 +20,21 @@ struct MusicNoteDetector {
     private static let minimumHold = Duration.milliseconds(80)
 
     private var pressedAt = [Duration?](repeating: nil, count: lanePositions.count)
+    /// 每条轨道各自见过一次空闲亮点，允许已经开始下落的乐曲完成就绪检查。
+    private var idleSeen = [Bool](repeating: false, count: lanePositions.count)
     private(set) var isArmed = false
 
-    /// 等到六条轨道都处于空闲亮色再开始；避免一启动就把暗色过场当成长按音符。
+    /// 返回还未识别到空闲判定点的轨道，用于报告就绪超时。
+    var missingIdleLanes: [Int] { idleSeen.indices.filter { !idleSeen[$0] } }
+
+    /// 每条轨道至少出现一次空闲亮点后再开始；六条轨道无需在同一帧都空闲。
     mutating func update(blue: [UInt8], at time: Duration) -> [Transition] {
         guard blue.count == Self.lanePositions.count else { return [] }
         guard isArmed else {
-            isArmed = blue.allSatisfy { $0 >= Self.idleBlue }
+            for index in blue.indices where blue[index] >= Self.idleBlue {
+                idleSeen[index] = true
+            }
+            isArmed = idleSeen.allSatisfy { $0 }
             return []
         }
 

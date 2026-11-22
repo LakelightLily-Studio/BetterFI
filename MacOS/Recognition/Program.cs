@@ -142,21 +142,24 @@ static PromptMatch MatchPrompt(Mat screenshot, Mat template, Mat? settingsTempla
     using var searchArea = new Mat(referenceFrame, region);
     var position = default(Point);
     var score = double.NegativeInfinity;
+    var promptHeight = 0;
     using var resizedTemplate = new Mat();
     foreach (var factor in new[] { 1d, 0.9d, 1.1d })
     {
         Cv2.Resize(template, resizedTemplate, default, scale * factor, scale * factor, InterpolationFlags.Linear);
         var (location, candidateScore) = TemplateMatchHelper.MatchTemplate(searchArea, resizedTemplate, TemplateMatchModes.CCoeffNormed);
         if (double.IsFinite(candidateScore) && candidateScore > score)
+        {
             (position, score) = (location, candidateScore);
-
+            promptHeight = resizedTemplate.Height;
+        }
     }
 
     var confidence = double.IsFinite(score) ? Math.Clamp(score, -1, 1) : 0;
     var detected = confidence >= 0.8;
     var promptPoint = position + region.Location;
     var transitioning = detected && IsPickListTransitioning(referenceFrame, promptPoint, scale);
-    var excludedIcon = detected && HasNonPickIcon(referenceFrame, promptPoint, resizedTemplate.Height,
+    var excludedIcon = detected && HasNonPickIcon(referenceFrame, promptPoint, promptHeight,
         scale, settingsTemplate, chatTemplate);
     var imageScaleX = screenshot.Width / (double)size.Width;
     var imageScaleY = screenshot.Height / (double)size.Height;
@@ -164,12 +167,11 @@ static PromptMatch MatchPrompt(Mat screenshot, Mat template, Mat? settingsTempla
     var promptY = position.Y + region.Y;
     var textX = promptX + 115 * scale;
     var textWidth = 285 * scale;
-    var textHeight = resizedTemplate.Height;
     return new PromptMatch(detected, confidence,
         (int)Math.Round(promptX * imageScaleX), (int)Math.Round(promptY * imageScaleY),
         (int)Math.Round(textX * imageScaleX), (int)Math.Round(promptY * imageScaleY),
         Math.Max(1, (int)Math.Round(textWidth * imageScaleX)),
-        Math.Max(1, (int)Math.Round(textHeight * imageScaleY)), transitioning, excludedIcon);
+        Math.Max(1, (int)Math.Round(promptHeight * imageScaleY)), transitioning, excludedIcon);
 }
 
 /// <summary>检查 F 与物品名称之间的图标，识别对话和设置类交互。</summary>

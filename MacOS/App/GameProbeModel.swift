@@ -54,6 +54,8 @@ final class GameProbeModel {
                 if !PlayCoverGame.isForeground(app) { continue }
                 if clock.now - capturedAt > .seconds(1) {
                     self.status = "本帧识别耗时较长，等待新画面。"
+                } else if match.isTransitioning {
+                    self.status = "拾取列表正在变化，等待下一帧。"
                 } else if match.detected {
                     do {
                         let decision = try await self.evaluatePick(match: match)
@@ -70,8 +72,6 @@ final class GameProbeModel {
                             self.status = "自动拾取运行中，已发送 \(self.interactionCount) 次交互。"
                             try await Task.sleep(for: .milliseconds(10))
                             continue
-                        } else if match.isTransitioning {
-                            self.status = "拾取列表正在变化，等待下一帧。"
                         }
                     } catch {
                         if !PlayCoverGame.isForeground(app) { continue }
@@ -151,7 +151,7 @@ final class GameProbeModel {
                 return
             }
 
-            try await PlayCoverGame.tap(kVK_ANSI_F, in: app, holdDuration: .milliseconds(10))
+            try await PlayCoverGame.tap(kVK_ANSI_F, in: app)
             self.status = "已发送 F，正在复查提示…"
             try await Task.sleep(for: .milliseconds(250))
             let remaining = try await self.capturePrompt(in: app)

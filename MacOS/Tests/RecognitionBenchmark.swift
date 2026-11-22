@@ -127,8 +127,22 @@ struct RecognitionBenchmark {
         let resized = CGContext(data: nil, width: 2880, height: 1620, bitsPerComponent: 8, bytesPerRow: 2880,
                                 space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
         resized.draw(image, in: CGRect(x: 0, y: 0, width: 2880, height: 1620))
-        let scaledMatch = try await recognizer.detect(in: resized.makeImage()!)
-        guard scaledMatch.detected else { fatalError("缩放后的真实模板未命中") }
+        let scaledFont = CTFontCreateWithName("PingFang SC" as CFString, 34, nil)
+        let scaledText = NSAttributedString(string: "薄荷", attributes: [
+            .font: scaledFont,
+            .foregroundColor: NSColor.white
+        ])
+        resized.textPosition = CGPoint(x: 1830, y: 982)
+        CTLineDraw(CTLineCreateWithAttributedString(scaledText), resized)
+        let scaledImage = resized.makeImage()!
+        let scaledMatch = try await recognizer.detect(in: scaledImage)
+        guard scaledMatch.detected, !scaledMatch.isExcludedIcon,
+              abs(scaledMatch.x - 1650) <= 2, abs(scaledMatch.y - 600) <= 2 else {
+            fatalError("缩放后的 F 提示未命中原始截图坐标：\(scaledMatch)")
+        }
+        let scaledName = try await ItemNameRecognizer().recognize(in: scaledImage, prompt: scaledMatch)
+        guard scaledName.text.contains("薄荷") else { fatalError("缩放后的物品名 OCR 未命中：\(scaledName.text)") }
+        print("高分辨率画面从 F 提示定位到薄荷 OCR 检查通过")
         await recognizer.close()
         let blank = CGContext(data: nil, width: 1920, height: 1080, bitsPerComponent: 8, bytesPerRow: 1920,
                               space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!

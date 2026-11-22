@@ -76,7 +76,9 @@ actor PickPromptRecognizer {
                 else { try await Task.sleep(for: .milliseconds(2)) }
                 guard response.count <= 4096 else { throw failure("识别结果格式异常。") }
             }
-            return try JSONDecoder().decode(PickPrompt.self, from: response)
+            let prompt = try JSONDecoder().decode(PickPrompt.self, from: response)
+            return prompt.scaled(xScale: Double(image.width) / Double(width),
+                                 yScale: Double(image.height) / Double(height))
         } catch {
             close()
             throw error

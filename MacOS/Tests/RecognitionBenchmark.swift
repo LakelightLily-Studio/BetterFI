@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import CoreText
+import CoreVideo
 import Foundation
 import ImageIO
 
@@ -8,6 +9,7 @@ import ImageIO
 /// 使用合成游戏帧检查管道识别的正确性、取消行为和稳态耗时。
 struct RecognitionBenchmark {
     @MainActor static func main() async throws {
+        checkMusicNotes()
         var presses = 0
         let ready = PickPrompt(detected: true, score: 1, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1, isTransitioning: false, isExcludedIcon: false)
         let sent = try await PickFrameRunner.run(prompt: ready, isForeground: { true }) {
@@ -244,5 +246,40 @@ struct RecognitionBenchmark {
             print("识别超时检查通过")
         }
         await stalled.close()
+    }
+
+    /// 用合成 BGRA 帧验证坐标、通道、和弦和长按，不捕获游戏也不发送按键。
+    private static func checkMusicNotes() {
+        var buffer: CVPixelBuffer?
+        let width = 1920
+        let height = 1080
+        guard CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &buffer) == kCVReturnSuccess,
+              let buffer, CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess,
+              let base = CVPixelBufferGetBaseAddress(buffer) else { fatalError("无法创建音游测试帧") }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        base.initializeMemory(as: UInt8.self, repeating: 0, count: bytesPerRow * height)
+        let row = base.advanced(by: bytesPerRow * 921).assumingMemoryBound(to: UInt8.self)
+        let playing: [UInt8] = [219, 230, 210, 255, 230, 250]
+        let positions = [417, 628, 844, 1061, 1277, 1493]
+        for (position, blue) in zip(positions, playing) {
+            row[position * 4] = blue
+            row[position * 4 + 2] = 255
+            row[position * 4 + 3] = 255
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        guard MusicNoteDetector.sample(buffer) == playing else { fatalError("音游像素采样位置或通道错误") }
+
+        var detector = MusicNoteDetector()
+        let idle = [UInt8](repeating: 220, count: 6)
+        guard detector.update(blue: playing, at: .zero).isEmpty, !detector.isArmed,
+              detector.update(blue: idle, at: .milliseconds(5)).isEmpty, detector.isArmed,
+              detector.update(blue: playing, at: .milliseconds(10)) == [.press(0), .press(2)],
+              detector.update(blue: idle, at: .milliseconds(89)).isEmpty,
+              detector.update(blue: playing, at: .milliseconds(90)).isEmpty,
+              detector.update(blue: idle, at: .milliseconds(180)) == [.release(0), .release(2)],
+              detector.update(blue: playing, at: .milliseconds(210)) == [.press(0), .press(2)] else {
+            fatalError("音游空闲校验、和弦、长按或重复触发状态错误")
+        }
+        print("千音雅集六键取色、和弦与长按检查通过")
     }
 }

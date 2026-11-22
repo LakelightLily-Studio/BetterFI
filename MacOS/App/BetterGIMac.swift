@@ -6,12 +6,12 @@ struct BetterGIMac: App {
 
     var body: some Scene {
         Window("BetterGI Mac", id: "game-probe") {
-            GameProbeView(model: model)
+            BetterGIWindowView(model: model)
                 .onDisappear(perform: model.cancel)
         }
-        .defaultSize(width: 850, height: 560)
+        .defaultSize(width: 1000, height: 720)
 
-        MenuBarExtra("BetterGI Mac", systemImage: model.isAutoPicking ? "hand.tap.fill" : "hand.tap") {
+        MenuBarExtra("BetterGI Mac", systemImage: model.isBusy ? "play.circle.fill" : "play.circle") {
             Text(model.status)
             Button("停止当前任务", action: model.cancel)
                 .disabled(!model.isBusy)

@@ -1,0 +1,121 @@
+import AppKit
+import Carbon.HIToolbox
+import CoreMedia
+import ScreenCaptureKit
+
+/// 千音雅集单曲演奏：将游戏窗口的持续采样转换为前台六键输入。
+@MainActor
+enum AutoMusicGameTask {
+    private static let keys = [kVK_ANSI_A, kVK_ANSI_S, kVK_ANSI_D, kVK_ANSI_J, kVK_ANSI_K, kVK_ANSI_L]
+
+    /// 独占运行直到停止、游戏失焦或窗口不再产出画面。
+    static func run(in app: NSRunningApplication, reportArmed: () -> Void) async throws {
+        guard let window = try await PlayCoverGame.findWindow(processID: app.processIdentifier) else {
+            throw PlayCoverGame.CaptureUnavailable()
+        }
+        let size = "\(Int(window.width.rounded())) × \(Int(window.height.rounded()))"
+        guard abs(window.width * 9 - window.height * 16) < 1 else {
+            throw PlayCoverGame.failure("自动千音雅集需要 16:9 游戏画面，当前为 \(size)。")
+        }
+        try Task.checkCancellation()
+
+        let configuration = SCStreamConfiguration()
+        configuration.width = MusicNoteDetector.width
+        configuration.height = MusicNoteDetector.height
+        configuration.pixelFormat = kCVPixelFormatType_32BGRA
+        configuration.colorSpaceName = CGColorSpace.sRGB
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 120)
+        configuration.queueDepth = 3
+        configuration.showsCursor = false
+        configuration.ignoreShadowsSingleWindow = true
+        let output = MusicFrameOutput()
+        let stream = SCStream(filter: window.filter, configuration: configuration, delegate: output)
+        try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: DispatchQueue(label: "BetterGI.MusicCapture", qos: .userInteractive))
+        try await setCapture(stream, running: true)
+        do {
+            try await play(in: app, output: output, reportArmed: reportArmed)
+        } catch {
+            try? await setCapture(stream, running: false)
+            throw error
+        }
+        try await setCapture(stream, running: false)
+    }
+
+    /// 让 SCStream 的控制调用留在主 actor，异步等待系统的完成回调。
+    private static func setCapture(_ stream: SCStream, running: Bool) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            let complete: @Sendable ((any Error)?) -> Void = { error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
+            }
+            if running { stream.startCapture(completionHandler: complete) }
+            else { stream.stopCapture(completionHandler: complete) }
+        }
+    }
+
+    /// 对每个实际按下的键保留对应释放事件，保证取消、失焦和异常路径都能清理。
+    private static func play(in app: NSRunningApplication, output: MusicFrameOutput, reportArmed: () -> Void) async throws {
+        guard let source = CGEventSource(stateID: .combinedSessionState) else {
+            throw PlayCoverGame.failure("系统无法创建演奏键盘事件。")
+        }
+        let started = ContinuousClock.now
+        var lastFrame = started
+        var detector = MusicNoteDetector()
+        var releases: [Int: CGEvent] = [:]
+        defer { for event in releases.values { release(event, in: app) } }
+
+        while true {
+            try Task.checkCancellation()
+            guard PlayCoverGame.isForeground(app) else {
+                throw PlayCoverGame.failure("原神已失焦，自动演奏已停止。")
+            }
+            switch output.takeLatest() {
+            case let .frame(blue, time):
+                lastFrame = time
+                let now = ContinuousClock.now
+                if time.duration(to: now) < .milliseconds(100) {
+                    let wasArmed = detector.isArmed
+                    for transition in detector.update(blue: blue, at: started.duration(to: now)) {
+                        switch transition {
+                        case let .press(index):
+                            guard PlayCoverGame.isForeground(app) else {
+                                throw PlayCoverGame.failure("原神已失焦，自动演奏已停止。")
+                            }
+                            let key = CGKeyCode(keys[index])
+                            guard let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
+                                  let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else {
+                                throw PlayCoverGame.failure("系统无法创建演奏键盘事件。")
+                            }
+                            down.flags = []
+                            up.flags = []
+                            releases[index] = up
+                            down.post(tap: .cghidEventTap)
+                        case let .release(index):
+                            if let event = releases.removeValue(forKey: index) { release(event, in: app) }
+                        }
+                    }
+                    if !wasArmed && detector.isArmed { reportArmed() }
+                }
+            case let .stopped(reason):
+                throw PlayCoverGame.failure(reason)
+            case nil:
+                break
+            }
+
+            let now = ContinuousClock.now
+            guard lastFrame.duration(to: now) < .seconds(1) else {
+                throw PlayCoverGame.failure("持续未收到游戏画面，已停止自动演奏。")
+            }
+            guard detector.isArmed || started.duration(to: now) < .seconds(8) else {
+                throw PlayCoverGame.failure("未找到空闲判定点。请检查 16:9、垂落模式和「疏影引蝶映梅红」样式。")
+            }
+            try await Task.sleep(for: .milliseconds(4))
+        }
+    }
+
+    private static func release(_ event: CGEvent, in app: NSRunningApplication) {
+        event.timestamp = DispatchTime.now().uptimeNanoseconds
+        if PlayCoverGame.isForeground(app) { event.post(tap: .cghidEventTap) }
+        else if !app.isTerminated { event.postToPid(app.processIdentifier) }
+    }
+}

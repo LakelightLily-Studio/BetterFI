@@ -1,6 +1,6 @@
 import AppKit
 import CoreGraphics
-import ScreenCaptureKit
+@preconcurrency import ScreenCaptureKit
 
 /// 通过系统接口定位游戏、截取独立窗口和投递一次前台按键。
 @MainActor
@@ -48,7 +48,7 @@ enum PlayCoverGame {
         !app.isTerminated && NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
     }
 
-    nonisolated static func capture(processID: pid_t) async throws -> CGImage {
+    static func capture(processID: pid_t) async throws -> CGImage {
         guard CGPreflightScreenCaptureAccess() else { throw failure("缺少屏幕录制授权，无法截取游戏窗口。") }
 
         do {
@@ -67,7 +67,7 @@ enum PlayCoverGame {
     }
 
     /// 优先选择当前桌面的游戏主窗口，其次选择尺寸符合要求的同进程窗口。
-    nonisolated private static func findWindow(processID: pid_t) async throws
+    static func findWindow(processID: pid_t) async throws
         -> (filter: SCContentFilter, width: CGFloat, height: CGFloat)? {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let windows = content.windows.filter {

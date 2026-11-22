@@ -10,6 +10,8 @@ final class GameProbeModel {
     private(set) var frame: CGImage?
     private(set) var hasGame = false
     private(set) var isAutoPicking = false
+    /// 千音雅集占用当前任务槽时，页面可以直接停止演奏。
+    private(set) var isMusicPlaying = false
     private(set) var interactionCount = 0
     private(set) var recognitionMilliseconds = 0
     /// 最近一次名称 OCR 耗时，命中同画面缓存时接近 0。
@@ -88,6 +90,21 @@ final class GameProbeModel {
     func cancel() {
         operation?.cancel()
         saveFilterSettings()
+    }
+
+    /// 连接原神前台后启动单曲演奏，与自动拾取共用任务互斥和停止入口。
+    func startMusicGame() {
+        run { app in
+            try self.requireScreenAccess()
+            try self.requireInputAccess()
+            self.isMusicPlaying = true
+            defer { self.isMusicPlaying = false }
+            try await self.prepareInput(in: app)
+            self.status = "正在等待千音雅集判定点…"
+            try await AutoMusicGameTask.run(in: app) {
+                self.status = "千音雅集演奏中。离开乐曲前请停止任务。"
+            }
+        }
     }
 
     func startAutoPick() {

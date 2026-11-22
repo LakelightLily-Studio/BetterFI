@@ -5,6 +5,13 @@ import ScreenCaptureKit
 /// 通过系统接口定位游戏、截取独立窗口和投递一次前台按键。
 @MainActor
 enum PlayCoverGame {
+    /// 窗口切换或最小化时，调用方可在下一轮重新尝试截图。
+    struct CaptureUnavailable: LocalizedError {
+        var errorDescription: String? {
+            "暂时找不到可截图的原神窗口。请还原游戏窗口并切到它所在的桌面空间。"
+        }
+    }
+
     static var running: NSRunningApplication? {
         for identifier in ["com.miHoYo.Yuanshen", "com.miHoYo.GenshinImpact"] {
             if let app = NSRunningApplication.runningApplications(withBundleIdentifier: identifier).first {
@@ -14,13 +21,16 @@ enum PlayCoverGame {
         return nil
     }
 
-    static func waitForForeground(_ app: NSRunningApplication) async throws {
-        if NSApp.isActive && !isForeground(app) {
-            app.unhide()
-            NSApp.yieldActivation(to: app)
-            app.activate(from: .current, options: [.activateAllWindows])
-        }
+    /// 在用户发起交互时请求一次前台切换，失焦恢复由用户切回游戏。
+    static func requestForeground(_ app: NSRunningApplication) {
+        guard NSApp.isActive, !app.isTerminated, !isForeground(app) else { return }
+        app.unhide()
+        NSApp.yieldActivation(to: app)
+        app.activate(from: .current, options: [.activateAllWindows])
+    }
 
+    static func waitForForeground(_ app: NSRunningApplication) async throws {
+        requestForeground(app)
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(10)
         while clock.now < deadline && !app.isTerminated {
@@ -39,47 +49,50 @@ enum PlayCoverGame {
     }
 
     nonisolated static func capture(processID: pid_t) async throws -> CGImage {
-        var window = try await findWindow(processID: processID, onScreenOnly: true)
-        if window == nil {
-            if let app = NSRunningApplication(processIdentifier: processID) {
-                app.unhide()
-                app.activate(options: [.activateAllWindows])
-                try await Task.sleep(for: .milliseconds(500))
-            }
-            window = try await findWindow(processID: processID, onScreenOnly: true)
-        }
-        if window == nil {
-            window = try await findWindow(processID: processID, onScreenOnly: false)
-        }
-        guard let window else {
-            throw failure("找不到游戏窗口。请还原游戏窗口并切到它所在的桌面空间。")
-        }
+        guard CGPreflightScreenCaptureAccess() else { throw failure("缺少屏幕录制授权，无法截取游戏窗口。") }
 
-        let filter = SCContentFilter(desktopIndependentWindow: window)
-        let config = SCStreamConfiguration()
-        let width = filter.contentRect.width * CGFloat(filter.pointPixelScale)
-        let height = filter.contentRect.height * CGFloat(filter.pointPixelScale)
-        guard width.isFinite, height.isFinite, width > 0, height > 0 else {
-            throw failure("游戏窗口没有有效的捕获尺寸。")
+        do {
+            guard let capture = try await findWindow(processID: processID) else { throw CaptureUnavailable() }
+
+            let config = SCStreamConfiguration()
+            config.width = Int(capture.width.rounded())
+            config.height = Int(capture.height.rounded())
+            config.ignoreShadowsSingleWindow = true
+            config.showsCursor = false
+            return try await SCScreenshotManager.captureImage(contentFilter: capture.filter, configuration: config)
+        } catch let error as SCStreamError where [.noWindowList, .noDisplayList, .noCaptureSource,
+                                                   .failedApplicationConnectionInterrupted].contains(error.code) {
+            throw CaptureUnavailable()
         }
-        config.width = Int(width.rounded())
-        config.height = Int(height.rounded())
-        config.ignoreShadowsSingleWindow = true
-        config.showsCursor = false
-        return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
     }
 
-    /// 优先选择当前屏幕上的原始游戏窗口，找不到时再接受其他桌面空间的窗口。
-    nonisolated private static func findWindow(processID: pid_t, onScreenOnly: Bool) async throws -> SCWindow? {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: onScreenOnly)
-        let candidates = content.windows.filter {
-            $0.owningApplication?.processID == processID && $0.windowLayer == 0 &&
-                $0.frame.width >= 800 && $0.frame.height >= 450
+    /// 优先选择当前桌面的游戏主窗口，其次选择尺寸符合要求的同进程窗口。
+    nonisolated private static func findWindow(processID: pid_t) async throws
+        -> (filter: SCContentFilter, width: CGFloat, height: CGFloat)? {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let windows = content.windows.filter {
+            $0.owningApplication?.processID == processID && $0.windowLayer == 0 && $0.isOnScreen
         }
-        let titled = candidates.filter { $0.title?.contains("原神") == true }
-        return (titled.isEmpty ? candidates : titled).max {
-            $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height
+        let candidates = windows.compactMap { window
+            -> (filter: SCContentFilter, width: CGFloat, height: CGFloat, hasGameTitle: Bool)? in
+            let title = window.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let hasGameTitle = title == "原神" || title.localizedCaseInsensitiveCompare("Genshin Impact") == .orderedSame
+
+            // Retina 窗口的逻辑尺寸可能很小，按实际捕获像素过滤工具窗口。
+            let filter = SCContentFilter(desktopIndependentWindow: window)
+            let width = filter.contentRect.width * CGFloat(filter.pointPixelScale)
+            let height = filter.contentRect.height * CGFloat(filter.pointPixelScale)
+            guard width.isFinite, height.isFinite, width >= 800, height >= 450,
+                  (1.25...3.6).contains(width / height) else { return nil }
+            return (filter, width, height, hasGameTitle)
         }
+        guard let window = candidates.max(by: {
+            if $0.hasGameTitle != $1.hasGameTitle { return $1.hasGameTitle }
+            return $0.width * $0.height < $1.width * $1.height
+        }) else {
+            return nil
+        }
+        return (window.filter, window.width, window.height)
     }
 
     static func tap(_ key: Int, in app: NSRunningApplication, holdDuration: Duration = .milliseconds(120)) async throws {

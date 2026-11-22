@@ -21,7 +21,7 @@ struct RecognitionBenchmark {
         guard !lostFocus, presses == 0 else { fatalError("失焦后继续交互") }
         for prompt in [PickPrompt(detected: false, score: 0, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1, isTransitioning: false, isExcludedIcon: false),
                        PickPrompt(detected: true, score: 1, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1, isTransitioning: true, isExcludedIcon: false)] {
-            _ = try await PickFrameRunner.run(prompt: prompt, isForeground: { true }) {
+            _ = try await PickFrameRunner.run(prompt: prompt, sinceLastInput: .milliseconds(60), isForeground: { true }) {
                 presses += 1
             }
         }
@@ -143,6 +143,24 @@ struct RecognitionBenchmark {
         let scaledName = try await ItemNameRecognizer().recognize(in: scaledImage, prompt: scaledMatch)
         guard scaledName.text.contains("薄荷") else { fatalError("缩放后的物品名 OCR 未命中：\(scaledName.text)") }
         print("高分辨率画面从 F 提示定位到薄荷 OCR 检查通过")
+
+        var brightBackground = pixels
+        for row in 398..<405 {
+            for column in 1214..<1221 {
+                brightBackground[row * 1920 + column] = 190
+            }
+        }
+        let backgroundFrame = CGImage(width: 1920, height: 1080, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: 1920,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: 0),
+                                      provider: CGDataProvider(data: Data(brightBackground) as CFData)!, decode: nil,
+                                      shouldInterpolate: false, intent: .defaultIntent)!
+        let backgroundPrompt = try await recognizer.detect(in: backgroundFrame)
+        guard backgroundPrompt.detected, backgroundPrompt.isTransitioning else { fatalError("静止背景误判未复现") }
+        let firstPick = try await PickFrameRunner.run(prompt: backgroundPrompt, isForeground: { true }) { }
+        let earlyPick = try await PickFrameRunner.run(prompt: backgroundPrompt, sinceLastInput: .milliseconds(60), isForeground: { true }) { }
+        let laterPick = try await PickFrameRunner.run(prompt: backgroundPrompt, sinceLastInput: .milliseconds(250), isForeground: { true }) { }
+        guard firstPick, !earlyPick, laterPick else { fatalError("静止背景持续阻止拾取，或动画等待未生效") }
+        print("静止背景误判与交互后动画等待检查通过")
         await recognizer.close()
         let blank = CGContext(data: nil, width: 1920, height: 1080, bitsPerComponent: 8, bytesPerRow: 1920,
                               space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!

@@ -41,6 +41,8 @@ final class GameProbeModel {
             self.interactionCount = 0
             defer { self.isAutoPicking = false }
             let clock = ContinuousClock()
+            var lastInput: ContinuousClock.Instant?
+            PlayCoverGame.requestForeground(app)
             while !app.isTerminated {
                 try Task.checkCancellation()
                 guard PlayCoverGame.isForeground(app) else {
@@ -50,11 +52,19 @@ final class GameProbeModel {
                 }
 
                 let capturedAt = clock.now
-                let match = try await self.capturePrompt(in: app)
+                let match: PickPrompt
+                do {
+                    match = try await self.capturePrompt(in: app)
+                } catch is PlayCoverGame.CaptureUnavailable {
+                    self.status = "正在等待游戏画面。请还原原神窗口。"
+                    try await Task.sleep(for: .milliseconds(250))
+                    continue
+                }
                 if !PlayCoverGame.isForeground(app) { continue }
+                let sinceLastInput = lastInput.map { capturedAt - $0 }
                 if clock.now - capturedAt > .seconds(1) {
                     self.status = "本帧识别耗时较长，等待新画面。"
-                } else if match.isTransitioning {
+                } else if PickFrameRunner.isSettling(match, sinceLastInput: sinceLastInput) {
                     self.status = "拾取列表正在变化，等待下一帧。"
                 } else if match.detected {
                     do {
@@ -64,14 +74,21 @@ final class GameProbeModel {
                             try await Task.sleep(for: .milliseconds(200))
                             continue
                         }
-                        let sent = try await PickFrameRunner.run(prompt: match, isForeground: { PlayCoverGame.isForeground(app) }) {
-                            try await PlayCoverGame.tap(kVK_ANSI_F, in: app, holdDuration: .milliseconds(10))
+                        let sent = try await PickFrameRunner.run(prompt: match, sinceLastInput: sinceLastInput,
+                                                               isForeground: {
+                            clock.now - capturedAt <= .seconds(1) && PlayCoverGame.isForeground(app)
+                        }) {
+                            try await PlayCoverGame.tap(kVK_ANSI_F, in: app, holdDuration: .milliseconds(75))
                         }
                         if sent {
+                            lastInput = clock.now
                             self.interactionCount += 1
                             self.status = "自动拾取运行中，已发送 \(self.interactionCount) 次交互。"
-                            try await Task.sleep(for: .milliseconds(10))
+                            try await Task.sleep(for: .milliseconds(60))
                             continue
+                        }
+                        if clock.now - capturedAt > .seconds(1) {
+                            self.status = "本帧识别耗时较长，等待新画面。"
                         }
                     } catch {
                         if !PlayCoverGame.isForeground(app) { continue }
@@ -91,7 +108,6 @@ final class GameProbeModel {
     func capturePreview() {
         run { app in
             try self.requireScreenAccess()
-            try await self.prepareInput(in: app)
             let frame = try await PlayCoverGame.capture(processID: app.processIdentifier)
             try Task.checkCancellation()
             self.frame = frame
@@ -111,13 +127,8 @@ final class GameProbeModel {
     func inspectPrompt() {
         run { app in
             try self.requireScreenAccess()
-            try await self.prepareInput(in: app)
             let match = try await self.capturePrompt(in: app)
             let score = match.score.formatted(.percent.precision(.fractionLength(0)))
-            if match.isTransitioning {
-                self.status = "识别到 F，拾取列表正在变化。"
-                return
-            }
             guard match.detected else {
                 self.status = "未识别到 F 提示（最高匹配度 \(score)）。"
                 return
@@ -141,10 +152,6 @@ final class GameProbeModel {
             let match = try await self.capturePrompt(in: app)
             guard match.detected else {
                 self.status = "未发现 F 提示（最高匹配度 \(match.score.formatted(.percent.precision(.fractionLength(0))))）。"
-                return
-            }
-            guard !match.isTransitioning else {
-                self.status = "拾取列表正在变化，请稍后重试。"
                 return
             }
             let decision = try await self.evaluatePick(match: match)

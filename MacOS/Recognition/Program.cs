@@ -26,7 +26,7 @@ try
             input.ReadExactly(header.AsSpan(1));
             var width = BinaryPrimitives.ReadInt32LittleEndian(header);
             var height = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(4));
-            if (width is < 800 or > 1920 || height is < 450 or > 1080)
+            if (width is < 800 or > 3888 || height is < 450 or > 1080)
                 throw new ArgumentException("识别帧尺寸超出允许范围。");
 
             var length = checked(width * height);
@@ -53,18 +53,21 @@ try
         }
 
         var match = MatchPrompt(frame, fixture, settings, chat);
-        if (!match.Detected || match.IsTransitioning || match.X != 1100 || match.Y != 400)
+        if (!match.Detected || match.IsTransitioning || match.IsExcludedIcon || match.X != 1100 || match.Y != 400)
             throw new InvalidOperationException($"模板匹配结果异常：{match}");
 
-        if (settings is not null)
+        foreach (var icon in new[] { settings, chat })
         {
+            if (icon is null)
+                continue;
+
             using var iconFrame = new Mat(new Size(1920, 1080), MatType.CV_8UC1, Scalar.Black);
             using (var target = new Mat(iconFrame, new Rect(1100, 400, fixture.Width, fixture.Height)))
                 fixture.CopyTo(target);
-            using (var target = new Mat(iconFrame, new Rect(1160, 400, settings.Width, settings.Height)))
-                settings.CopyTo(target);
+            using (var target = new Mat(iconFrame, new Rect(1157, 400, icon.Width, icon.Height)))
+                icon.CopyTo(target);
             if (!MatchPrompt(iconFrame, fixture, settings, chat).IsExcludedIcon)
-                throw new InvalidOperationException("设置图标排除判断未生效。");
+                throw new InvalidOperationException("偏移后的对话或设置图标未触发排除。");
         }
 
         using var resized = new Mat();
@@ -78,6 +81,14 @@ try
         var narrowerMatch = MatchPrompt(windowFrame, fixture, settings, chat);
         if (!narrowerMatch.Detected || Math.Abs(narrowerMatch.X - 1004) > 2 || Math.Abs(narrowerMatch.Y - 436) > 2)
             throw new InvalidOperationException($"带标题栏的 16:10 窗口匹配结果异常：{narrowerMatch}");
+
+        using var wideFrame = new Mat(new Size(2560, 1080), MatType.CV_8UC1, Scalar.Black);
+        using var smallPrompt = new Mat();
+        Cv2.Resize(fixture, smallPrompt, default, 0.8, 0.8, InterpolationFlags.Linear);
+        using (var target = new Mat(wideFrame, new Rect(1420, 400, smallPrompt.Width, smallPrompt.Height)))
+            smallPrompt.CopyTo(target);
+        if (!MatchPrompt(wideFrame, fixture, settings, chat).Detected)
+            throw new InvalidOperationException("宽屏上的小尺寸 F 提示未命中。");
 
         frame.SetTo(Scalar.Black);
         using (var outside = new Mat(frame, new Rect(500, 400, fixture.Width, fixture.Height)))
@@ -106,7 +117,7 @@ try
         if (!MatchPrompt(frame, fixture, settings, chat).IsTransitioning)
             throw new InvalidOperationException("拾取列表动画判断未生效。");
 
-        Console.WriteLine("模板命中、缩放与区域排除检查通过。");
+        Console.WriteLine("模板命中、缩放、宽屏与图标排除检查通过。");
         return 0;
     }
 
@@ -128,8 +139,8 @@ catch (Exception exception)
 static PromptMatch MatchPrompt(Mat screenshot, Mat template, Mat? settingsTemplate = null, Mat? chatTemplate = null)
 {
     var aspect = screenshot.Width / (double)screenshot.Height;
-    if (screenshot.Width < 800 || screenshot.Height < 450 || aspect is < 1.5 or > 1.82)
-        throw new ArgumentException($"需要窗口化 16:9 或 16:10 画面，当前为 {screenshot.Width} × {screenshot.Height}。");
+    if (screenshot.Width < 800 || screenshot.Height < 450 || aspect is < 1.249 or > 3.601)
+        throw new ArgumentException($"游戏画面尺寸超出识别范围：{screenshot.Width} × {screenshot.Height}。");
 
     using var referenceFrame = new Mat();
     var resize = Math.Min(1080d / screenshot.Height, 1);
@@ -144,7 +155,7 @@ static PromptMatch MatchPrompt(Mat screenshot, Mat template, Mat? settingsTempla
     var score = double.NegativeInfinity;
     var promptHeight = 0;
     using var resizedTemplate = new Mat();
-    foreach (var factor in new[] { 1d, 0.9d, 1.1d })
+    foreach (var factor in new[] { 1d, 0.9d, 1.1d, 0.8d, 1.2d })
     {
         Cv2.Resize(template, resizedTemplate, default, scale * factor, scale * factor, InterpolationFlags.Linear);
         var (location, candidateScore) = TemplateMatchHelper.MatchTemplate(searchArea, resizedTemplate, TemplateMatchModes.CCoeffNormed);
@@ -178,12 +189,15 @@ static PromptMatch MatchPrompt(Mat screenshot, Mat template, Mat? settingsTempla
 static bool HasNonPickIcon(Mat frame, Point prompt, int promptHeight, double scale,
     Mat? settingsTemplate, Mat? chatTemplate)
 {
-    var left = prompt.X + (int)(60 * scale);
-    var width = (int)(55 * scale);
-    if (left < 0 || left + width > frame.Width || prompt.Y < 0 || prompt.Y + promptHeight > frame.Height)
+    var padding = (int)Math.Ceiling(4 * scale);
+    var left = Math.Max(0, prompt.X + (int)(60 * scale) - padding);
+    var right = Math.Min(frame.Width, prompt.X + (int)(115 * scale) + padding);
+    var top = Math.Max(0, prompt.Y - padding);
+    var bottom = Math.Min(frame.Height, prompt.Y + promptHeight + padding);
+    if (left >= right || top >= bottom)
         return false;
 
-    using var iconArea = new Mat(frame, new Rect(left, prompt.Y, width, promptHeight));
+    using var iconArea = new Mat(frame, new Rect(left, top, right - left, bottom - top));
     return MatchesTemplate(iconArea, settingsTemplate, scale) || MatchesTemplate(iconArea, chatTemplate, scale);
 }
 

@@ -32,7 +32,8 @@ actor PickPromptRecognizer {
             let scale = min(1080 / Double(image.height), 1)
             let width = Int((Double(image.width) * scale).rounded())
             let height = Int((Double(image.height) * scale).rounded())
-            guard width >= 800, width <= 1920, height >= 450, height <= 1080 else {
+            guard width >= 800, width <= 3888, height >= 450, height <= 1080,
+                  (1.25...3.6).contains(Double(image.width) / Double(image.height)) else {
                 throw failure("游戏画面尺寸超出识别范围。")
             }
             var pixels = Data(count: width * height)

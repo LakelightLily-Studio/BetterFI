@@ -1,4 +1,6 @@
+import AppKit
 import CoreGraphics
+import CoreText
 import Foundation
 import ImageIO
 
@@ -42,6 +44,27 @@ struct RecognitionBenchmark {
         guard !filter.decide("长时间").shouldPick else { fatalError("内置排除词未生效") }
         guard filter.decide("盐").shouldPick, !filter.decide("石").shouldPick else { fatalError("单字物品过滤异常") }
         print("物品名称过滤检查通过")
+
+        let textWidth = 1920
+        let textHeight = 1080
+        let context = CGContext(data: nil, width: textWidth, height: textHeight, bitsPerComponent: 8,
+                                bytesPerRow: textWidth * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(NSColor.black.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: textWidth, height: textHeight))
+        let font = CTFontCreateWithName("PingFang SC" as CFString, 34, nil)
+        let attributed = NSAttributedString(string: "薄荷", attributes: [
+            .font: font,
+            .foregroundColor: NSColor.white
+        ])
+        context.textPosition = CGPoint(x: 1210, y: 640)
+        CTLineDraw(CTLineCreateWithAttributedString(attributed), context)
+        let ocrPrompt = PickPrompt(detected: true, score: 1, x: 1100, y: 400,
+                                   textX: 1205, textY: 400, textWidth: 453, textHeight: 51,
+                                   isTransitioning: false, isExcludedIcon: false)
+        let ocrResult = try await ItemNameRecognizer().recognize(in: context.makeImage()!, prompt: ocrPrompt)
+        guard ocrResult.text.contains("薄荷") else { fatalError("中文物品名称 OCR 未命中: \(ocrResult.text)") }
+        print("中文物品名称 OCR 检查通过")
 
         let resources = URL(fileURLWithPath: CommandLine.arguments[1])
         let template = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithURL(resources.appending(path: "F.png") as CFURL, nil)!, 0, nil)!

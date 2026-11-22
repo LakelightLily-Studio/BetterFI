@@ -27,7 +27,7 @@ actor ItemNameRecognizer {
                             width: textBounds.width / CGFloat(image.width),
                             height: textBounds.height / CGFloat(image.height))
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .fast
+        request.recognitionLevel = .accurate
         request.recognitionLanguages = ["zh-Hans", "en-US"]
         request.usesLanguageCorrection = true
         request.regionOfInterest = region

@@ -176,8 +176,8 @@ static PromptMatch MatchPrompt(Mat screenshot, Mat template, Mat? settingsTempla
     var imageScaleY = screenshot.Height / (double)size.Height;
     var promptX = position.X + region.X;
     var promptY = position.Y + region.Y;
-    var textX = promptX + 115 * scale;
-    var textWidth = 285 * scale;
+    var textX = promptX + 96 * scale;
+    var textWidth = 304 * scale;
     return new PromptMatch(detected, confidence,
         (int)Math.Round(promptX * imageScaleX), (int)Math.Round(promptY * imageScaleY),
         (int)Math.Round(textX * imageScaleX), (int)Math.Round(promptY * imageScaleY),

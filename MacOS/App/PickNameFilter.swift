@@ -18,7 +18,7 @@ struct PickNameFilter: Sendable {
         self.enabled = enabled
         self.ignoredKeywords = ignoredKeywords
             .split(whereSeparator: { $0 == "," || $0 == "，" || $0 == "\n" || $0 == ";" })
-            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .map { Self.normalize(String($0)) }
             .filter { !$0.isEmpty }
     }
 
@@ -36,7 +36,18 @@ struct PickNameFilter: Sendable {
         if let keyword = ignoredKeywords.first(where: { text.contains($0) }) {
             return .skip("命中忽略关键词「\(keyword)」：\(text)")
         }
+        if let keyword = ignoredKeywords.first(where: { Self.matchesMissingFirstCharacter(text, keyword: $0) }) {
+            return .skip("识别为「\(text)」，可能漏读了「\(keyword)」的首字，已跳过")
+        }
         return .pick("拾取：\(text)")
+    }
+
+    /// 仅在中文名称整体等于用户关键词去掉首字后的结果时，按漏读处理。
+    private static func matchesMissingFirstCharacter(_ text: String, keyword: String) -> Bool {
+        keyword.count >= 3 && keyword.dropFirst() == text && keyword.allSatisfy { character in
+            character.unicodeScalars.count == 1 &&
+                character.unicodeScalars.allSatisfy { (0x4E00...0x9FFF).contains($0.value) }
+        }
     }
 
     private static func normalize(_ text: String) -> String {

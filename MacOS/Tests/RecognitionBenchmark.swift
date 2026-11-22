@@ -43,6 +43,11 @@ struct RecognitionBenchmark {
         guard !filter.decide("铁矿石").shouldPick else { fatalError("忽略关键词未生效") }
         guard !filter.decide("长时间").shouldPick else { fatalError("内置排除词未生效") }
         guard filter.decide("盐").shouldPick, !filter.decide("石").shouldPick else { fatalError("单字物品过滤异常") }
+        let flowerFilter = PickNameFilter(enabled: true, ignoredKeywords: "风车菊")
+        guard !flowerFilter.decide("风车菊").shouldPick, !flowerFilter.decide("车菊").shouldPick,
+              flowerFilter.decide("甜甜花").shouldPick, flowerFilter.decide("小车菊").shouldPick else {
+            fatalError("漏读首字过滤范围不正确")
+        }
         print("物品名称过滤检查通过")
 
         let textWidth = 1920
@@ -128,11 +133,11 @@ struct RecognitionBenchmark {
                                 space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
         resized.draw(image, in: CGRect(x: 0, y: 0, width: 2880, height: 1620))
         let scaledFont = CTFontCreateWithName("PingFang SC" as CFString, 34, nil)
-        let scaledText = NSAttributedString(string: "薄荷", attributes: [
+        let scaledText = NSAttributedString(string: "风车菊", attributes: [
             .font: scaledFont,
             .foregroundColor: NSColor.white
         ])
-        resized.textPosition = CGPoint(x: 1830, y: 982)
+        resized.textPosition = CGPoint(x: 1802, y: 982)
         CTLineDraw(CTLineCreateWithAttributedString(scaledText), resized)
         let scaledImage = resized.makeImage()!
         let scaledMatch = try await recognizer.detect(in: scaledImage)
@@ -141,8 +146,10 @@ struct RecognitionBenchmark {
             fatalError("缩放后的 F 提示未命中原始截图坐标：\(scaledMatch)")
         }
         let scaledName = try await ItemNameRecognizer().recognize(in: scaledImage, prompt: scaledMatch)
-        guard scaledName.text.contains("薄荷") else { fatalError("缩放后的物品名 OCR 未命中：\(scaledName.text)") }
-        print("高分辨率画面从 F 提示定位到薄荷 OCR 检查通过")
+        guard scaledName.text == "风车菊", !flowerFilter.decide(scaledName.text).shouldPick else {
+            fatalError("高分辨率拾取名称首字识别或过滤失败：\(scaledName.text)")
+        }
+        print("高分辨率画面完整识别并过滤风车菊检查通过")
 
         var brightBackground = pixels
         for row in 398..<405 {

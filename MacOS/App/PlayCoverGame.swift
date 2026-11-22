@@ -16,8 +16,9 @@ enum PlayCoverGame {
 
     static func waitForForeground(_ app: NSRunningApplication) async throws {
         if NSApp.isActive && !isForeground(app) {
+            app.unhide()
             NSApp.yieldActivation(to: app)
-            app.activate(from: .current)
+            app.activate(from: .current, options: [.activateAllWindows])
         }
 
         let clock = ContinuousClock()
@@ -38,12 +39,19 @@ enum PlayCoverGame {
     }
 
     nonisolated static func capture(processID: pid_t) async throws -> CGImage {
-        let shareable = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-        let windows = shareable.windows.filter {
-            $0.owningApplication?.processID == processID && $0.isOnScreen && $0.windowLayer == 0 &&
-                $0.frame.width >= 400 && $0.frame.height >= 225
+        var window = try await findWindow(processID: processID, onScreenOnly: true)
+        if window == nil {
+            if let app = NSRunningApplication(processIdentifier: processID) {
+                app.unhide()
+                app.activate(options: [.activateAllWindows])
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            window = try await findWindow(processID: processID, onScreenOnly: true)
         }
-        guard let window = windows.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) else {
+        if window == nil {
+            window = try await findWindow(processID: processID, onScreenOnly: false)
+        }
+        guard let window else {
             throw failure("找不到游戏窗口。请还原游戏窗口并切到它所在的桌面空间。")
         }
 
@@ -59,6 +67,19 @@ enum PlayCoverGame {
         config.ignoreShadowsSingleWindow = true
         config.showsCursor = false
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+    }
+
+    /// 优先选择当前屏幕上的原始游戏窗口，找不到时再接受其他桌面空间的窗口。
+    nonisolated private static func findWindow(processID: pid_t, onScreenOnly: Bool) async throws -> SCWindow? {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: onScreenOnly)
+        let candidates = content.windows.filter {
+            $0.owningApplication?.processID == processID && $0.windowLayer == 0 &&
+                $0.frame.width >= 800 && $0.frame.height >= 450
+        }
+        let titled = candidates.filter { $0.title?.contains("原神") == true }
+        return (titled.isEmpty ? candidates : titled).max {
+            $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height
+        }
     }
 
     static func tap(_ key: Int, in app: NSRunningApplication, holdDuration: Duration = .milliseconds(120)) async throws {

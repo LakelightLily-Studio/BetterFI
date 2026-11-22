@@ -91,6 +91,7 @@ final class GameProbeModel {
     func capturePreview() {
         run { app in
             try self.requireScreenAccess()
+            try await self.prepareInput(in: app)
             let frame = try await PlayCoverGame.capture(processID: app.processIdentifier)
             try Task.checkCancellation()
             self.frame = frame
@@ -110,6 +111,7 @@ final class GameProbeModel {
     func inspectPrompt() {
         run { app in
             try self.requireScreenAccess()
+            try await self.prepareInput(in: app)
             let match = try await self.capturePrompt(in: app)
             let score = match.score.formatted(.percent.precision(.fractionLength(0)))
             if match.isTransitioning {

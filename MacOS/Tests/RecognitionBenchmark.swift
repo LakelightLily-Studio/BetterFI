@@ -252,19 +252,20 @@ struct RecognitionBenchmark {
     private static func checkMusicNotes() {
         var buffer: CVPixelBuffer?
         let width = 1920
-        let height = 1080
+        let height = 1200
         guard CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &buffer) == kCVReturnSuccess,
               let buffer, CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess,
               let base = CVPixelBufferGetBaseAddress(buffer) else { fatalError("无法创建音游测试帧") }
         let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
         base.initializeMemory(as: UInt8.self, repeating: 0, count: bytesPerRow * height)
-        let row = base.advanced(by: bytesPerRow * 921).assumingMemoryBound(to: UInt8.self)
         let playing: [UInt8] = [219, 230, 210, 255, 230, 250]
-        let positions = [417, 628, 844, 1061, 1277, 1493]
+        let positions = [(325, 1027), (582, 1027), (836, 1030), (1088, 1030), (1339, 1028), (1591, 1030)]
         for (position, blue) in zip(positions, playing) {
-            row[position * 4] = blue
-            row[position * 4 + 2] = 255
-            row[position * 4 + 3] = 255
+            let (column, row) = position
+            let pixel = base.advanced(by: row * bytesPerRow + column * 4).assumingMemoryBound(to: UInt8.self)
+            pixel[0] = blue
+            pixel[2] = 255
+            pixel[3] = 255
         }
         CVPixelBufferUnlockBaseAddress(buffer, [])
         guard MusicNoteDetector.sample(buffer) == playing else { fatalError("音游像素采样位置或通道错误") }
@@ -280,6 +281,6 @@ struct RecognitionBenchmark {
               detector.update(blue: playing, at: .milliseconds(210)) == [.press(0), .press(2)] else {
             fatalError("音游空闲校验、和弦、长按或重复触发状态错误")
         }
-        print("千音雅集六键取色、和弦与长按检查通过")
+        print("千音雅集 16:10 六键取色、和弦与长按检查通过")
     }
 }

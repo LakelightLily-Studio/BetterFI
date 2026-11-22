@@ -19,7 +19,7 @@ struct MusicGameCard: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("【乐曲】演奏单个乐曲")
-                        Text("在 16:9 游戏窗口进入演奏界面，选择垂落模式和「疏影引蝶映梅红」，使用默认 A S D J K L 键位。离开乐曲前请停止任务。")
+                        Text("在 16:10 游戏窗口进入演奏界面，选择垂落模式和「疏影引蝶映梅红」，使用默认 A S D J K L 键位。离开乐曲前请停止任务。")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }

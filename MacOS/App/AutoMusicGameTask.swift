@@ -14,14 +14,16 @@ enum AutoMusicGameTask {
             throw PlayCoverGame.CaptureUnavailable()
         }
         let size = "\(Int(window.width.rounded())) × \(Int(window.height.rounded()))"
-        guard abs(window.width * 9 - window.height * 16) < 1 else {
-            throw PlayCoverGame.failure("自动千音雅集需要 16:9 游戏画面，当前为 \(size)。")
+        let captureRatio = CGFloat(MusicNoteDetector.width) / CGFloat(MusicNoteDetector.height)
+        guard abs(window.width - window.height * captureRatio) <= 2 else {
+            throw PlayCoverGame.failure("自动千音雅集需要 16:10 游戏画面，当前为 \(size)。")
         }
         try Task.checkCancellation()
 
         let configuration = SCStreamConfiguration()
         configuration.width = MusicNoteDetector.width
         configuration.height = MusicNoteDetector.height
+        configuration.scalesToFit = true
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
         configuration.colorSpaceName = CGColorSpace.sRGB
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 120)
@@ -107,7 +109,7 @@ enum AutoMusicGameTask {
                 throw PlayCoverGame.failure("持续未收到游戏画面，已停止自动演奏。")
             }
             guard detector.isArmed || started.duration(to: now) < .seconds(8) else {
-                throw PlayCoverGame.failure("未找到空闲判定点。请检查 16:9、垂落模式和「疏影引蝶映梅红」样式。")
+                throw PlayCoverGame.failure("未找到空闲判定点。请检查 16:10、垂落模式和「疏影引蝶映梅红」样式。")
             }
             try await Task.sleep(for: .milliseconds(4))
         }

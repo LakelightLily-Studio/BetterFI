@@ -1,7 +1,7 @@
 import CoreVideo
 import Foundation
 
-/// 按 Windows 截图管线的六个判定点、蓝色阈值和最短按住时间识别音符。
+/// 按 macOS 16:10 实测判定点取色，沿用原版的蓝色阈值和最短按住时间。
 struct MusicNoteDetector {
     /// 积累的按键状态以轨道索引区分，支持同一帧触发多键。
     enum Transition: Equatable {
@@ -10,9 +10,12 @@ struct MusicNoteDetector {
     }
 
     static let width = 1920
-    static let height = 1080
-    static let lanePositions = [417, 628, 844, 1061, 1277, 1493]
-    static let judgeY = 921
+    static let height = 1200
+
+    /// A、S、D、J、K、L 在 1920×1200 捕获帧上的实测坐标，原点在左上角。
+    private static let lanePositions: [(column: Int, row: Int)] = [
+        (325, 1027), (582, 1027), (836, 1030), (1088, 1030), (1339, 1028), (1591, 1030)
+    ]
     private static let idleBlue: UInt8 = 220
     private static let minimumHold = Duration.milliseconds(80)
 
@@ -49,7 +52,8 @@ struct MusicNoteDetector {
               CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
-        let row = base.advanced(by: judgeY * CVPixelBufferGetBytesPerRow(buffer)).assumingMemoryBound(to: UInt8.self)
-        return lanePositions.map { row[$0 * 4] }
+        let bytes = base.assumingMemoryBound(to: UInt8.self)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        return lanePositions.map { bytes[$0.row * bytesPerRow + $0.column * 4] }
     }
 }

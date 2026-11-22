@@ -1,9 +1,42 @@
 using System.Text.Json;
+using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using BetterGenshinImpact.Core.Recognition.OpenCv.TemplateMatch;
 using OpenCvSharp;
 
 try
 {
+    if (args is ["--stream", var streamTemplatePath])
+    {
+        using var streamTemplate = LoadGrayImage(streamTemplatePath);
+        using var input = Console.OpenStandardInput();
+        var header = new byte[8];
+        var pixels = Array.Empty<byte>();
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        while (true)
+        {
+            var firstByte = input.ReadByte();
+            if (firstByte < 0)
+                return 0;
+
+            header[0] = (byte)firstByte;
+            input.ReadExactly(header.AsSpan(1));
+            var width = BinaryPrimitives.ReadInt32LittleEndian(header);
+            var height = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(4));
+            if (width is < 800 or > 1920 || height is < 450 or > 1080)
+                throw new ArgumentException("识别帧尺寸超出允许范围。");
+
+            var length = checked(width * height);
+            if (pixels.Length != length)
+                pixels = new byte[length];
+            input.ReadExactly(pixels);
+            using var image = new Mat(height, width, MatType.CV_8UC1);
+            Marshal.Copy(pixels, 0, image.Data, length);
+            Console.WriteLine(JsonSerializer.Serialize(MatchPrompt(image, streamTemplate), options));
+            Console.Out.Flush();
+        }
+    }
+
     if (args is ["--self-test", var fixturePath])
     {
         using var fixture = LoadGrayImage(fixturePath);

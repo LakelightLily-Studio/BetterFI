@@ -11,7 +11,9 @@ final class GameProbeModel {
     private(set) var hasGame = false
     private(set) var isAutoPicking = false
     private(set) var interactionCount = 0
+    private(set) var recognitionMilliseconds = 0
     private var operation: Task<Void, Never>?
+    private let recognizer = PickPromptRecognizer()
     var isBusy: Bool { operation != nil }
 
     func refreshPermissions() {
@@ -60,7 +62,8 @@ final class GameProbeModel {
                 } else {
                     self.status = "自动拾取运行中，等待 F 提示。"
                 }
-                try await Task.sleep(for: .milliseconds(350))
+                let remaining = Duration.milliseconds(100) - (clock.now - capturedAt)
+                if remaining > .zero { try await Task.sleep(for: remaining) }
             }
             self.hasGame = false
             self.status = "原神已退出，自动拾取已停止。"
@@ -120,11 +123,15 @@ final class GameProbeModel {
     }
 
     private func capturePrompt(in app: NSRunningApplication) async throws -> PickPrompt {
+        let clock = ContinuousClock()
+        let started = clock.now
         let image = try await PlayCoverGame.capture(processID: app.processIdentifier)
         try Task.checkCancellation()
         frame = image
-        let match = try await PickPrompt.detect(in: image)
+        let match = try await recognizer.detect(in: image)
         try Task.checkCancellation()
+        let elapsed = clock.now - started
+        recognitionMilliseconds = Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
         return match
     }
 
@@ -138,7 +145,6 @@ final class GameProbeModel {
         hasGame = true
         status = "正在处理…"
         operation = Task {
-            defer { operation = nil }
             do {
                 try await action(app)
             } catch is CancellationError {
@@ -146,6 +152,8 @@ final class GameProbeModel {
             } catch {
                 status = error.localizedDescription
             }
+            await recognizer.close()
+            operation = nil
         }
     }
 

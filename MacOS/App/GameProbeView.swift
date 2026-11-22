@@ -62,6 +62,11 @@ struct GameProbeView: View {
                 Text(model.status)
                     .textSelection(.enabled)
                 Spacer(minLength: 16)
+                if model.recognitionMilliseconds > 0 {
+                    Text("截图与识别 \(model.recognitionMilliseconds) ms")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
                 Button("检查权限", action: model.refreshPermissions)
                     .disabled(model.isBusy)
             }

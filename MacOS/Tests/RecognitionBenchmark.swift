@@ -1,0 +1,102 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+
+@main
+/// 使用合成游戏帧检查管道识别的正确性、取消行为和稳态耗时。
+struct RecognitionBenchmark {
+    static func main() async throws {
+        let resources = URL(fileURLWithPath: CommandLine.arguments[1])
+        let template = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithURL(resources.appending(path: "F.png") as CFURL, nil)!, 0, nil)!
+        var templatePixels = [UInt8](repeating: 0, count: template.width * template.height)
+        templatePixels.withUnsafeMutableBytes { buffer in
+            let context = CGContext(data: buffer.baseAddress, width: template.width, height: template.height,
+                                    bitsPerComponent: 8, bytesPerRow: template.width,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+            context.draw(template, in: CGRect(x: 0, y: 0, width: template.width, height: template.height))
+        }
+        var pixels = [UInt8](repeating: 0, count: 1920 * 1080)
+        for row in 0..<template.height {
+            for column in 0..<template.width {
+                pixels[(400 + row) * 1920 + 1100 + column] = templatePixels[row * template.width + column]
+            }
+        }
+        let image = CGImage(width: 1920, height: 1080, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: 1920,
+                            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: 0),
+                            provider: CGDataProvider(data: Data(pixels) as CFData)!, decode: nil,
+                            shouldInterpolate: false, intent: .defaultIntent)!
+        let recognizer = PickPromptRecognizer(resources: resources)
+        let clock = ContinuousClock()
+        let temporary = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let png = temporary.appending(path: "frame.png")
+        var baseline = [Double]()
+        for _ in 0..<8 {
+            let start = clock.now
+            let destination = CGImageDestinationCreateWithURL(png as CFURL, "public.png" as CFString, 1, nil)!
+            CGImageDestinationAddImage(destination, image, nil)
+            guard CGImageDestinationFinalize(destination) else { fatalError("PNG 编码失败") }
+            let worker = Process()
+            worker.executableURL = resources.appending(path: "Recognition/BetterGI.Mac.Recognition")
+            worker.arguments = [png.path, resources.appending(path: "F.png").path]
+            let output = Pipe()
+            worker.standardOutput = output
+            try worker.run()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            worker.waitUntilExit()
+            guard worker.terminationStatus == 0, try JSONDecoder().decode(PickPrompt.self, from: data).detected else {
+                fatalError("单次进程基线未命中模板")
+            }
+            let elapsed = clock.now - start
+            baseline.append(Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15)
+        }
+        print("同帧 PNG 与单次进程基线平均 ms: \(baseline.reduce(0, +) / Double(baseline.count))")
+        var samples = [Double]()
+        for index in 0..<21 {
+            let start = clock.now
+            let result = try await recognizer.detect(in: image)
+            guard result.detected else { fatalError("真实模板在 Swift 灰度管道中未命中: \(result.score)") }
+            let elapsed = clock.now - start
+            let ms = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
+            if index == 0 { print("首帧 ms: \(ms)") }
+            else { samples.append(ms) }
+        }
+        print("后续帧平均 ms: \(samples.reduce(0, +) / Double(samples.count))")
+        await recognizer.close()
+        let resized = CGContext(data: nil, width: 2880, height: 1620, bitsPerComponent: 8, bytesPerRow: 2880,
+                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+        resized.draw(image, in: CGRect(x: 0, y: 0, width: 2880, height: 1620))
+        let scaledMatch = try await recognizer.detect(in: resized.makeImage()!)
+        guard scaledMatch.detected else { fatalError("缩放后的真实模板未命中") }
+        await recognizer.close()
+        let blank = CGContext(data: nil, width: 1920, height: 1080, bitsPerComponent: 8, bytesPerRow: 1920,
+                              space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+        let negative = try await recognizer.detect(in: blank.makeImage()!)
+        guard !negative.detected else { fatalError("空白帧误命中") }
+        await recognizer.close()
+        let pending = Task { try await recognizer.detect(in: image) }
+        pending.cancel()
+        do { _ = try await pending.value; fatalError("取消未生效") }
+        catch is CancellationError { print("重复帧、缩放、空白帧、关闭后重启与取消检查通过") }
+        await recognizer.close()
+
+        let fakeResources = temporary.appending(path: "fake")
+        try FileManager.default.createDirectory(at: fakeResources.appending(path: "Recognition"), withIntermediateDirectories: true)
+        let executable = fakeResources.appending(path: "Recognition/BetterGI.Mac.Recognition")
+        try Data("#!/bin/sh\nexec /bin/sleep 30\n".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let stalled = PickPromptRecognizer(resources: fakeResources)
+        let interrupted = Task { try await stalled.detect(in: image) }
+        try await Task.sleep(for: .milliseconds(100))
+        interrupted.cancel()
+        do { _ = try await interrupted.value; fatalError("处理中取消未生效") }
+        catch is CancellationError { print("处理中取消检查通过") }
+        do { _ = try await stalled.detect(in: image); fatalError("识别超时未生效") }
+        catch {
+            guard error.localizedDescription.contains("超时") else { throw error }
+            print("识别超时检查通过")
+        }
+        await stalled.close()
+    }
+}

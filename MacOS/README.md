@@ -51,7 +51,7 @@ swift MacOS/Tools/MusicPointCalibrator.swift
 
 从其他目录运行时，把脚本路径换成绝对路径。附加 `--help` 可以查看操作提示。
 
-脚本会在游戏窗口上显示透明取点层。按 A、S、D、J、K、L 的顺序点击六个白色判定点，结果会打印到终端并写入 `/tmp/bettergi-music-points.json`。脚本只记录鼠标位置，不发送游戏按键；按 Esc 可取消。
+运行后在 20 秒内手动切回原神。如果系统没有返回主窗口边界，脚本会提示先点游戏画面的左上角和右下角，排除标题栏和黑边。也可以附加 `--manual` 直接使用手动框选。然后按 A、S、D、J、K、L 的顺序点击六个白色判定点，结果会打印到终端并写入 `/tmp/bettergi-music-points.json`。按 Esc 可取消。
 
 ## 识别性能
 

@@ -2,4 +2,5 @@
 struct PickPrompt: Decodable, Sendable {
     let detected: Bool
     let score: Double
+    let count: Int
 }

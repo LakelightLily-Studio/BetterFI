@@ -12,6 +12,7 @@ final class GameProbeModel {
     private(set) var isAutoPicking = false
     private(set) var interactionCount = 0
     private(set) var recognitionMilliseconds = 0
+    var maxBatchCount = 3
     private var operation: Task<Void, Never>?
     private let recognizer = PickPromptRecognizer()
     var isBusy: Bool { operation != nil }
@@ -35,7 +36,6 @@ final class GameProbeModel {
             self.interactionCount = 0
             defer { self.isAutoPicking = false }
             let clock = ContinuousClock()
-            var nextInput = clock.now
             while !app.isTerminated {
                 try Task.checkCancellation()
                 guard PlayCoverGame.isForeground(app) else {
@@ -49,16 +49,19 @@ final class GameProbeModel {
                 if !PlayCoverGame.isForeground(app) { continue }
                 if clock.now - capturedAt > .seconds(1) {
                     self.status = "本帧识别耗时较长，等待新画面。"
-                } else if match.detected && clock.now >= nextInput {
+                } else if match.detected {
                     do {
-                        try await PlayCoverGame.tap(kVK_ANSI_F, in: app)
+                        _ = try await PickBatchRunner.run(visibleCount: match.count, limit: self.maxBatchCount,
+                                                         isForeground: { PlayCoverGame.isForeground(app) }) {
+                            try await PlayCoverGame.tap(kVK_ANSI_F, in: app)
+                            self.interactionCount += 1
+                        }
                     } catch {
                         if !PlayCoverGame.isForeground(app) { continue }
                         throw error
                     }
-                    self.interactionCount += 1
-                    nextInput = clock.now + .milliseconds(600)
-                    self.status = "自动拾取运行中，已发送 \(self.interactionCount) 次交互。"
+                    self.status = "本帧发现 \(match.count) 个 F 提示，已累计发送 \(self.interactionCount) 次交互。"
+                    try await Task.sleep(for: .milliseconds(100))
                 } else {
                     self.status = "自动拾取运行中，等待 F 提示。"
                 }
@@ -94,7 +97,7 @@ final class GameProbeModel {
             try self.requireScreenAccess()
             let match = try await self.capturePrompt(in: app)
             let score = match.score.formatted(.percent.precision(.fractionLength(0)))
-            self.status = match.detected ? "识别到 F 提示（匹配度 \(score)）。" : "未识别到 F 提示（最高匹配度 \(score)）。"
+            self.status = match.detected ? "识别到 \(match.count) 个 F 提示（最高匹配度 \(score)）。" : "未识别到 F 提示（最高匹配度 \(score)）。"
         }
     }
 

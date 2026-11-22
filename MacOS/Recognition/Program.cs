@@ -47,12 +47,12 @@ try
         }
 
         var match = MatchPrompt(frame, fixture);
-        if (!match.Detected || match.X != 1100 || match.Y != 400)
+        if (!match.Detected || match.Count != 1 || match.X != 1100 || match.Y != 400)
             throw new InvalidOperationException($"模板匹配结果异常：{match}");
 
         using var resized = new Mat();
         Cv2.Resize(frame, resized, new Size(1280, 720), interpolation: InterpolationFlags.Area);
-        if (!MatchPrompt(resized, fixture).Detected)
+        if (MatchPrompt(resized, fixture).Count != 1)
             throw new InvalidOperationException("缩小后的帧未识别模板。");
 
         using var narrowerFrame = new Mat(frame, new Rect(96, 0, 1728, 1080));
@@ -69,6 +69,14 @@ try
         }
         if (MatchPrompt(frame, fixture).Detected)
             throw new InvalidOperationException("搜索区域之外的模板被误识别。");
+
+        foreach (var row in new[] { 400, 470, 540, 610 })
+        {
+            using var target = new Mat(frame, new Rect(1100, row, fixture.Width, fixture.Height));
+            fixture.CopyTo(target);
+        }
+        if (MatchPrompt(frame, fixture).Count != 4)
+            throw new InvalidOperationException("多个 F 提示的计数或跨尺度去重异常。");
 
         Console.WriteLine("模板命中、缩放与区域排除检查通过。");
         return 0;
@@ -106,6 +114,7 @@ static PromptMatch MatchPrompt(Mat screenshot, Mat template)
     using var searchArea = new Mat(referenceFrame, region);
     var position = default(Point);
     var score = double.NegativeInfinity;
+    var candidates = new List<(Point Location, double Score, int Height)>();
     using var resizedTemplate = new Mat();
     foreach (var factor in new[] { 1d, 0.9d, 1.1d })
     {
@@ -113,12 +122,36 @@ static PromptMatch MatchPrompt(Mat screenshot, Mat template)
         var (location, candidateScore) = TemplateMatchHelper.MatchTemplate(searchArea, resizedTemplate, TemplateMatchModes.CCoeffNormed);
         if (double.IsFinite(candidateScore) && candidateScore > score)
             (position, score) = (location, candidateScore);
+
+        using var scores = new Mat();
+        Cv2.MatchTemplate(searchArea, resizedTemplate, scores, TemplateMatchModes.CCoeffNormed);
+        for (var index = 0; index < 16; index++)
+        {
+            Cv2.MinMaxLoc(scores, out _, out var peak, out _, out var point);
+            if (!double.IsFinite(peak) || peak < 0.8)
+                break;
+
+            candidates.Add((point, peak, resizedTemplate.Height));
+            var left = Math.Max(0, point.X - resizedTemplate.Width / 2);
+            var top = Math.Max(0, point.Y - resizedTemplate.Height / 2);
+            var right = Math.Min(scores.Width, point.X + resizedTemplate.Width / 2 + 1);
+            var bottom = Math.Min(scores.Height, point.Y + resizedTemplate.Height / 2 + 1);
+            using var suppressed = new Mat(scores, new Rect(left, top, right - left, bottom - top));
+            suppressed.SetTo(Scalar.All(-1));
+        }
     }
 
+    var rows = new List<(Point Location, int Height)>();
+    foreach (var candidate in candidates.OrderByDescending(candidate => candidate.Score))
+    {
+        if (rows.Any(row => Math.Abs(row.Location.Y - candidate.Location.Y) < Math.Max(row.Height, candidate.Height) * 0.7))
+            continue;
+        rows.Add((candidate.Location, candidate.Height));
+    }
     var confidence = double.IsFinite(score) ? Math.Clamp(score, -1, 1) : 0;
-    return new PromptMatch(confidence >= 0.8, confidence,
+    return new PromptMatch(rows.Count > 0, confidence,
         (int)Math.Round((position.X + region.X) * screenshot.Width / (double)size.Width),
-        (int)Math.Round((position.Y + region.Y) * screenshot.Height / (double)size.Height));
+        (int)Math.Round((position.Y + region.Y) * screenshot.Height / (double)size.Height), rows.Count);
 }
 
 /// <summary>读取截图或模板，拒绝无法解码的文件。</summary>
@@ -133,4 +166,4 @@ static Mat LoadGrayImage(string path)
 }
 
 /// <summary>输出可供 macOS 客户端解析的识别结果，坐标使用原截图像素。</summary>
-internal readonly record struct PromptMatch(bool Detected, double Score, int X, int Y);
+internal readonly record struct PromptMatch(bool Detected, double Score, int X, int Y, int Count);

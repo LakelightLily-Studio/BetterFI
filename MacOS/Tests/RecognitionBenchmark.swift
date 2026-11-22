@@ -5,7 +5,32 @@ import ImageIO
 @main
 /// 使用合成游戏帧检查管道识别的正确性、取消行为和稳态耗时。
 struct RecognitionBenchmark {
-    static func main() async throws {
+    @MainActor static func main() async throws {
+        var presses = 0
+        let capped = try await PickBatchRunner.run(visibleCount: 5, limit: 3, isForeground: { true }) {
+            presses += 1
+        }
+        guard capped == 3, presses == 3 else { fatalError("批次上限未生效") }
+        presses = 0
+        let interruptedBatch = try await PickBatchRunner.run(visibleCount: 3, limit: 3, isForeground: { presses == 0 }) {
+            presses += 1
+        }
+        guard interruptedBatch == 1, presses == 1 else { fatalError("失焦后继续执行旧批次") }
+        presses = 0
+        for visible in [4, 1, 2, 0] {
+            _ = try await PickBatchRunner.run(visibleCount: visible, limit: 3, isForeground: { true }) {
+                presses += 1
+            }
+        }
+        guard presses == 6 else { fatalError("重新识别后的批次数异常") }
+        let cancelledBatch = Task { @MainActor in
+            try await PickBatchRunner.run(visibleCount: 3, limit: 3, isForeground: { true }) {
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+        do { _ = try await cancelledBatch.value; fatalError("取消后继续批次") }
+        catch is CancellationError { print("批次上限、失焦、重新计数与取消检查通过") }
+
         let resources = URL(fileURLWithPath: CommandLine.arguments[1])
         let template = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithURL(resources.appending(path: "F.png") as CFURL, nil)!, 0, nil)!
         var templatePixels = [UInt8](repeating: 0, count: template.width * template.height)

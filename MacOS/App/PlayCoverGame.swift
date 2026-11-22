@@ -14,18 +14,27 @@ enum PlayCoverGame {
         return nil
     }
 
-    static func activate(_ app: NSRunningApplication) async throws {
-        NSApp.yieldActivation(to: app)
-        app.activate()
-        for _ in 0..<20 {
+    static func waitForForeground(_ app: NSRunningApplication) async throws {
+        if NSApp.isActive && !isForeground(app) {
+            NSApp.yieldActivation(to: app)
+            app.activate(from: .current)
+        }
+
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(10)
+        while clock.now < deadline && !app.isTerminated {
             try Task.checkCancellation()
-            if app.isActive {
+            if isForeground(app) {
                 try await Task.sleep(for: .milliseconds(250))
-                if app.isActive { return }
+                if isForeground(app) { return }
             }
             try await Task.sleep(for: .milliseconds(50))
         }
-        throw failure("未能切到原神，请检查游戏窗口是否已打开。")
+        throw failure("未检测到原神处于前台。请重试，并在 10 秒内点一下游戏窗口。")
+    }
+
+    private static func isForeground(_ app: NSRunningApplication) -> Bool {
+        !app.isTerminated && NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
     }
 
     nonisolated static func capture(processID: pid_t) async throws -> CGImage {
@@ -55,18 +64,19 @@ enum PlayCoverGame {
     static func tap(_ key: Int, in app: NSRunningApplication) async throws {
         try Task.checkCancellation()
         guard CGPreflightPostEventAccess() else { throw failure("缺少辅助功能授权，已取消发送按键。") }
-        guard app.isActive, !app.isTerminated else { throw failure("游戏已失焦，已取消发送按键。") }
-        let source = CGEventSource(stateID: .privateState)
-        guard let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(key), keyDown: true),
+        guard let source = CGEventSource(stateID: .combinedSessionState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(key), keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(key), keyDown: false) else {
             throw failure("系统无法创建键盘事件。")
         }
 
-        let processID = app.processIdentifier
+        guard isForeground(app) else { throw failure("游戏已失焦，已取消发送按键。") }
+        down.flags = []
+        up.flags = []
         down.post(tap: .cghidEventTap)
         defer {
-            if app.isActive { up.post(tap: .cghidEventTap) }
-            else if !app.isTerminated { up.postToPid(processID) }
+            if isForeground(app) { up.post(tap: .cghidEventTap) }
+            else if !app.isTerminated { up.postToPid(app.processIdentifier) }
         }
         try await Task.sleep(for: .milliseconds(120))
     }

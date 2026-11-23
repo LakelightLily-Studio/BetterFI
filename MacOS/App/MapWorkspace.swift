@@ -1,0 +1,102 @@
+import AppKit
+import Observation
+
+/// 当前路线草稿、调度器配置和执行记录在切换页面时保持一致。
+@MainActor
+@Observable
+final class MapWorkspace {
+    var route = MapRoute()
+    var options: MapRouteOptions
+    var groups: [MapDispatchGroup]
+    var records: [MapRouteRunRecord]
+    var selectedPoint: UUID?
+    private(set) var editingFile: URL?
+    private(set) var mapPosition: MapPlayerPosition?
+    private(set) var isRecording = false
+    @ObservationIgnored private var recordingMonitor: Any?
+
+    init() {
+        options = Self.load(MapRouteOptions.self, file: "MapRouteOptions.json") ?? MapRouteOptions()
+        groups = Self.load([MapDispatchGroup].self, file: "MapDispatchGroups.json") ?? []
+        records = Self.load([MapRouteRunRecord].self, file: "MapRouteRuns.json") ?? []
+    }
+
+    func newRoute() {
+        let scene = route.mapName
+        let method = route.matchingMethod
+        route = MapRoute()
+        route.mapName = scene
+        route.matchingMethod = method
+        selectedPoint = nil
+        editingFile = nil
+    }
+
+    func open(_ url: URL) throws {
+        let imported = try MapRouteLibrary.read(url)
+        route = imported
+        editingFile = url
+        selectedPoint = route.points.first?.id
+    }
+
+    func save(_ url: URL) throws {
+        try MapRouteLibrary.save(route, to: url)
+        editingFile = url
+    }
+
+    func record(_ position: MapPlayerPosition, append: Bool) {
+        mapPosition = position
+        guard append else { return }
+        addPoint(x: position.x, y: position.y, type: route.points.isEmpty ? "teleport" : "path")
+    }
+
+    func addPoint(x: Double, y: Double, type: String = "path") {
+        let point = MapRoutePoint(x: x, y: y, type: type)
+        route.points.append(point)
+        selectedPoint = point.id
+    }
+
+    func beginRecording(capture: @escaping @MainActor () -> Void) {
+        isRecording = true
+        recordingMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { event in
+            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            guard modifiers == [.control, .option], event.charactersIgnoringModifiers?.lowercased() == "r",
+                  !event.isARepeat else { return }
+            Task { @MainActor in capture() }
+        }
+    }
+
+    func stopRecording() {
+        isRecording = false
+        if let recordingMonitor { NSEvent.removeMonitor(recordingMonitor) }
+        recordingMonitor = nil
+    }
+
+    /// 路线 CD 使用正文指纹和用户指定的账号标记。
+    func coolingDown(_ route: MapRoute, options: MapRouteOptions, now: Date = .now) throws -> Bool {
+        guard options.cooldownHours > 0 else { return false }
+        let fingerprint = try MapRouteLibrary.key(for: route)
+        return records.contains {
+            $0.succeeded && $0.fingerprint == fingerprint && $0.account == options.account &&
+                now.timeIntervalSince($0.endedAt) < Double(options.cooldownHours) * 3600
+        }
+    }
+
+    func appendRun(_ route: MapRoute, account: String, succeeded: Bool, detail: String) throws {
+        let record = MapRouteRunRecord(fingerprint: try MapRouteLibrary.key(for: route), route: route.name,
+                                       account: account, endedAt: .now, succeeded: succeeded, detail: detail)
+        records.insert(record, at: 0)
+        try Self.write(records, file: "MapRouteRuns.json")
+    }
+
+    func saveOptions() throws { try Self.write(options, file: "MapRouteOptions.json") }
+    func saveGroups() throws { try Self.write(groups, file: "MapDispatchGroups.json") }
+
+    private static func load<Value: Decodable>(_ type: Value.Type, file: String) -> Value? {
+        try? JSONDecoder().decode(type, from: Data(contentsOf: MapRouteLibrary.root.appending(path: file)))
+    }
+
+    private static func write<Value: Encodable>(_ value: Value, file: String) throws {
+        try FileManager.default.createDirectory(at: MapRouteLibrary.root, withIntermediateDirectories: true)
+        try JSONEncoder().encode(value).write(to: MapRouteLibrary.root.appending(path: file), options: .atomic)
+    }
+}

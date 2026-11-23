@@ -1,0 +1,32 @@
+import CoreGraphics
+import Foundation
+import Vision
+
+/// 识别地图区域列表及传送面板文字，返回相对截图的位置。
+actor MapTextReader {
+    func find(_ names: [String], in image: CGImage, region: CGRect) throws -> MapScreenPoint? {
+        try Task.checkCancellation()
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+        request.regionOfInterest = region
+        try VNImageRequestHandler(cgImage: image, orientation: .up).perform([request])
+        let normalized = names.map(Self.normalize).filter { !$0.isEmpty }
+        let matches = request.results?.compactMap { observation -> (MapScreenPoint, Bool, Float)? in
+            guard let found = observation.topCandidates(1).first, found.confidence >= 0.45 else { return nil }
+            let text = Self.normalize(found.string)
+            guard normalized.contains(where: { text == $0 || text.contains($0) }) else { return nil }
+            return (MapScreenPoint(x: observation.boundingBox.midX, y: 1 - observation.boundingBox.midY),
+                    normalized.contains(text), found.confidence)
+        }
+        return matches?.max { left, right in
+            if left.1 != right.1 { return right.1 }
+            return left.2 < right.2
+        }?.0
+    }
+
+    private static func normalize(_ value: String) -> String {
+        value.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
+            .filter { $0.isLetter || $0.isNumber }
+    }
+}

@@ -66,6 +66,24 @@ struct MapScriptWorker {
             };
             for (const key of Object.keys(route)) route[key[0].toUpperCase() + key.slice(1)] = route[key];
             globalThis.pathingScript = Object.freeze(route);
+            const mapCall = (command, args = {}) => {
+                const reply = invoke("game." + command, JSON.stringify(args));
+                return reply === undefined || reply === null ? null : JSON.parse(reply);
+            };
+            const game = {
+                tp: async (x, y, map = "Teyvat", force = false) =>
+                    mapCall("tp", { x: Number(x), y: Number(y), scene: typeof map === "boolean" ? "Teyvat" : map,
+                        force: typeof map === "boolean" ? map : force }),
+                getPositionFromMap: (scene = "Teyvat") => mapCall("position", { scene }),
+                getPositionFromMapWithMatchingMethod: (first, second) =>
+                    mapCall("position", second === undefined ? { method: first } : { scene: first, method: second }),
+                getPositionFromBigMap: (scene = "Teyvat") => mapCall("bigMap", { scene }),
+                getCameraOrientation: () => mapCall("heading"),
+                switchParty: async name => mapCall("switchParty", { name }),
+                setTime: async (hour, minute) => mapCall("setTime", { hour: Number(hour), minute: Number(minute) })
+            };
+            for (const key of Object.keys(game)) game[key[0].toUpperCase() + key.slice(1)] = game[key];
+            globalThis.genshin = Object.freeze(game);
             globalThis.file = Object.freeze({
                 readTextSync: path => invoke("read", path),
                 readText: async path => invoke("read", path),

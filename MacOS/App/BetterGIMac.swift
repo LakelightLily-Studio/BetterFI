@@ -14,7 +14,7 @@ struct BetterGIMac: App {
         MenuBarExtra("BetterGI Mac", systemImage: model.isBusy ? "play.circle.fill" : "play.circle") {
             Text(model.status)
             Button("停止当前任务", action: model.cancel)
-                .disabled(!model.isBusy)
+                .disabled(!model.isBusy && !model.maps.isRecording)
         }
     }
 }

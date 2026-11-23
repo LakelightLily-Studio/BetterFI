@@ -1,0 +1,237 @@
+import AppKit
+import Carbon.HIToolbox
+import CoreGraphics
+@preconcurrency import ScreenCaptureKit
+
+/// 只对本次用户启动的原神前台窗口截图并发送路线操作。
+@MainActor
+final class MapGameSession {
+    private let app: NSRunningApplication
+    private let filter: SCContentFilter
+    private let configuration: SCStreamConfiguration
+    private let windowID: CGWindowID
+    private var lastWindowBounds: CGRect?
+    private var contentBounds = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+    init(app: NSRunningApplication) async throws {
+        self.app = app
+        guard let window = try await PlayCoverGame.findWindow(processID: app.processIdentifier) else {
+            throw PlayCoverGame.CaptureUnavailable()
+        }
+        filter = window.filter
+        windowID = window.windowID
+        let scale = min(1920 / window.width, 1)
+        let config = SCStreamConfiguration()
+        config.width = Int((window.width * scale).rounded())
+        config.height = Int((window.height * scale).rounded())
+        config.showsCursor = false
+        config.ignoreShadowsSingleWindow = true
+        config.ignoreGlobalClipSingleWindow = true
+        config.pixelFormat = kCVPixelFormatType_32BGRA
+        configuration = config
+    }
+
+    /// 捕获已选择的窗口。识别和点击共用这次捕获的坐标基准。
+    func capture() async throws -> CGImage {
+        try checkForeground()
+        let bounds = try windowBounds()
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+        try checkForeground()
+        guard try windowBounds() == bounds else { throw MapRouteError("游戏窗口在截图时发生了移动。") }
+        let content = MapCaptureContent.crop(image)
+        lastWindowBounds = bounds
+        contentBounds = content.rectangle
+        return content.image
+    }
+
+    /// 保持游戏按键一段时间，取消、失焦、异常时也立即释放。
+    func key(_ code: Int, _ duration: Duration = .milliseconds(90)) async throws {
+        try await keys([code], duration)
+    }
+
+    /// 按住纳西妲战技并转动一周，最后释放键盘事件。
+    func holdSkillAndSweep() async throws {
+        try await withKeys([kVK_ANSI_E]) {
+            try await Task.sleep(for: .milliseconds(370))
+            for _ in 0..<24 {
+                try rotate(dx: 46)
+                try await Task.sleep(for: .milliseconds(32))
+            }
+        }
+    }
+
+    /// 按顺序按下组合键，按相反顺序释放。
+    func keys(_ codes: [Int], _ duration: Duration) async throws {
+        try await withKeys(codes) {
+            let deadline = ContinuousClock.now + duration
+            while ContinuousClock.now < deadline {
+                try checkForeground()
+                try await Task.sleep(for: min(.milliseconds(50), max(.zero, deadline - ContinuousClock.now)))
+            }
+        }
+    }
+
+    private func withKeys(_ codes: [Int], _ perform: @MainActor () async throws -> Void) async throws {
+        try checkForeground()
+        guard CGPreflightPostEventAccess(), let source = CGEventSource(stateID: .combinedSessionState) else {
+            throw MapRouteError("缺少辅助功能授权，无法发送路线操作。")
+        }
+        let events = try codes.map { code in
+            guard let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: false) else {
+                throw MapRouteError("系统无法创建路线按键。")
+            }
+            down.flags = []
+            up.flags = []
+            return (down, up)
+        }
+        for (down, _) in events { down.post(tap: .cghidEventTap) }
+        defer { for (_, up) in events.reversed() { release(up) } }
+
+        try await perform()
+    }
+
+    /// 通过相对鼠标事件水平转动游戏镜头。
+    func rotate(dx: Int, dy: Int = 0) throws {
+        try checkForeground()
+        guard CGPreflightPostEventAccess(), let pointer = CGEvent(source: nil)?.location,
+              let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pointer, mouseButton: .left) else {
+            throw MapRouteError("无法发送相对鼠标移动。")
+        }
+        event.setIntegerValueField(.mouseEventDeltaX, value: Int64(dx))
+        event.setIntegerValueField(.mouseEventDeltaY, value: Int64(dy))
+        event.post(tap: .cghidEventTap)
+    }
+
+    /// 点击识别到的游戏窗口内位置，并等待游戏界面响应。
+    func click(_ point: CGPoint) async throws {
+        let location = try screenLocation(point)
+        try await pressMouse(at: location, button: .left, down: .leftMouseDown, up: .leftMouseUp, hold: .milliseconds(60))
+    }
+
+    /// 发送战斗鼠标键，按住和松开均受当前路线任务取消控制。
+    func attack(hold: Duration = .milliseconds(85)) async throws {
+        try checkForeground()
+        guard let point = CGEvent(source: nil)?.location, try windowBounds().contains(point) else {
+            throw MapRouteError("请将鼠标放在原神窗口内，再执行含攻击的路线。")
+        }
+        try await pressMouse(at: point, button: .left, down: .leftMouseDown, up: .leftMouseUp, hold: hold)
+    }
+
+    /// 鱼饵菜单由右键打开，按键释放仍绑定当前游戏进程。
+    func rightClick(_ point: CGPoint) async throws {
+        let location = try screenLocation(point)
+        try await pressMouse(at: location, button: .right, down: .rightMouseDown, up: .rightMouseUp, hold: .milliseconds(65))
+    }
+
+    /// 抛竿和拉条在一个受取消保护的鼠标会话中调整按键状态。
+    func withFishingMouse(_ operation: @MainActor (@MainActor (Bool) throws -> Void) async throws -> Void) async throws {
+        try checkForeground()
+        let location = try screenLocation(CGPoint(x: 0.5, y: 0.5))
+        let down = try mouse(.leftMouseDown, at: location, button: .left)
+        let up = try mouse(.leftMouseUp, at: location, button: .left)
+        var held = false
+        defer { if held { release(up) } }
+        try await operation { shouldHold in
+            try checkForeground()
+            if held == shouldHold { return }
+            (shouldHold ? down : up).post(tap: .cghidEventTap)
+            held = shouldHold
+        }
+    }
+
+    /// 从一个地图位置拖到另一个位置，始终限制在捕获窗口内。
+    func drag(from start: CGPoint, to end: CGPoint) async throws {
+        let first = try screenLocation(start)
+        let last = try screenLocation(end)
+        let down = try mouse(.leftMouseDown, at: first, button: .left)
+        let up = try mouse(.leftMouseUp, at: last, button: .left)
+        down.post(tap: .cghidEventTap)
+        defer { release(up) }
+        for step in 1...8 {
+            try checkForeground()
+            try Task.checkCancellation()
+            let fraction = CGFloat(step) / 8
+            let point = CGPoint(x: first.x + (last.x - first.x) * fraction, y: first.y + (last.y - first.y) * fraction)
+            let drag = try mouse(.leftMouseDragged, at: point, button: .left)
+            drag.post(tap: .cghidEventTap)
+            try await Task.sleep(for: .milliseconds(24))
+        }
+    }
+
+    /// 滚动地图缩放，在地图中央发出滚轮事件。
+    func zoom(_ amount: Int32) throws {
+        try scroll(amount, at: CGPoint(x: 0.5, y: 0.5))
+    }
+
+    /// 在当前确认过的窗口位置发送滚轮事件。
+    func scroll(_ amount: Int32, at point: CGPoint) throws {
+        let location = try screenLocation(point)
+        guard CGPreflightPostEventAccess(),
+              let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
+                                  wheel1: amount, wheel2: 0, wheel3: 0) else {
+            throw MapRouteError("系统无法创建地图缩放事件。")
+        }
+        event.location = location
+        event.post(tap: .cghidEventTap)
+    }
+
+    private func pressMouse(at point: CGPoint, button: CGMouseButton, down: CGEventType, up: CGEventType, hold: Duration) async throws {
+        try checkForeground()
+        let press = try mouse(down, at: point, button: button)
+        let releaseEvent = try mouse(up, at: point, button: button)
+        press.post(tap: .cghidEventTap)
+        defer { release(releaseEvent) }
+        let deadline = ContinuousClock.now + hold
+        while ContinuousClock.now < deadline {
+            try checkForeground()
+            try await Task.sleep(for: min(.milliseconds(40), max(.zero, deadline - ContinuousClock.now)))
+        }
+    }
+
+    private func release(_ event: CGEvent) {
+        if PlayCoverGame.isForeground(app) { event.post(tap: .cghidEventTap) }
+        else if !app.isTerminated { event.postToPid(app.processIdentifier) }
+    }
+
+    private func mouse(_ type: CGEventType, at point: CGPoint, button: CGMouseButton) throws -> CGEvent {
+        guard CGPreflightPostEventAccess(),
+              let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button) else {
+            throw MapRouteError("无法发送游戏鼠标事件。")
+        }
+        return event
+    }
+
+    private func screenLocation(_ point: CGPoint) throws -> CGPoint {
+        try checkForeground()
+        let bounds = try windowBounds()
+        guard let lastWindowBounds, lastWindowBounds == bounds else {
+            throw MapRouteError("游戏窗口的位置已改变，无法使用上一帧的点击坐标。")
+        }
+        guard (0...1).contains(point.x), (0...1).contains(point.y) else {
+            throw MapRouteError("识别到的位置超出游戏窗口。")
+        }
+        let location = CGPoint(x: bounds.minX + bounds.width * (contentBounds.minX + contentBounds.width * point.x),
+                               y: bounds.minY + bounds.height * (contentBounds.minY + contentBounds.height * point.y))
+        var display: CGDirectDisplayID = 0
+        var count: UInt32 = 0
+        guard CGGetDisplaysWithPoint(location, 1, &display, &count) == .success, count > 0 else {
+            throw MapRouteError("游戏窗口的操作位置超出了屏幕。")
+        }
+        return location
+    }
+
+    private func checkForeground() throws {
+        try Task.checkCancellation()
+        guard PlayCoverGame.isForeground(app) else { throw MapRouteError("原神已失焦，地图追踪已停止。") }
+    }
+
+    private func windowBounds() throws -> CGRect {
+        guard let windows = CGWindowListCopyWindowInfo(.optionIncludingWindow, windowID) as? [[String: Any]],
+              let owner = windows.first?[kCGWindowOwnerPID as String] as? pid_t, owner == app.processIdentifier,
+              let raw = windows.first?[kCGWindowBounds as String] as? [String: CGFloat],
+              let x = raw["X"], let y = raw["Y"], let width = raw["Width"], let height = raw["Height"],
+              width > 0, height > 0 else { throw PlayCoverGame.CaptureUnavailable() }
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+}

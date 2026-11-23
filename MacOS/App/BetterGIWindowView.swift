@@ -31,6 +31,14 @@ struct BetterGIWindowView: View {
                     TriggerSettingsView(model: model)
                 case .soloTasks:
                     SoloTasksView(model: model)
+                case .tracking:
+                    MapTrackingView(model: model)
+                case .dispatcher:
+                    MapDispatcherView(model: model)
+                case .scripts:
+                    MapScriptView(model: model)
+                case .history:
+                    MapRouteHistoryView(records: model.maps.records)
                 case let page:
                     BetterGIPageLayout(title: page.rawValue) {
                         UnportedFeatureRow(title: page.rawValue, symbol: page.symbol)
@@ -49,7 +57,7 @@ struct BetterGIWindowView: View {
                         .foregroundStyle(.secondary)
                     Button("停止当前任务", systemImage: "stop.fill", action: model.cancel)
                         .keyboardShortcut(.cancelAction)
-                        .disabled(!model.isBusy)
+                        .disabled(!model.isBusy && !model.maps.isRecording)
                 }
                 .font(.callout)
                 .padding(.horizontal, 20)

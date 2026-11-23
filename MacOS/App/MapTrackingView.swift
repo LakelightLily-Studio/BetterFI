@@ -1,0 +1,88 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// 地图追踪入口，支持导入、地图选点、录制、编辑、导出和执行。
+struct MapTrackingView: View {
+    let model: GameProbeModel
+    @State private var showsSettings = false
+    @State private var isImporting = false
+
+    var body: some View {
+        @Bindable var maps = model.maps
+        BetterGIPageLayout(title: "地图追踪") {
+            HStack {
+                Button("新建路线", systemImage: "plus", action: maps.newRoute)
+                Button("导入 JSON", systemImage: "square.and.arrow.down") { isImporting = true }
+                Button("导出 JSON", systemImage: "square.and.arrow.up", action: export)
+                    .disabled(maps.route.points.isEmpty)
+                Spacer()
+                Button("运行设置", systemImage: "gearshape") { showsSettings = true }
+            }
+            .disabled(model.isBusy || maps.isRecording)
+            HStack(spacing: 12) {
+                TextField("路线名称", text: $maps.route.name)
+                Picker("地图", selection: $maps.route.mapName) {
+                    if MapRouteScene(rawValue: maps.route.mapName) == nil { Text(maps.route.mapName).tag(maps.route.mapName) }
+                    ForEach(MapRouteScene.allCases) { scene in Text(scene.title).tag(scene.rawValue) }
+                }
+                Picker("匹配", selection: $maps.route.matchingMethod) {
+                    if !["TemplateMatch", "SIFT"].contains(maps.route.matchingMethod) {
+                        Text(maps.route.matchingMethod).tag(maps.route.matchingMethod)
+                    }
+                    Text("模板匹配").tag("TemplateMatch")
+                    Text("SIFT").tag("SIFT")
+                }
+            }
+            .disabled(model.isBusy || maps.isRecording)
+
+            MapRoutePlot(workspace: maps)
+                .disabled(model.isBusy)
+
+            HStack {
+                Button("读取当前位置", systemImage: "location.viewfinder") { model.locateRoutePoint(append: false) }
+                    .disabled(model.isBusy)
+                if maps.isRecording {
+                    Button("再录一点", systemImage: "plus.circle") { model.locateRoutePoint(append: true) }
+                        .disabled(model.isBusy)
+                    Button("结束录制", systemImage: "stop.circle", action: model.stopRouteRecording)
+                } else {
+                    Button("开始录制", systemImage: "record.circle", action: model.beginRouteRecording)
+                        .disabled(model.isBusy)
+                }
+                Spacer()
+                Button("运行路线", systemImage: "play.fill") { model.startRoute(maps.route) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.isBusy || maps.isRecording || maps.route.points.isEmpty)
+            }
+            if maps.isRecording {
+                Text("在原神内按 Control–Option–R 添加路径点。").foregroundStyle(.secondary)
+            }
+
+            MapRoutePointList(workspace: maps)
+                .disabled(model.isBusy)
+        }
+        .sheet(isPresented: $showsSettings) {
+            MapRouteSettingsView(options: $maps.options) {
+                do { try maps.saveOptions() } catch { model.showMapError(error) }
+            }
+        }
+        .fileImporter(isPresented: $isImporting, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
+            do {
+                if let file = try result.get().first { try maps.open(file) }
+            } catch { model.showMapError(error) }
+        }
+    }
+
+    private func export() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        let route = model.maps.route
+        panel.nameFieldStringValue = route.name + ".json"
+        panel.directoryURL = model.maps.editingFile?.deletingLastPathComponent() ?? MapRouteLibrary.routes
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            do { try MapRouteLibrary.save(route, to: url) } catch { model.showMapError(error) }
+        }
+    }
+}

@@ -8,3 +8,8 @@ struct MapRouteError: LocalizedError {
 
     var errorDescription: String? { message }
 }
+
+/// 神像恢复会中断当前路线，调用方可重新从首个传送点开始。
+struct MapRouteRecovered: LocalizedError {
+    var errorDescription: String? { "已到达七天神像并等待恢复。" }
+}

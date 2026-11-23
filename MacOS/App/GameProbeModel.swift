@@ -6,6 +6,7 @@ import Observation
 @MainActor
 @Observable
 final class GameProbeModel {
+    let maps = MapWorkspace()
     private(set) var status = "正在检查连接…"
     private(set) var frame: CGImage?
     private(set) var hasGame = false
@@ -89,6 +90,7 @@ final class GameProbeModel {
 
     func cancel() {
         operation?.cancel()
+        maps.stopRecording()
         saveFilterSettings()
     }
 
@@ -241,6 +243,178 @@ final class GameProbeModel {
             try await Task.sleep(for: .milliseconds(250))
             let remaining = try await self.capturePrompt(in: app)
             self.status = remaining.detected ? "已发送 F，画面仍有 F 提示。" : "已发送 F，当前画面未再识别到 F 提示。"
+        }
+    }
+
+    /// 地图页、调度器和脚本共用原有的单任务槽和取消入口。
+    func startRoute(_ route: MapRoute) {
+        let options = maps.options
+        do {
+            try MapRouteActions.validate(route, options: options)
+        } catch {
+            status = error.localizedDescription
+            return
+        }
+        run { app in
+            let game = try await self.prepareMapGame(app)
+            try await self.executeRoute(route, options: options, game: game)
+        }
+    }
+
+    /// 在一次任务内按调度器顺序执行路线和调用路线的 JavaScript。
+    func startMapGroup(_ group: MapDispatchGroup, from entryID: UUID? = nil) {
+        let offset = entryID.flatMap { id in group.entries.firstIndex { $0.id == id } } ?? 0
+        let entries = group.entries.dropFirst(offset).filter(\.enabled)
+        guard !entries.isEmpty else {
+            status = "配置组没有启用的任务。"
+            return
+        }
+        let options = maps.options
+        run { app in
+            let game = try await self.prepareMapGame(app)
+            for entry in entries {
+                try Task.checkCancellation()
+                let url = entry.kind == .script
+                    ? URL(fileURLWithPath: entry.file)
+                    : try MapRouteLibrary.resolve(entry.file, under: MapRouteLibrary.routes)
+                for iteration in 1...min(max(entry.repeats, 1), 99) {
+                    self.status = "\(group.name) · \(url.lastPathComponent) · 第 \(iteration) 次"
+                    switch entry.kind {
+                    case .route:
+                        try await self.executeRoute(MapRouteLibrary.read(url), options: options, game: game)
+                    case .script:
+                        try await self.executeMapScript(url, options: options, game: game)
+                    }
+                }
+            }
+            self.status = "配置组「\(group.name)」已完成。"
+        }
+    }
+
+    func startMapScript(_ url: URL) {
+        let options = maps.options
+        run { app in
+            let game = try await self.prepareMapGame(app)
+            try await self.executeMapScript(url, options: options, game: game)
+            self.status = "地图脚本「\(url.lastPathComponent)」已完成。"
+        }
+    }
+
+    private func executeMapScript(_ url: URL, options: MapRouteOptions, game: MapGameSession) async throws {
+        let gameAPI = MapScriptGameAPI(game: game)
+        do {
+            try await MapScriptProcess.run(url, gameAPI: gameAPI) { route in
+                try await self.executeRoute(route, options: options, game: game)
+            } status: { message in
+                self.status = message
+            }
+            await gameAPI.close()
+        } catch {
+            await gameAPI.close()
+            throw error
+        }
+    }
+
+    /// 定位或录制路径点。只读取游戏截图，由用户决定何时采点。
+    func locateRoutePoint(append: Bool) {
+        guard let scene = MapRouteScene(rawValue: maps.route.mapName) else {
+            status = "当前路线使用未知的地图。"
+            return
+        }
+        let method = maps.route.matchingMethod
+        run { app in
+            try self.requireScreenAccess()
+            try await self.prepareInput(in: app)
+            let game = try await MapGameSession(app: app)
+            let worker = MapRecognitionWorker(scene: scene, method: method)
+            do {
+                self.status = "正在定位小地图…"
+                let image = try await game.capture()
+                let position = try await worker.recognize(MapPlayerPosition?.self, command: .locate, image: image)
+                await worker.close()
+                guard let position else { throw MapRouteError("未识别到位置。请确认地图场景与小地图方向设置。") }
+                self.maps.record(position, append: append)
+                let coordinates = "\(position.x.formatted(.number.precision(.fractionLength(1)))), \(position.y.formatted(.number.precision(.fractionLength(1))))"
+                self.status = append ? "已记录路径点 \(coordinates)。" : "当前位置 \(coordinates)。"
+            } catch {
+                await worker.close()
+                throw error
+            }
+        }
+    }
+
+    func beginRouteRecording() {
+        guard !maps.isRecording else { return }
+        maps.beginRecording { [weak self] in
+            guard let self, self.maps.isRecording,
+                  let app = PlayCoverGame.running, PlayCoverGame.isForeground(app) else { return }
+            self.locateRoutePoint(append: true)
+        }
+        locateRoutePoint(append: true)
+    }
+
+    func stopRouteRecording() {
+        guard maps.isRecording else { return }
+        maps.stopRecording()
+        operation?.cancel()
+    }
+
+    func showMapError(_ error: any Error) { status = error.localizedDescription }
+
+    private func prepareMapGame(_ app: NSRunningApplication) async throws -> MapGameSession {
+        try requireScreenAccess()
+        try requireInputAccess()
+        try await prepareInput(in: app)
+        return try await MapGameSession(app: app)
+    }
+
+    private func executeRoute(_ route: MapRoute, options: MapRouteOptions, game: MapGameSession) async throws {
+        guard let scene = MapRouteScene(rawValue: route.mapName) else {
+            throw MapRouteError("未知地图：\(route.mapName)。")
+        }
+        guard ["TemplateMatch", "SIFT"].contains(route.matchingMethod) else {
+            throw MapRouteError("未知地图匹配方式：\(route.matchingMethod)。")
+        }
+        if try maps.coolingDown(route, options: options) {
+            status = "已跳过冷却中的路线「\(route.name)」。"
+            return
+        }
+        let retries = min(max(options.retryCount, 0), 5)
+        var attempt = 0
+        var recovered = false
+        while true {
+            let executor = MapRouteExecutor(game: game, scene: scene, method: route.matchingMethod, options: options) {
+                self.status = $0
+            } pick: { image in
+                try Task.checkCancellation()
+                self.frame = image
+                let prompt = try await self.recognizer.detect(in: image)
+                guard prompt.detected, !prompt.isTransitioning else { return false }
+                let decision = try await self.evaluatePick(match: prompt)
+                if decision.shouldPick { try await game.key(kVK_ANSI_F, .milliseconds(10)) }
+                return decision.shouldPick
+            }
+            do {
+                try await executor.run(route)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch is MapRouteRecovered where !recovered && route.points.first?.type == "teleport" {
+                recovered = true
+                status = "回血后从首个传送点重试「\(route.name)」。"
+                continue
+            } catch {
+                if attempt == retries {
+                    try maps.appendRun(route, account: options.account, succeeded: false, detail: error.localizedDescription)
+                    throw error
+                }
+                attempt += 1
+                status = "正在重试路线「\(route.name)」，第 \(attempt) 次。"
+                try await Task.sleep(for: .milliseconds(700))
+                continue
+            }
+            try maps.appendRun(route, account: options.account, succeeded: true, detail: "路线已完成。")
+            status = "路线「\(route.name)」已完成。"
+            return
         }
     }
 

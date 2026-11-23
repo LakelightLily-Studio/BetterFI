@@ -68,13 +68,13 @@ enum PlayCoverGame {
 
     /// 优先选择当前桌面的游戏主窗口，其次选择尺寸符合要求的同进程窗口。
     static func findWindow(processID: pid_t) async throws
-        -> (filter: SCContentFilter, width: CGFloat, height: CGFloat)? {
+        -> (filter: SCContentFilter, width: CGFloat, height: CGFloat, windowID: CGWindowID)? {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let windows = content.windows.filter {
             $0.owningApplication?.processID == processID && $0.windowLayer == 0 && $0.isOnScreen
         }
         let candidates = windows.compactMap { window
-            -> (filter: SCContentFilter, width: CGFloat, height: CGFloat, hasGameTitle: Bool)? in
+            -> (filter: SCContentFilter, width: CGFloat, height: CGFloat, windowID: CGWindowID, hasGameTitle: Bool)? in
             let title = window.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let hasGameTitle = title == "原神" || title.localizedCaseInsensitiveCompare("Genshin Impact") == .orderedSame
 
@@ -84,7 +84,7 @@ enum PlayCoverGame {
             let height = filter.contentRect.height * CGFloat(filter.pointPixelScale)
             guard width.isFinite, height.isFinite, width >= 800, height >= 450,
                   (1.25...3.6).contains(width / height) else { return nil }
-            return (filter, width, height, hasGameTitle)
+            return (filter, width, height, window.windowID, hasGameTitle)
         }
         guard let window = candidates.max(by: {
             if $0.hasGameTitle != $1.hasGameTitle { return $1.hasGameTitle }
@@ -92,7 +92,7 @@ enum PlayCoverGame {
         }) else {
             return nil
         }
-        return (window.filter, window.width, window.height)
+        return (window.filter, window.width, window.height, window.windowID)
     }
 
     static func tap(_ key: Int, in app: NSRunningApplication, holdDuration: Duration = .milliseconds(10)) async throws {

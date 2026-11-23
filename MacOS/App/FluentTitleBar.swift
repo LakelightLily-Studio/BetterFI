@@ -3,9 +3,14 @@ import SwiftUI
 
 /// 将原版 TitleBar 的操作顺序、按钮尺寸和标题字体绘制到 macOS 窗口。
 struct FluentTitleBar: View {
+    static var applicationTitle: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "BetterGIWindowsVersion") as? String
+        return ["BetterGI", "更好的原神", version].compactMap { $0 }.joined(separator: " · ")
+    }
+
     let source: XamlElement?
     let bridge: FluentWindowBridge
-    var command: (String) -> Void
+    var command: (String) -> (() -> Void)?
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -15,7 +20,7 @@ struct FluentTitleBar: View {
                     Image(nsImage: image).resizable().scaledToFit().frame(width: 16, height: 16)
                         .accessibilityHidden(true)
                 }
-                Text("BetterGI").font(fluentFont(12))
+                Text(Self.applicationTitle).font(fluentFont(12)).lineLimit(1)
                 Spacer(minLength: 8)
             }
             .padding(.horizontal, 16)
@@ -29,7 +34,7 @@ struct FluentTitleBar: View {
                     let tooltip = XamlElement.display(button["ToolTip"]) ?? ""
                     if let action = XamlElement.binding(button["Command"]) {
                         chromeButton(icon, tooltip, width: CGFloat(Double(button["Width"] ?? "") ?? 40),
-                                     height: CGFloat(Double(button["Height"] ?? "") ?? 32)) { command(action) }
+                                     height: CGFloat(Double(button["Height"] ?? "") ?? 32), action: command(action))
                     }
                 }
             }
@@ -43,8 +48,8 @@ struct FluentTitleBar: View {
     }
 
     private func chromeButton(_ icon: String, _ title: String, width: CGFloat, height: CGFloat,
-                              action: @escaping () -> Void) -> some View {
-        Button(action: action) { FluentIcon(symbol: icon, size: 16).frame(width: width, height: height) }
+                              action: (() -> Void)?) -> some View {
+        Button { action?() } label: { FluentIcon(symbol: icon, size: 16).frame(width: width, height: height) }
             .buttonStyle(FluentButtonStyle(appearance: .chrome))
             .accessibilityLabel(title)
             .help(title)

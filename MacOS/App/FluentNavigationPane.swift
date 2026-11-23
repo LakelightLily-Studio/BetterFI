@@ -48,21 +48,17 @@ struct FluentNavigationPane: View {
         .frame(width: isOpen ? CGFloat(Double(source["OpenPaneLength"] ?? "") ?? 160) + 8 : 48)
         .overlayPreferenceValue(NavigationIndicatorAnchors.self) { anchors in
             GeometryReader { geometry in
-                if let target = activeAnchor(in: anchors), let anchor = anchors[target] {
+                let target = activeAnchor(in: anchors).flatMap { id -> FluentSelectionIndicator.Target? in
+                    guard let anchor = anchors[id] else { return nil }
                     let frame = geometry[anchor]
-                    let inFooter = footer.map(\.id).contains(target)
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(FluentTheme(dark: colorScheme == .dark).accent)
-                        .frame(width: 3, height: 16)
-                        .position(x: frame.minX + 1.5, y: frame.midY)
-                        .animation(reduceMotion ? nil : .timingCurve(0.18, 0.48, 0.24, 1, duration: 0.28), value: target)
-                        .id(inFooter)
-                        .transition(.scale(scale: 0.6, anchor: .center).combined(with: .opacity))
+                    let nested = menu.contains { $0.property("MenuItems")?.content.contains { $0.id == id } == true }
+                    return FluentSelectionIndicator.Target(
+                        id: id, center: CGPoint(x: frame.minX + (nested && isOpen ? 31.5 : 1.5), y: frame.midY),
+                        footer: footer.contains { $0.id == id })
                 }
+                FluentSelectionIndicator(target: target, accent: FluentTheme(dark: colorScheme == .dark).accent)
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: selection)
             .allowsHitTesting(false)
-            .accessibilityHidden(true)
         }
         .clipped()
     }
@@ -107,7 +103,7 @@ struct FluentNavigationPane: View {
                     }
                 }
             }
-            .padding(.leading, isOpen ? CGFloat(12 + level * 16) : 12)
+            .padding(.leading, isOpen ? CGFloat(12 + level * 22) : 12)
             .padding(.trailing, isOpen ? 10 : 0)
             .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
         }

@@ -12,6 +12,7 @@ trap 'rm -rf -- "$staging"' EXIT
 dotnet_path=${BETTERGI_DOTNET:-dotnet}
 template="$repo_dir/BetterGenshinImpact/GameTask/AutoPick/Assets/1920x1080/F.png"
 windows_project="$repo_dir/BetterGenshinImpact/BetterGenshinImpact.csproj"
+windows_version=$(xmllint --xpath 'string(/Project/PropertyGroup/Version)' "$windows_project")
 pick_assets_version=$(xmllint --xpath 'string(/Project/ItemGroup/PackageReference[@Include="BetterGI.Assets.Other"]/@Version)' "$windows_project")
 map_assets_version=$(xmllint --xpath 'string(/Project/ItemGroup/PackageReference[@Include="BetterGI.Assets.Map"]/@Version)' "$windows_project")
 model_assets_version=$(xmllint --xpath 'string(/Project/ItemGroup/PackageReference[@Include="BetterGI.Assets.Model"]/@Version)' "$windows_project")
@@ -34,7 +35,7 @@ while IFS= read -r -d '' source; do
 done < <(find "$ui_source/View" -type f -name '*.xaml' -print0)
 cp "$ui_source/Resources/Fonts/"{MiSans-Regular,Fgi-Regular}.ttf "$ui_resources/Fonts/"
 cp "$ui_source/Resources/Images/"{logo.png,banner.jpg,account-records-watermark.png} "$ui_resources/Images/"
-cp "$project_dir/Fluent/"{FluentSystemIcons-Regular.ttf,FluentSystemIcons-Filled.ttf,Symbols.json,LICENSE} "$ui_resources/Fonts/"
+cp "$project_dir/Fluent/"{FluentSystemIcons-Regular.ttf,FluentSystemIcons-Filled.ttf,Symbols.json,LICENSE,FluentSystemIcons.LICENSE} "$ui_resources/Fonts/"
 cp "$project_dir/Fluent/"{Dark,Light}.xaml "$ui_resources/"
 
 
@@ -68,6 +69,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -O -target arm64-apple-macosx14.
 xcrun swiftc -parse-as-library -swift-version 6 -O -target arm64-apple-macosx14.0 \
     "$project_dir/Tools/MapScriptWorker.swift" -o "$contents/Resources/BetterGI.MapScript"
 cp "$project_dir/App/Info.plist" "$contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :BetterGIWindowsVersion string $windows_version" "$contents/Info.plist"
 
 identity="BetterGI Local Development"
 keychain="$HOME/Library/Keychains/BetterGI-Mac-Signing.keychain-db"

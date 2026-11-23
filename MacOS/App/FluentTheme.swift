@@ -6,7 +6,7 @@ struct FluentTheme {
     let dark: Bool
 
     var mica: Color { color(dark ? 0x202020 : 0xF3F3F3) }
-    var page: Color { dark ? color(0x3A3A3A).opacity(76.0 / 255) : .white.opacity(0.52) }
+    var page: Color { dark ? color(0x3A3A3A).opacity(76.0 / 255) : .white.opacity(128.0 / 255) }
     var text: Color { dark ? .white : .black.opacity(0.8956) }
     var secondary: Color { text.opacity(dark ? 0.773 : 0.69) }
     var tertiary: Color { text.opacity(dark ? 0.529 : 0.50) }

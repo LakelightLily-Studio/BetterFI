@@ -9,7 +9,7 @@ final class XamlElement {
     fileprivate(set) var children: [XamlElement] = []
     fileprivate(set) var text = ""
 
-    fileprivate init(id: Int, name: String, attributes: [String: String]) {
+    init(id: Int, name: String, attributes: [String: String]) {
         self.id = id
         qualifiedName = name
         self.name = name.split(separator: ":").last.map(String.init) ?? name
@@ -24,7 +24,8 @@ final class XamlElement {
     }
 
     func property(_ name: String) -> XamlElement? {
-        children.first { $0.name == "\(self.name).\(name)" }
+        children.first { $0.name == "\(self.name).\(name)" } ??
+            children.first { $0.name.hasSuffix(".\(name)") }
     }
 
     func first(_ name: String) -> XamlElement? {
@@ -93,6 +94,20 @@ final class XamlDocumentParser: NSObject, XMLParserDelegate {
 /// 同一份 XAML 在导航、页面和弹窗中按需加载并缓存。
 @MainActor
 enum WindowsViews {
+    private static let controls: [String: String] = {
+        guard let root = Bundle.main.resourceURL?.appendingPathComponent("WindowsUI"),
+              let files = FileManager.default.enumerator(at: root.appendingPathComponent("View"),
+                                                        includingPropertiesForKeys: nil) else { return [:] }
+        var index: [String: String] = [:]
+        for case let url as URL in files where url.pathExtension == "xaml" {
+            let relative = String(url.deletingPathExtension().path.dropFirst(root.path.count + 1))
+            index[url.deletingPathExtension().lastPathComponent.lowercased()] = relative
+        }
+        return index
+    }()
+
+    static func controlPath(_ name: String) -> String? { controls[name.lowercased()] }
+
     private static var documents: [String: XamlElement] = [:]
 
     static func document(_ path: String) -> XamlElement? {

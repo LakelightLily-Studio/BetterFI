@@ -17,6 +17,7 @@ struct FluentButtonStyle: ButtonStyle {
         let style: FluentButtonStyle
         @Environment(\.colorScheme) private var colorScheme
         @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.isFocused) private var isFocused
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @State private var hovered = false
 
@@ -27,12 +28,18 @@ struct FluentButtonStyle: ButtonStyle {
             let shape = RoundedRectangle(cornerRadius: style.radius ?? radius)
             configuration.label
                 .padding(style.insets ?? (drawsBorder
-                    ? EdgeInsets(top: 5, leading: 11, bottom: 5, trailing: 11)
+                    ? EdgeInsets(top: 5, leading: 11, bottom: 6, trailing: 11)
                     : EdgeInsets()))
                 .frame(minHeight: drawsBorder ? 32 : nil)
                 .foregroundStyle(foreground)
                 .background(background, in: shape)
-                .overlay { if drawsBorder { shape.strokeBorder(theme.stroke, lineWidth: 1).allowsHitTesting(false) } }
+                .overlay {
+                    if isFocused {
+                        shape.strokeBorder(theme.secondary, lineWidth: 2).allowsHitTesting(false)
+                    } else if drawsBorder {
+                        shape.strokeBorder(theme.strongStroke, lineWidth: 1).allowsHitTesting(false)
+                    }
+                }
                 .contentShape(shape)
                 .onHover { hovered = $0 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.083), value: hovered)

@@ -181,12 +181,13 @@ final class GameProbeModel {
         }
     }
 
-    func capturePreview() {
+    func capturePreview(onCaptured: (() -> Void)? = nil) {
         run { app in
             try self.requireScreenAccess()
             let frame = try await PlayCoverGame.capture(processID: app.processIdentifier)
             try Task.checkCancellation()
             self.frame = frame
+            onCaptured?()
             self.status = "已截取 \(frame.width) × \(frame.height) 画面。"
         }
     }

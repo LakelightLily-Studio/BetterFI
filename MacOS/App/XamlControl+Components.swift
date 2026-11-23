@@ -1,0 +1,363 @@
+import SwiftUI
+
+extension XamlControl {
+    @ViewBuilder func text(_ options: [String: String]) -> some View {
+        let font = typography(options)
+        let justification: TextAlignment = options["TextAlignment"] == "Center" ? .center
+            : options["TextAlignment"] == "Right" ? .trailing : .leading
+        let alignment: Alignment = justification == .center ? .center : justification == .trailing ? .trailing : .leading
+        let inline = options["Text"] == nil && !children.isEmpty
+        let content = inline
+            ? inlineText(children)
+            : Text(verbatim: presentation.raw(options["Text"] ?? options["Content"]) ?? node.literal)
+        content
+            .font(font)
+            .multilineTextAlignment(justification)
+            .lineLimit(options["TextTrimming"] != nil ? 1 : nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: alignment)
+            .padding(resources.insets(options["Padding"]))
+    }
+
+    private func inlineText(_ elements: [XamlElement]) -> Text {
+        var formatted = AttributedString()
+        for child in elements {
+            if child.name == "LineBreak" {
+                formatted += AttributedString("\n")
+                continue
+            }
+            let options = presentation.settings(child)
+            let content = presentation.text(child)
+            var run = AttributedString(content)
+            if child.name == "Hyperlink" {
+                if let url = URL(string: options["NavigateUri"] ?? ""), url.scheme == "https" {
+                    run.link = url
+                } else if let command = XamlElement.binding(options["Command"]),
+                          session.action(command, page: page) != nil {
+                    run.link = URL(string: "bettergi-ui://command/\(command)")
+                }
+                run.underlineStyle = options["TextDecorations"] == "None" ? nil : .single
+            }
+            if options["FontWeight"] != nil || options["FontSize"] != nil {
+                run.font = typography(options)
+            }
+            if let color = resources.color(options["Foreground"]) { run.foregroundColor = color }
+            if options["TextDecorations"] == "Underline" { run.underlineStyle = .single }
+            formatted += run
+        }
+        return Text(formatted)
+    }
+
+    func typography(_ options: [String: String]) -> Font {
+        let reference: (CGFloat, Font.Weight)
+        switch options["FontTypography"] {
+        case "Caption": reference = (12, .regular)
+        case "BodyStrong": reference = (14, .semibold)
+        case "BodyLarge": reference = (18, .regular)
+        case "Subtitle": reference = (20, .semibold)
+        case "Title": reference = (28, .semibold)
+        case "TitleLarge": reference = (40, .semibold)
+        case "Display": reference = (68, .semibold)
+        default: reference = (14, .regular)
+        }
+        let size = resources.number(options["FontSize"]) ?? reference.0
+        let weight: Font.Weight
+        switch options["FontWeight"] {
+        case "Thin": weight = .thin
+        case "Light": weight = .light
+        case "Medium": weight = .medium
+        case "SemiBold": weight = .semibold
+        case "Bold", "ExtraBold": weight = .bold
+        default: weight = reference.1
+        }
+        if options["FontFamily"]?.contains("FluentSystemIcons") == true {
+            return .custom("FluentSystemIcons-Regular", fixedSize: size).weight(weight)
+        }
+        if options["FontFamily"] == "Consolas" { return .system(size: size, weight: weight, design: .monospaced) }
+        return fluentFont(size, weight)
+    }
+
+    @ViewBuilder func card(_ options: [String: String]) -> some View {
+        let expandable = node.name == "CardExpander" || node.name == "Expander"
+        let header = node.property("Header")?.content ?? []
+        let cardIcon = node.property("Icon")
+        let padding = options["ContentPadding"].map(resources.insets) ??
+            EdgeInsets(top: 16, leading: 14, bottom: 16, trailing: 14)
+        let expanded = expandable ? session.expanded(presentation.key(node),
+            default: presentation.isTrue(presentation.raw(options["IsExpanded"]))) : nil
+        FluentCard(expanded: expanded, hasIcon: cardIcon != nil || options["Icon"] != nil, contentPadding: padding) {
+            icon(options["Icon"], property: cardIcon, size: 24)
+        } header: {
+            if header.isEmpty {
+                Text(presentation.raw(options["Header"] ?? options["Content"]) ?? "")
+            } else {
+                group(header)
+            }
+        } contents: {
+            group(children)
+        }
+    }
+
+    @ViewBuilder func actionButton(_ options: [String: String]) -> some View {
+        let config = buttonConfiguration(options)
+        let style = buttonStyle(options, prominent: config.prominent)
+        let action = config.action
+        Button { action?() } label: {
+            HStack(spacing: 8) {
+                icon(config.icon, property: node.property("Icon"), size: 16)
+                if let label = config.label { Text(label) }
+                if config.label == nil, !children.isEmpty { group(children) }
+            }
+            .font(typography(options))
+            .frame(maxWidth: options["HorizontalAlignment"] == "Stretch" || options["Width"] != nil ? .infinity : nil)
+        }
+        .buttonStyle(style)
+        .disabled(action == nil)
+        .help(action == nil ? "未移植" : presentation.raw(options["ToolTip"]) ?? "")
+        .accessibilityLabel(config.label ?? presentation.text(node))
+    }
+
+    private func buttonStyle(_ options: [String: String], prominent: Bool = false) -> FluentButtonStyle {
+        let appearance: FluentButtonStyle.Appearance
+        switch options["Appearance"] {
+        case "Primary", "Accent": appearance = .accent
+        case "Transparent", "Secondary": appearance = .navigation
+        default: appearance = prominent ? .accent : node.name == "HyperlinkButton" ? .navigation : .standard
+        }
+        let insets = options["Padding"].map(resources.insets)
+        return FluentButtonStyle(appearance: appearance, insets: insets, radius: resources.number(options["CornerRadius"]))
+    }
+
+    private func buttonConfiguration(_ options: [String: String])
+        -> (label: String?, icon: String?, prominent: Bool, action: (() -> Void)?) {
+        let command = XamlElement.binding(options["Command"])
+        switch node.name {
+        case "TwoStateButton":
+            let active = presentation.isTrue(presentation.raw(options["IsChecked"]))
+            let prefix = active ? "Disable" : "Enable"
+            let path = XamlElement.binding(options[prefix + "Command"])
+            return (presentation.raw(options[prefix + "Content"]), options[prefix + "Icon"], false,
+                    session.action(path, page: page))
+        case "SoloTaskButton":
+            let isMusic = XamlElement.binding(options["State"]) == "SoloTaskStates[auto_music_game]"
+            let running = isMusic && session.model.isMusicPlaying
+            let available = isMusic && (!session.model.isBusy || running)
+            let operation: (() -> Void)? = available ? {
+                if running { session.model.cancel() } else { session.model.startMusicGame() }
+            } : nil
+            return (running ? "停止" : "启动", running ? "{ui:SymbolIcon Dismiss24}" : "{ui:SymbolIcon Play24}",
+                    false, operation)
+        default:
+            return (presentation.raw(options["Content"] ?? options["Header"]),
+                    options["Icon"], false, session.action(command, page: page))
+        }
+    }
+
+    @ViewBuilder func toggle(_ options: [String: String]) -> some View {
+        let binding = XamlElement.binding(options["IsChecked"])
+        let checked = presentation.isTrue(presentation.raw(options["IsChecked"]))
+        let label = presentation.raw(options["Content"] ?? options["Header"])
+        if options["GroupName"] == "AutoPickMode", let binding {
+            let mode: PickNameFilter.Mode = binding == "IsWhitelistAutoPickMode" ? .whitelist : .blacklist
+            Button { session.selectPickMode(mode) } label: {
+                group(children)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(FluentButtonStyle(appearance: .navigation, selected: checked))
+            .background(theme.card, in: RoundedRectangle(cornerRadius: 6))
+            .overlay {
+                RoundedRectangle(cornerRadius: 6).strokeBorder(checked ? theme.accent : theme.stroke, lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+            .accessibilityAddTraits(checked ? .isSelected : [])
+        } else {
+            let mapped = session.toggleBinding(binding)
+            let style: FluentToggleStyle.Shape = node.name == "ToggleSwitch" ? .track : node.name == "CheckBox" ? .check : .radio
+            Toggle(isOn: mapped ?? .constant(checked)) {
+                if let label { Text(label) }
+                if label == nil, !children.isEmpty { group(children) }
+            }
+            .toggleStyle(FluentToggleStyle(shape: style))
+            .accessibilityLabel(label ?? "开关")
+            .disabled(mapped == nil || (binding == "Config.AutoPickConfig.Enabled" &&
+                                        session.model.isBusy && !session.model.isAutoPicking))
+            .help(mapped == nil ? "未移植" : "")
+        }
+    }
+
+    @ViewBuilder func field(_ options: [String: String]) -> some View {
+        let key = node.name == "NumberBox" ? "Value" : "Text"
+        let input = session.textBinding(XamlElement.binding(options[key]))
+        let value = input ?? .constant(presentation.raw(options[key]) ?? "")
+        let placeholder = presentation.raw(options["PlaceholderText"]) ?? ""
+        let multiline = options["AcceptsReturn"] == "True" || node.name == "RichTextBox"
+
+        Group {
+            if node.name == "PasswordBox" {
+                SecureField(placeholder, text: value)
+                    .modifier(FluentFieldStyle())
+            } else if multiline {
+                TextEditor(text: value)
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
+                    .frame(minHeight: 70)
+                    .background(theme.control, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(theme.strongStroke, lineWidth: 1) }
+            } else {
+                TextField(placeholder, text: value)
+                    .modifier(FluentFieldStyle())
+            }
+        }
+        .font(typography(options))
+        .disabled(input == nil || options["IsReadOnly"] == "True")
+        .help(input == nil && options["IsReadOnly"] != "True" ? "未移植" : "")
+    }
+
+    @ViewBuilder func combo(_ options: [String: String]) -> some View {
+        let list = children.filter { ["ComboBoxItem", "String"].contains($0.name) }
+        let selection = presentation.raw(options["SelectedItem"] ?? options["SelectedValue"] ?? options["Text"])
+        let index = Int(presentation.raw(options["SelectedIndex"]) ?? "") ?? 0
+        let label = selection ?? (list.indices.contains(index) ? presentation.text(list[index]) : "")
+        Button {} label: {
+            HStack(spacing: 8) {
+                Text(label)
+                Spacer(minLength: 8)
+                FluentIcon(symbol: "ChevronDown12", size: 12)
+            }
+            .frame(minWidth: 62)
+        }
+        .buttonStyle(buttonStyle(options))
+        .disabled(true)
+        .help("未移植")
+    }
+
+    @ViewBuilder func flyout(_ options: [String: String]) -> some View {
+        let entries = node.property("Flyout")?.first("ContextMenu")?.children ?? children
+        let label = presentation.raw(options["Content"] ?? options["Header"]) ?? ""
+        FluentFlyout(action: label) {
+            icon(options["Icon"], property: node.property("Icon"))
+            if !label.isEmpty { Text(label) }
+        } contents: {
+            ForEach(entries, id: \.id) { entry in
+                if entry.name == "Separator" {
+                    Divider()
+                } else {
+                    XamlFlyoutEntry(element: entry, presentation: presentation)
+                }
+            }
+        }
+        .disabled(entries.isEmpty)
+    }
+
+    @ViewBuilder func slider(_ options: [String: String]) -> some View {
+        let min = resources.number(options["Minimum"]) ?? 0
+        let max = resources.number(options["Maximum"]) ?? 100
+        let resolved = Double(presentation.raw(options["Value"]) ?? "") ?? Double(min)
+        let fraction = max > min ? ((CGFloat(resolved) - min) / (max - min)).clamped(to: 0...1) : 0
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            Capsule().fill(theme.strongStroke).frame(height: 4)
+                .overlay(alignment: .leading) {
+                    Capsule().fill(theme.accent.opacity(0.55)).frame(width: width * fraction)
+                }
+                .overlay(alignment: .leading) {
+                    Circle().fill(theme.flyout)
+                        .overlay { Circle().strokeBorder(theme.strongStroke) }
+                        .frame(width: 18, height: 18)
+                        .overlay { Circle().fill(theme.accent.opacity(0.55)).frame(width: 9, height: 9) }
+                        .offset(x: Swift.max(0, width - 18) * fraction)
+                }
+                .frame(height: 20)
+        }
+        .frame(minWidth: 70, idealWidth: 140, maxWidth: 240, minHeight: 20, maxHeight: 20)
+        .accessibilityLabel("滑块")
+        .accessibilityValue(String(resolved))
+        .help("未移植")
+    }
+
+    @ViewBuilder func progress(_ options: [String: String]) -> some View {
+        let value = Double(presentation.raw(options["Value"] ?? options["Progress"]) ?? "") ?? 0
+        if node.name == "ProgressRing" {
+            if presentation.isTrue(presentation.raw(options["IsIndeterminate"])) {
+                ProgressView().controlSize(.small).tint(theme.accent)
+            } else {
+                Circle().trim(from: 0, to: value.clamped(to: 0...100) / 100)
+                    .stroke(theme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: 22, height: 22)
+            }
+        } else if presentation.isTrue(presentation.raw(options["IsIndeterminate"])) {
+            ProgressView().tint(theme.accent)
+        } else {
+            GeometryReader { geometry in
+                Capsule().fill(theme.strongStroke)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(theme.accent).frame(width: geometry.size.width * value.clamped(to: 0...100) / 100)
+                    }
+            }
+            .frame(height: 4)
+        }
+    }
+
+    @ViewBuilder func tabs(_ options: [String: String]) -> some View {
+        let items = children.filter { $0.name == "TabItem" }
+        let selected = session.tab(presentation.key(node), default: Int(presentation.raw(options["SelectedIndex"]) ?? "") ?? 0)
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                    let name = presentation.raw(item["Header"]) ?? item.property("Header").map(presentation.text) ?? ""
+                    Button { selected.wrappedValue = index } label: {
+                        Text(name)
+                            .padding(.horizontal, 12)
+                            .frame(height: 36)
+                            .overlay(alignment: .bottom) {
+                                if selected.wrappedValue == index {
+                                    Capsule().fill(theme.accent).frame(width: 18, height: 3)
+                                }
+                            }
+                    }
+                    .buttonStyle(FluentButtonStyle(appearance: .navigation))
+                    .accessibilityAddTraits(selected.wrappedValue == index ? .isSelected : [])
+                }
+                Spacer(minLength: 0)
+            }
+            if items.indices.contains(selected.wrappedValue) {
+                group(items[selected.wrappedValue].content)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+        }
+    }
+}
+
+private struct XamlFlyoutEntry: View {
+    let element: XamlElement
+    let presentation: XamlPresentation
+    @Environment(\.dismissFluentFlyout) private var dismiss
+
+    var body: some View {
+        let command = XamlElement.binding(element["Command"])
+        let action = presentation.session.action(command, page: presentation.page)
+        Button {
+            dismiss()
+            action?()
+        } label: {
+            HStack(spacing: 8) {
+                if let icon = XamlElement.markup(element["Icon"]), icon.kind == "ui:SymbolIcon" {
+                    FluentIcon(symbol: icon.value, size: 16)
+                }
+                Text(presentation.text(element)).font(fluentFont())
+                Spacer(minLength: 8)
+            }
+            .padding(.horizontal, 8)
+            .frame(minWidth: 120, minHeight: 32, alignment: .leading)
+        }
+        .buttonStyle(FluentButtonStyle(appearance: .navigation))
+        .disabled(action == nil)
+        .help(action == nil ? "未移植" : "")
+    }
+}
+
+private extension Comparable {
+    func clamped(to range: ClosedRange<Self>) -> Self { min(range.upperBound, max(self, range.lowerBound)) }
+}

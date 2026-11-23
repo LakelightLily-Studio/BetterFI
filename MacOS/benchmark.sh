@@ -9,3 +9,13 @@ xcrun swiftc -parse-as-library -swift-version 6 -O -target arm64-apple-macosx14.
     "$project_dir/App/MusicNoteDetector.swift" \
     "$project_dir/Tests/RecognitionBenchmark.swift" -o "$project_dir/bin/RecognitionBenchmark"
 "$project_dir/bin/RecognitionBenchmark" "$project_dir/bin/BetterGI Mac.app/Contents/Resources"
+
+xcrun swiftc -parse-as-library -swift-version 6 -O -target arm64-apple-macosx14.0 \
+    "$project_dir/App/MapRoute.swift" "$project_dir/App/MapRouteValue.swift" "$project_dir/App/MapRoutePoint.swift" \
+    "$project_dir/App/MapRouteScene.swift" "$project_dir/App/MapRouteError.swift" \
+    "$project_dir/App/MapScreenBounds.swift" "$project_dir/App/MapPlayerPosition.swift" \
+    "$project_dir/App/MapCaptureContent.swift" "$project_dir/App/MapCombatCommands.swift" \
+    "$project_dir/Tests/MapRouteChecks.swift" -o "$project_dir/bin/MapRouteChecks"
+"$project_dir/bin/MapRouteChecks" \
+    "$project_dir/../BetterGenshinImpact/GameTask/AutoBoss/Assets/Pathing/爆炎树前往.json" \
+    "$project_dir/bin/BetterGI Mac.app/Contents/Resources/BetterGI.MapScript"

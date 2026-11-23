@@ -1,0 +1,122 @@
+import Foundation
+import CoreGraphics
+
+/// 用原版仓库路线验证 JSON 往返，以及地图坐标与脚本入口的回归。
+@main
+struct MapRouteChecks {
+    static func main() throws {
+        guard CommandLine.arguments.count == 3 else {
+            throw MapRouteError("缺少原版示例路线或 JavaScript 运行器路径。")
+        }
+        let original = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+        var route = try MapRoute(data: original)
+        let decoder = JSONDecoder()
+        let source = try decoder.decode([String: MapRouteValue].self, from: original)
+        let copy = try decoder.decode([String: MapRouteValue].self, from: route.encoded())
+        precondition(source == copy, "路线 JSON 往返丢失字段。")
+        precondition(route.mapName == "Teyvat" && route.points.first?.type == "teleport")
+        route.name = "macOS 往返验证"
+        route.points[0].action = "force_tp"
+        let edited = try MapRoute(data: route.encoded())
+        precondition(edited.name == route.name && edited.points[0].action == "force_tp")
+        precondition(edited.points.dropFirst().map(\.fields) == route.points.dropFirst().map(\.fields))
+        let originalJSON5 = Data("""
+            {
+              // 原版路线允许注释和尾随逗号
+              "positions": [{"x": 42.2, "y": -13, }],
+            }
+            """.utf8)
+        let legacy = try MapRoute(data: originalJSON5)
+        precondition(legacy.points.first?.type == "path")
+        precondition(legacy.points.first?.moveMode == "walk")
+        let bounds = MapScreenBounds(left: 210, right: 10, top: 90, bottom: -10)
+        let projected = bounds.project(x: 160, y: 20)
+        precondition(projected?.x == 0.25 && projected?.y == 0.7)
+        let position = MapPlayerPosition(x: 10, y: 10, heading: 0, confidence: 1)
+        precondition(position.bearing(to: MapRoutePoint(x: 9, y: 10)) == 0)
+        precondition(position.bearing(to: MapRoutePoint(x: 10, y: 9)) == 90)
+        try checkCapturePadding()
+        let combat = try MapCombatCommands.parse("2 e(hold),q; 当前角色 attack(1.3),wait(0.5)")
+        precondition(combat.count == 4 && combat[0].slot == 2 && combat[0].seconds == 0.8 && combat[2].slot == nil)
+        try checkScript(executable: URL(fileURLWithPath: CommandLine.arguments[2]))
+        print("原版路线 JSON、坐标轴、透明留边、战斗策略和 JavaScript 路线入口校验通过。")
+    }
+
+    private static func checkCapturePadding() throws {
+        guard let context = CGContext(data: nil, width: 640, height: 400, bitsPerComponent: 8,
+                                      bytesPerRow: 640 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            throw MapRouteError("无法创建透明留边测试图。")
+        }
+        context.clear(CGRect(x: 0, y: 0, width: 640, height: 400))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 20, y: 10, width: 590, height: 350))
+        guard let image = context.makeImage() else { throw MapRouteError("无法生成留边测试图。") }
+        let content = MapCaptureContent.crop(image)
+        precondition(content.image.width == 590 && content.image.height == 350)
+        precondition(abs(content.rectangle.minX - 20.0 / 640) < 0.005)
+        precondition(abs(content.rectangle.minY - 40.0 / 400) < 0.005)
+    }
+
+    private static func checkScript(executable: URL) throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "bgi-script-check-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "test.js")
+        try Data("""
+            if (!await pathingScript.run({info: {name: "检测"}, positions: [{x: 1, y: 2}]})) {
+                throw new Error("没有收到路线成功结果");
+            }
+            if (await pathingScript.RunFile("nested/测试.json")) throw new Error("应接收到失败结果");
+            const position = genshin.GetPositionFromMap("Teyvat");
+            if (position.X !== 12 || position.Y !== 23) throw new Error("脚本读到错误的地图坐标");
+            """.utf8).write(to: url)
+        let worker = Process()
+        let requests = Pipe()
+        let replies = Pipe()
+        worker.executableURL = executable
+        worker.arguments = [url.path]
+        worker.standardOutput = requests
+        worker.standardInput = replies
+        try worker.run()
+        try requests.fileHandleForWriting.close()
+        try replies.fileHandleForReading.close()
+        defer {
+            try? requests.fileHandleForReading.close()
+            try? replies.fileHandleForWriting.close()
+            if worker.isRunning { worker.terminate() }
+        }
+        for expected in ["run", "runFile", "game.position", "done"] {
+            let line = try readLine(from: requests.fileHandleForReading)
+            let request = try JSONDecoder().decode([String: String].self, from: line)
+            precondition(request["command"] == expected, "脚本请求顺序或方法名错误。")
+            switch expected {
+            case "run":
+                let route = try MapRoute(data: Data((request["argument"] ?? "").utf8))
+                precondition(route.points.first?.x == 1)
+                try replies.fileHandleForWriting.write(contentsOf: Data("{\"ok\":true,\"value\":\"true\"}\n".utf8))
+            case "runFile":
+                precondition(request["argument"] == "nested/测试.json")
+                try replies.fileHandleForWriting.write(contentsOf: Data("{\"ok\":true,\"value\":\"false\"}\n".utf8))
+            case "game.position":
+                let args = try JSONDecoder().decode([String: String].self, from: Data((request["argument"] ?? "").utf8))
+                precondition(args["scene"] == "Teyvat")
+                let data = try JSONSerialization.data(withJSONObject: ["ok": true, "value": #"{"X":12,"Y":23}"#])
+                try replies.fileHandleForWriting.write(contentsOf: data + Data([10]))
+            default: break
+            }
+        }
+        worker.waitUntilExit()
+        precondition(worker.terminationStatus == 0)
+    }
+
+    private static func readLine(from handle: FileHandle) throws -> Data {
+        // 夹具只产生短消息，逐字节读取保持每条消息独立。
+        var data = Data()
+        while data.count < 4096, let byte = try handle.read(upToCount: 1), !byte.isEmpty {
+            if byte.first == 10 { return data }
+            data.append(byte)
+        }
+        throw MapRouteError("脚本运行器未返回完整测试消息。")
+    }
+}

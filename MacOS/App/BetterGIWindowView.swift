@@ -5,7 +5,7 @@ struct BetterGIWindowView: View {
     @State private var session: WindowsUISession
     @State private var selection = "HomePage"
     @State private var window = FluentWindowBridge()
-    @AppStorage("WindowsUIBackdrop") private var savedTheme = "darkMica"
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -14,11 +14,11 @@ struct BetterGIWindowView: View {
     }
 
     private var model: GameProbeModel { session.model }
-    private var dark: Bool { !savedTheme.hasPrefix("light") }
 
     var body: some View {
         let source = WindowsViews.document("View/MainWindow")
-        let theme = FluentTheme(dark: dark)
+        let theme = FluentTheme(dark: colorScheme == .dark)
+        let contentBackground = Color(nsColor: .windowBackgroundColor)
         @Bindable var session = session
 
         VStack(spacing: 0) {
@@ -30,7 +30,7 @@ struct BetterGIWindowView: View {
                 WindowsPageView(name: selection, theme: theme, session: session)
                     .id(selection)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(theme.page, in: UnevenRoundedRectangle(topLeadingRadius: 8))
+                    .background(contentBackground, in: UnevenRoundedRectangle(topLeadingRadius: 8))
                     .clipShape(UnevenRoundedRectangle(topLeadingRadius: 8))
                     .overlay {
                         UnevenRoundedRectangle(topLeadingRadius: 8)
@@ -42,12 +42,15 @@ struct BetterGIWindowView: View {
         .font(fluentFont())
         .foregroundStyle(theme.text)
         .background {
-            FluentMicaBackdrop(dark: dark, solid: reduceTransparency || contrast == .increased)
-                .accessibilityHidden(true)
+            if reduceTransparency || contrast == .increased {
+                contentBackground
+            } else {
+                FluentWindowMaterial()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
         .ignoresSafeArea(.container, edges: .top)
-        .environment(\.colorScheme, dark ? .dark : .light)
-        .preferredColorScheme(dark ? .dark : .light)
         .frame(minWidth: 760, minHeight: 520)
         .task { model.refreshPermissions() }
         .sheet(item: $session.dialog, onDismiss: session.refreshRoutes) { dialog in

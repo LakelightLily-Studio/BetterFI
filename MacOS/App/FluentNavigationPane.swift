@@ -8,9 +8,12 @@ struct FluentNavigationPane: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isOpen = true
     @State private var expanded: Set<Int>
+    @State private var rowFrames: [Int: CGRect] = [:]
+    @State private var viewport: CGRect = .null
+    @State private var indicatorMotion: FluentSelectionIndicator.Motion?
+    @Namespace private var navigationCoordinates
 
     private let itemHeight: CGFloat = 40
-    private let viewportAnchor = -1
 
     init(source: XamlElement, selection: Binding<String>) {
         self.source = source
@@ -50,7 +53,8 @@ struct FluentNavigationPane: View {
                     }
                 }
             }
-            .anchorPreference(key: NavigationIndicatorAnchors.self, value: .bounds) { [viewportAnchor: $0] }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(navigationCoordinates)) }
+                action: { viewport = $0 }
 
             VStack(spacing: 0) {
                 ForEach(footer, id: \.id) { row($0) }
@@ -58,34 +62,61 @@ struct FluentNavigationPane: View {
         }
         .padding(.bottom, 4)
         .frame(width: isOpen ? CGFloat(Double(source["OpenPaneLength"] ?? "") ?? 160) + 8 : 48)
-        .overlayPreferenceValue(NavigationIndicatorAnchors.self) { anchors in
-            GeometryReader { geometry in
-                let target = activeAnchor(in: anchors).flatMap { id -> FluentSelectionIndicator.Target? in
-                    guard let anchor = anchors[id] else { return nil }
-                    let frame = geometry[anchor]
-                    let inFooter = footer.contains { $0.id == id }
-                    if !inFooter, let viewport = anchors[viewportAnchor],
-                       !geometry[viewport].contains(CGPoint(x: frame.midX, y: frame.midY)) { return nil }
-                    let nested = menu.contains { $0.property("MenuItems")?.content.contains { $0.id == id } == true }
-                    return FluentSelectionIndicator.Target(
-                        id: id, center: CGPoint(x: frame.minX + (nested && isOpen ? 32.5 : 2.5), y: frame.midY),
-                        footer: inFooter)
-                }
-                FluentSelectionIndicator(target: target, accent: FluentTheme(dark: colorScheme == .dark).accent)
+        .coordinateSpace(name: navigationCoordinates)
+        .overlay {
+            if let indicatorMotion, animatesIndicator {
+                FluentSelectionIndicator(motion: indicatorMotion, accent: indicatorColor)
             }
-            .allowsHitTesting(false)
         }
         .clipped()
+        .onChange(of: indicatorTarget, updateIndicator)
+        .task(id: indicatorMotion?.started) {
+            guard let motion = indicatorMotion else { return }
+            do { try await Task.sleep(for: .seconds(motion.duration)) } catch { return }
+            if indicatorMotion?.started == motion.started { indicatorMotion = nil }
+        }
     }
 
-    private func activeAnchor(in anchors: [Int: Anchor<CGRect>]) -> Int? {
+    private var indicatorColor: Color {
+        let theme = FluentTheme(dark: colorScheme == .dark)
+        return theme.dark ? theme.color(0x69B0F9) : theme.accent
+    }
+
+    private var animatesIndicator: Bool {
+        guard !reduceMotion, let indicatorMotion, let target = indicatorTarget else { return false }
+        return indicatorMotion.target == target
+    }
+
+    private var indicatorTarget: FluentSelectionIndicator.Target? {
         for item in menu + footer {
-            if page(item) == selection { return item.id }
+            if page(item) == selection { return target(item, level: 0) }
             if let child = item.property("MenuItems")?.content.first(where: { page($0) == selection }) {
-                return anchors[child.id] == nil ? item.id : child.id
+                return expanded.contains(item.id) ? target(child, level: 1) : target(item, level: 0)
             }
         }
         return nil
+    }
+
+    private func target(_ item: XamlElement, level: Int) -> FluentSelectionIndicator.Target? {
+        guard let frame = rowFrames[item.id], !frame.isEmpty else { return nil }
+        let inFooter = footer.contains { $0.id == item.id }
+        guard inFooter || viewport.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return nil }
+        return FluentSelectionIndicator.Target(
+            id: item.id, center: CGPoint(x: frame.minX + indicatorInset(level) + 1.5, y: frame.midY), footer: inFooter)
+    }
+
+    private func indicatorInset(_ level: Int) -> CGFloat { isOpen && level == 1 ? 31 : 1 }
+
+    private func updateIndicator(_ old: FluentSelectionIndicator.Target?, _ new: FluentSelectionIndicator.Target?) {
+        guard !reduceMotion, let old, let new, old.id != new.id else {
+            indicatorMotion = nil
+            return
+        }
+        let now = Date.now
+        let departure = indicatorMotion?.frame(at: now) ?? FluentSelectionIndicator.Frame(center: old.center)
+        indicatorMotion = FluentSelectionIndicator.Motion(
+            departure: departure, target: new, started: now,
+            detached: old.footer || new.footer || abs(departure.center.x - new.center.x) >= 0.5)
     }
 
     private func page(_ item: XamlElement) -> String? {
@@ -135,15 +166,20 @@ struct FluentNavigationPane: View {
         .accessibilityValue(group.isEmpty ? "" : isExpanded ? "已展开" : "已折叠")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .help(isOpen ? "" : label)
-        .anchorPreference(key: NavigationIndicatorAnchors.self, value: .bounds) { [item.id: $0] }
+        .overlay(alignment: .leading) {
+            // 静止时跟随按钮绘制，滚动容器暂时无法报告坐标也会显示。
+            if isSelected && !animatesIndicator {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(indicatorColor)
+                    .frame(width: 3, height: 16)
+                    .padding(.leading, indicatorInset(level))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(navigationCoordinates)) }
+            action: { rowFrames[item.id] = $0 }
+        .onDisappear { rowFrames.removeValue(forKey: item.id) }
         .padding(.horizontal, 4)
-    }
-}
-
-private struct NavigationIndicatorAnchors: PreferenceKey {
-    static var defaultValue: [Int: Anchor<CGRect>] { [:] }
-
-    static func reduce(value: inout [Int: Anchor<CGRect>], nextValue: () -> [Int: Anchor<CGRect>]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, next in next })
     }
 }

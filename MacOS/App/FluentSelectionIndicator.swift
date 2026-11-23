@@ -8,51 +8,33 @@ struct FluentSelectionIndicator: View {
         let footer: Bool
     }
 
-    let target: Target?
+    let motion: Motion
     let accent: Color
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var motion: Motion?
 
     var body: some View {
-        TimelineView(.animation(paused: motion == nil || reduceMotion)) { timeline in
-            if let target {
-                let frame = motion?.frame(at: timeline.date) ?? Frame(center: target.center)
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(accent)
-                    .frame(width: 3, height: frame.height)
-                    .position(frame.center)
-            }
-        }
-        .onChange(of: target) { old, new in
-            guard !reduceMotion, let old, let new, old.id != new.id else {
-                motion = nil
-                return
-            }
-            let now = Date.now
-            let departure = motion?.frame(at: now) ?? Frame(center: old.center)
-            motion = Motion(departure: departure, destination: new.center, started: now,
-                            detached: old.footer || new.footer || abs(departure.center.x - new.center.x) >= 0.5)
-        }
-        .onChange(of: reduceMotion) { _, reduced in if reduced { motion = nil } }
-        .task(id: motion?.started) {
-            guard let current = motion else { return }
-            do { try await Task.sleep(for: .seconds(current.duration)) } catch { return }
-            if motion?.started == current.started { motion = nil }
+        TimelineView(.animation) { timeline in
+            let frame = motion.frame(at: timeline.date)
+            RoundedRectangle(cornerRadius: 2)
+                .fill(accent)
+                .frame(width: 3, height: frame.height)
+                .position(frame.center)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
-    private struct Frame {
+    struct Frame {
         let center: CGPoint
         var height: CGFloat = 16
     }
 
-    private struct Motion {
+    struct Motion {
         let departure: Frame
-        let destination: CGPoint
+        let target: Target
         let started: Date
         let detached: Bool
+
+        private var destination: CGPoint { target.center }
 
         var duration: TimeInterval {
             0.28 + min(0.10, abs(departure.center.y - destination.y) * 0.00016)

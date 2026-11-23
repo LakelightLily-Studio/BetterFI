@@ -20,6 +20,11 @@ extension XamlControl {
     }
 
     private func inlineText(_ elements: [XamlElement]) -> Text {
+        Text(inlineRuns(elements, inherited: [:]))
+    }
+
+    /// 保留 Hyperlink 中各 Run 的独立字库和样式，链接命令仍覆盖整个文字与图标。
+    private func inlineRuns(_ elements: [XamlElement], inherited: [String: String]) -> AttributedString {
         var formatted = AttributedString()
         for child in elements {
             if child.name == "LineBreak" {
@@ -27,8 +32,20 @@ extension XamlControl {
                 continue
             }
             let options = presentation.settings(child)
-            let content = presentation.text(child)
-            var run = AttributedString(content)
+            let formatting = inherited.merging(options.filter { key, _ in
+                ["FontFamily", "FontWeight", "FontSize", "Foreground", "TextDecorations"].contains(key)
+            }, uniquingKeysWith: { _, direct in direct })
+            var run: AttributedString
+            if child.content.isEmpty {
+                run = AttributedString(presentation.text(child))
+                if formatting["FontWeight"] != nil || formatting["FontSize"] != nil || formatting["FontFamily"] != nil {
+                    run.font = typography(formatting)
+                }
+                if let color = resources.color(formatting["Foreground"]) { run.foregroundColor = color }
+                if formatting["TextDecorations"] == "Underline" { run.underlineStyle = .single }
+            } else {
+                run = inlineRuns(child.content, inherited: formatting)
+            }
             if child.name == "Hyperlink" {
                 if let url = URL(string: options["NavigateUri"] ?? ""), url.scheme == "https" {
                     run.link = url
@@ -36,16 +53,11 @@ extension XamlControl {
                           session.action(command, page: page) != nil {
                     run.link = URL(string: "bettergi-ui://command/\(command)")
                 }
-                run.underlineStyle = options["TextDecorations"] == "None" ? nil : .single
+                if options["TextDecorations"] != "None" { run.underlineStyle = .single }
             }
-            if options["FontWeight"] != nil || options["FontSize"] != nil {
-                run.font = typography(options)
-            }
-            if let color = resources.color(options["Foreground"]) { run.foregroundColor = color }
-            if options["TextDecorations"] == "Underline" { run.underlineStyle = .single }
             formatted += run
         }
-        return Text(formatted)
+        return formatted
     }
 
     func typography(_ options: [String: String]) -> Font {
@@ -71,7 +83,7 @@ extension XamlControl {
         default: weight = reference.1
         }
         if options["FontFamily"]?.contains("FluentSystemIcons") == true {
-            return .custom("FluentSystemIcons-Regular", fixedSize: size).weight(weight)
+            return .custom("FluentSystemIcons-Regular", fixedSize: size)
         }
         if options["FontFamily"] == "Consolas" { return .system(size: size, weight: weight, design: .monospaced) }
         return fluentFont(size, weight)

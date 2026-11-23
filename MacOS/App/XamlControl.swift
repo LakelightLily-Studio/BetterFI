@@ -113,6 +113,9 @@ struct XamlControl: View {
 
     @ViewBuilder private func control(_ options: [String: String]) -> some View {
         switch node.name {
+        case "Border" where children.isEmpty && node.property("Background")?.first("ImageBrush") != nil:
+            // 只有画刷的 Border 仍填充 Grid 给它的空间，背景图据此缩放和裁切。
+            Color.clear.frame(idealWidth: 0, idealHeight: 0)
         case "Page", "UserControl", "FluentWindow", "Window", "Border", "ContentControl", "Viewbox",
              "HeaderedContentControl", "Decorator", "AdornerDecorator", "TransitioningContentControl":
             if children.count == 1, let child = children.first {
@@ -275,12 +278,18 @@ struct XamlControl: View {
     }
 
     @ViewBuilder func icon(_ element: XamlElement, size: CGFloat? = nil) -> some View {
-        let points = size ?? resources.number(element["FontSize"]) ?? 20
-        if let symbol = presentation.raw(element["Symbol"]) {
+        let options = presentation.settings(element)
+        let points = resources.number(options["FontSize"]) ?? size ?? 20
+        if let symbol = presentation.raw(options["Symbol"]) {
             FluentIcon(symbol: symbol, size: points, filled: element.name == "SymbolIconFilled")
-        } else if let glyph = presentation.raw(element["Glyph"]) {
-            Text(glyph).font(.custom("FgiRegular", fixedSize: points))
+        } else if let glyph = presentation.raw(options["Glyph"]) {
+            let transform = element.property("RenderTransform")?.first("ScaleTransform") ??
+                resources.style(element["Style"]).last { $0["Property"] == "RenderTransform" }?.first("ScaleTransform")
+            let font = options["FontFamily"]?.contains("FluentSystemIcons") == true
+                ? "FluentSystemIcons-Regular" : "FgiRegular"
+            Text(verbatim: glyph).font(.custom(font, fixedSize: points))
                 .frame(width: points, height: points)
+                .scaleEffect(x: resources.number(transform?["ScaleX"]) ?? 1, y: resources.number(transform?["ScaleY"]) ?? 1)
                 .accessibilityHidden(true)
         }
     }

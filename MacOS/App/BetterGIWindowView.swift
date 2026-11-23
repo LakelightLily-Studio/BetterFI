@@ -17,10 +17,9 @@ struct BetterGIWindowView: View {
 
     var body: some View {
         let source = WindowsViews.document("View/MainWindow")
-        let chromeTheme = FluentTheme(dark: colorScheme == .dark)
-        let contentTheme = FluentTheme(dark: true)
+        let theme = FluentTheme(dark: colorScheme == .dark)
         let chromeTint = Color(nsColor: .windowBackgroundColor)
-        let contentBackground = contentTheme.color(0x292A2C)
+        let contentBackground = Color(nsColor: .windowBackgroundColor)
         @Bindable var session = session
 
         VStack(spacing: 0) {
@@ -29,27 +28,25 @@ struct BetterGIWindowView: View {
                 if let navigation = WindowsViews.document("MainNavigation") {
                     FluentNavigationPane(source: navigation, selection: $selection)
                 }
-                WindowsPageView(name: selection, theme: contentTheme, session: session)
+                WindowsPageView(name: selection, theme: theme, session: session)
                     .id(selection)
-                    .environment(\.colorScheme, .dark)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(contentBackground, in: UnevenRoundedRectangle(topLeadingRadius: 8))
                     .clipShape(UnevenRoundedRectangle(topLeadingRadius: 8))
                     .overlay {
                         UnevenRoundedRectangle(topLeadingRadius: 8)
-                            .strokeBorder(contentTheme.stroke, lineWidth: 1)
+                            .strokeBorder(theme.stroke, lineWidth: 1)
                             .allowsHitTesting(false)
                     }
             }
         }
         .font(fluentFont())
-        .foregroundStyle(chromeTheme.text)
+        .foregroundStyle(theme.text)
         .background {
             if reduceTransparency || contrast == .increased {
                 chromeTint
             } else {
                 FluentWindowMaterial()
-                    .overlay { chromeTint.opacity(0.65) }
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -58,7 +55,7 @@ struct BetterGIWindowView: View {
         .frame(minWidth: 760, minHeight: 520)
         .task { model.refreshPermissions() }
         .sheet(item: $session.dialog, onDismiss: session.refreshRoutes) { dialog in
-            WindowsDialogView(dialog: dialog, theme: chromeTheme, session: session)
+            WindowsDialogView(dialog: dialog, theme: theme, session: session)
         }
     }
 }

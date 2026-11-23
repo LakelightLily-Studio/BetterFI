@@ -22,6 +22,22 @@ fi
 contents="$staging/BetterGI Mac.app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 
+# 直接打包 Windows 源文件，macOS 与同次构建的原版页面使用同一份 XAML。
+ui_source="$repo_dir/BetterGenshinImpact"
+ui_resources="$contents/Resources/WindowsUI"
+mkdir -p "$ui_resources/"{Fonts,Images}
+cp "$ui_source/App.xaml" "$ui_resources/App.xaml"
+while IFS= read -r -d '' source; do
+    relative="${source#$ui_source/}"
+    mkdir -p "$ui_resources/${relative:h}"
+    cp "$source" "$ui_resources/$relative"
+done < <(find "$ui_source/View" -type f -name '*.xaml' -print0)
+cp "$ui_source/Resources/Fonts/"{MiSans-Regular,Fgi-Regular}.ttf "$ui_resources/Fonts/"
+cp "$ui_source/Resources/Images/"{logo.png,banner.jpg,account-records-watermark.png} "$ui_resources/Images/"
+cp "$project_dir/Fluent/"{FluentSystemIcons-Regular.ttf,FluentSystemIcons-Filled.ttf,Symbols.json,LICENSE} "$ui_resources/Fonts/"
+cp "$project_dir/Fluent/"{Dark,Light}.xaml "$ui_resources/"
+
+
 "$dotnet_path" publish "$project_dir/Recognition/BetterGI.Mac.Recognition.csproj" \
     --configuration Release --runtime osx-arm64 --self-contained true --nologo \
     "-p:BetterGIPickAssetsVersion=$pick_assets_version" "-p:BetterGIMapAssetsVersion=$map_assets_version" \

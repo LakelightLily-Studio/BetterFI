@@ -1,76 +1,65 @@
 import SwiftUI
 
-/// 主窗口沿用原版左侧入口、右侧页面和全局任务状态。
+/// macOS 窗口由原版主窗口的导航结构驱动。
 struct BetterGIWindowView: View {
     let model: GameProbeModel
-    @State private var selection: BetterGISection? = .launch
-    @State private var showsAutomation = false
+    @State private var selection = "HomePage"
+    @State private var window = FluentWindowBridge()
+    @AppStorage("WindowsColorScheme") private var dark = true
 
     var body: some View {
-        NavigationSplitView {
-            List(selection: $selection) {
-                ForEach(BetterGISection.primary, id: \.self, content: sidebarItem)
-                DisclosureGroup(isExpanded: $showsAutomation) {
-                    ForEach(BetterGISection.automation, id: \.self, content: sidebarItem)
-                } label: {
-                    Label("全自动", systemImage: "gearshape.2")
-                }
-                ForEach(BetterGISection.tools, id: \.self, content: sidebarItem)
-                Section {
-                    ForEach(BetterGISection.footer, id: \.self, content: sidebarItem)
-                }
-            }
-            .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 156, ideal: 174, max: 220)
-        } detail: {
-            VStack(spacing: 0) {
-                switch selection ?? .launch {
-                case .launch:
-                    LaunchView(model: model)
-                case .triggers:
-                    TriggerSettingsView(model: model)
-                case .soloTasks:
-                    SoloTasksView(model: model)
-                case .tracking:
-                    MapTrackingView(model: model)
-                case .dispatcher:
-                    MapDispatcherView(model: model)
-                case .scripts:
-                    MapScriptView(model: model)
-                case .history:
-                    MapRouteHistoryView(records: model.maps.records)
-                case let page:
-                    BetterGIPageLayout(title: page.rawValue) {
-                        UnportedFeatureRow(title: page.rawValue, symbol: page.symbol)
-                    }
-                }
+        let source = WindowsViews.document("View/MainWindow")
+        let theme = FluentTheme(dark: dark)
 
-                Divider()
-                HStack(spacing: 12) {
-                    Label(model.hasGame ? "原神已连接" : "未连接原神", systemImage: model.hasGame ? "checkmark.circle" : "circle.dashed")
-                        .fixedSize()
-                    Divider().frame(height: 14)
-                    Text(model.status)
-                        .textSelection(.enabled)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .foregroundStyle(.secondary)
-                    Button("停止当前任务", systemImage: "stop.fill", action: model.cancel)
-                        .keyboardShortcut(.cancelAction)
-                        .disabled(!model.isBusy && !model.maps.isRecording)
+        VStack(spacing: 0) {
+            FluentTitleBar(source: source?.first("TitleBar"), bridge: window, command: titleCommand)
+            HStack(spacing: 0) {
+                if let navigation = source?.first("NavigationView") {
+                    FluentNavigationPane(source: navigation, selection: $selection)
                 }
-                .font(.callout)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 10)
-                .background(.bar)
+                page
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(theme.page, in: UnevenRoundedRectangle(topLeadingRadius: 8))
+                    .overlay {
+                        UnevenRoundedRectangle(topLeadingRadius: 8)
+                            .strokeBorder(theme.stroke, lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
             }
         }
+        .font(fluentFont())
+        .foregroundStyle(theme.text)
+        .background(theme.mica)
+        .environment(\.colorScheme, dark ? .dark : .light)
+        .preferredColorScheme(dark ? .dark : .light)
         .frame(minWidth: 760, minHeight: 520)
         .task { model.refreshPermissions() }
+        .background {
+            Button("停止当前任务", action: model.cancel)
+                .keyboardShortcut(.cancelAction)
+                .disabled(!model.isBusy && !model.maps.isRecording)
+                .hidden()
+        }
     }
 
-    private func sidebarItem(_ page: BetterGISection) -> some View {
-        Label(page.rawValue, systemImage: page.symbol)
-            .tag(page)
+    @ViewBuilder private var page: some View {
+        switch selection {
+        case "HomePage": LaunchView(model: model)
+        case "TriggerSettingsPage": TriggerSettingsView(model: model)
+        case "TaskSettingsPage": SoloTasksView(model: model)
+        case "MapPathingPage": MapTrackingView(model: model)
+        case "ScriptControlPage": MapDispatcherView(model: model)
+        case "JsListPage": MapScriptView(model: model)
+        case "PuloniaTaskHistoryPage": MapRouteHistoryView(records: model.maps.records)
+        default: EmptyView()
+        }
+    }
+
+    private func titleCommand(_ command: String) {
+        switch command {
+        case "SwitchBackdropCommand": dark.toggle()
+        case "HideCommand": window.window?.orderOut(nil)
+        default: break
+        }
     }
 }

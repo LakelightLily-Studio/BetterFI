@@ -6,7 +6,7 @@ struct BetterGIPageLayout<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        ScrollView {
+        FluentScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text(title)
                     .font(.title2.weight(.semibold))

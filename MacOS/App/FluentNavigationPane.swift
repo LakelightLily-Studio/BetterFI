@@ -9,6 +9,11 @@ struct FluentNavigationPane: View {
     @State private var isOpen = true
     @State private var expanded: Set<Int> = []
 
+    /// 原版侧栏的图标列和按钮高度，条目之间留出与边框相同的两点间隔。
+    private let itemHeight: CGFloat = 40
+    private let itemSpacing: CGFloat = 2
+    private let viewportAnchor = -1
+
     private var menu: [XamlElement] { source.property("MenuItems")?.content ?? [] }
     private var footer: [XamlElement] { source.property("FooterMenuItems")?.content ?? [] }
 
@@ -17,7 +22,7 @@ struct FluentNavigationPane: View {
             Button {
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.167)) { isOpen.toggle() }
             } label: {
-                FluentIcon(symbol: "LineHorizontal320", size: 20).frame(width: 40, height: 36)
+                FluentIcon(symbol: "LineHorizontal320", size: 20).frame(width: 40, height: itemHeight)
             }
             .buttonStyle(FluentButtonStyle(appearance: .navigation))
             .accessibilityLabel(isOpen ? "折叠导航" : "展开导航")
@@ -25,8 +30,8 @@ struct FluentNavigationPane: View {
             .padding(.bottom, 5)
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            ScrollView {
-                VStack(spacing: 0) {
+            FluentScrollView {
+                VStack(spacing: itemSpacing) {
                     ForEach(menu, id: \.id) { item in
                         let nested = item.property("MenuItems")?.content ?? []
                         row(item, group: nested)
@@ -38,9 +43,9 @@ struct FluentNavigationPane: View {
                     }
                 }
             }
-            .scrollIndicators(.never)
+            .anchorPreference(key: NavigationIndicatorAnchors.self, value: .bounds) { [viewportAnchor: $0] }
 
-            VStack(spacing: 0) {
+            VStack(spacing: itemSpacing) {
                 ForEach(footer, id: \.id) { row($0) }
             }
         }
@@ -51,10 +56,13 @@ struct FluentNavigationPane: View {
                 let target = activeAnchor(in: anchors).flatMap { id -> FluentSelectionIndicator.Target? in
                     guard let anchor = anchors[id] else { return nil }
                     let frame = geometry[anchor]
+                    let inFooter = footer.contains { $0.id == id }
+                    if !inFooter, let viewport = anchors[viewportAnchor],
+                       !geometry[viewport].contains(CGPoint(x: frame.midX, y: frame.midY)) { return nil }
                     let nested = menu.contains { $0.property("MenuItems")?.content.contains { $0.id == id } == true }
                     return FluentSelectionIndicator.Target(
-                        id: id, center: CGPoint(x: frame.minX + (nested && isOpen ? 31.5 : 1.5), y: frame.midY),
-                        footer: footer.contains { $0.id == id })
+                        id: id, center: CGPoint(x: frame.minX + (nested && isOpen ? 32.5 : 2.5), y: frame.midY),
+                        footer: inFooter)
                 }
                 FluentSelectionIndicator(target: target, accent: FluentTheme(dark: colorScheme == .dark).accent)
             }
@@ -92,20 +100,28 @@ struct FluentNavigationPane: View {
                 }
             }
         } label: {
-            HStack(spacing: 12) {
-                FluentIcon(symbol: symbol, size: 16, filled: isSelected).frame(width: 16)
+            HStack(spacing: 0) {
+                if isOpen && level == 1 {
+                    FluentIcon(symbol: symbol, size: 18, filled: isSelected)
+                        .padding(.leading, 39)
+                        .padding(.trailing, 13)
+                } else {
+                    FluentIcon(symbol: symbol, size: 16, filled: isSelected)
+                        .frame(width: 40)
+                        .offset(x: isOpen ? -0.5 : 0)
+                }
                 if isOpen {
                     Text(label).font(fluentFont(14)).lineLimit(1)
                     Spacer(minLength: 0)
                     if !group.isEmpty {
                         FluentIcon(symbol: "ChevronDown12", size: 12)
                             .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                            .padding(.horizontal, 8)
                     }
                 }
             }
-            .padding(.leading, isOpen ? CGFloat(12 + level * 22) : 12)
-            .padding(.trailing, isOpen ? 10 : 0)
-            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            .padding(.leading, isOpen ? 1 : 0)
+            .frame(maxWidth: .infinity, minHeight: itemHeight, alignment: .leading)
         }
         .buttonStyle(FluentButtonStyle(appearance: .navigation, selected: isSelected))
         .accessibilityLabel(label)

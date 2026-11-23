@@ -136,9 +136,10 @@ struct XamlControl: View {
         case "ScrollViewer":
             let allowsHorizontal = ["Auto", "Visible", "Hidden"].contains(options["HorizontalScrollBarVisibility"] ?? "")
             let allowsVertical = options["VerticalScrollBarVisibility"] != "Disabled"
-            ScrollView(allowedAxes(horizontal: allowsHorizontal, vertical: allowsVertical)) {
-                group(children)
-            }
+            let axes = allowedAxes(horizontal: allowsHorizontal, vertical: allowsVertical)
+            let hidden = allowedAxes(horizontal: options["HorizontalScrollBarVisibility"] == "Hidden",
+                                     vertical: options["VerticalScrollBarVisibility"] == "Hidden")
+            FluentScrollView(axes: axes, hiddenIndicators: hidden) { group(children) }
         case "TextBlock", "Label", "AccessText", "Run", "Hyperlink": text(options)
         case "SymbolIcon", "SymbolIconFilled", "FontIcon": icon(node)
         case "ImageIcon", "Image": image(options["Source"])

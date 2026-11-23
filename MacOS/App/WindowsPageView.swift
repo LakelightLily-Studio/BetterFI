@@ -14,7 +14,7 @@ struct WindowsPageView: View {
                                                 theme: theme, session: session)
             Group {
                 if document.name == "Page" {
-                    ScrollView {
+                    FluentScrollView {
                         XamlControl(node: document, presentation: presentation)
                             .frame(maxWidth: .infinity, alignment: .topLeading)
                     }

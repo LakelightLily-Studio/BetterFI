@@ -10,7 +10,7 @@ extension XamlControl {
             if !columns.isEmpty {
                 collectionHeader(columns, source: source)
             }
-            ScrollView {
+            FluentScrollView {
                 VStack(alignment: .leading, spacing: 1) {
                     collectionRows(source, columns: columns)
                     group(children)

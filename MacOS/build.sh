@@ -14,7 +14,8 @@ template="$repo_dir/BetterGenshinImpact/GameTask/AutoPick/Assets/1920x1080/F.png
 windows_project="$repo_dir/BetterGenshinImpact/BetterGenshinImpact.csproj"
 pick_assets_version=$(xmllint --xpath 'string(/Project/ItemGroup/PackageReference[@Include="BetterGI.Assets.Other"]/@Version)' "$windows_project")
 map_assets_version=$(xmllint --xpath 'string(/Project/ItemGroup/PackageReference[@Include="BetterGI.Assets.Map"]/@Version)' "$windows_project")
-if [[ -z "$pick_assets_version" || -z "$map_assets_version" ]]; then
+model_assets_version=$(xmllint --xpath 'string(/Project/ItemGroup/PackageReference[@Include="BetterGI.Assets.Model"]/@Version)' "$windows_project")
+if [[ -z "$pick_assets_version" || -z "$map_assets_version" || -z "$model_assets_version" ]]; then
     printf '无法从 Windows 项目读取 BetterGI 资源包版本。\n' >&2
     exit 1
 fi
@@ -24,6 +25,7 @@ mkdir -p "$contents/MacOS" "$contents/Resources"
 "$dotnet_path" publish "$project_dir/Recognition/BetterGI.Mac.Recognition.csproj" \
     --configuration Release --runtime osx-arm64 --self-contained true --nologo \
     "-p:BetterGIPickAssetsVersion=$pick_assets_version" "-p:BetterGIMapAssetsVersion=$map_assets_version" \
+    "-p:BetterGIModelAssetsVersion=$model_assets_version" \
     --output "$contents/Resources/Recognition"
 
 cp "$template" "$contents/Resources/F.png"
@@ -32,8 +34,11 @@ mkdir -p "$contents/Resources/Teleport"
 cp "$repo_dir/BetterGenshinImpact/GameTask/QuickTeleport/Assets/1920x1080/"*.png "$contents/Resources/Teleport/"
 element_templates="$repo_dir/BetterGenshinImpact/GameTask/Common/Element/Assets/1920x1080"
 wood_templates="$repo_dir/BetterGenshinImpact/GameTask/AutoWood/Assets/1920x1080"
-cp "$element_templates/"{paimon_menu,page_close_white,btn_back_teyvat,wonderland_close,btn_black_confirm}.png "$contents/Resources/Teleport/"
+cp "$element_templates/"{paimon_menu,page_close_white,btn_back_teyvat,wonderland_close,btn_black_confirm,party_btn_choose_view,party_btn_delete}.png "$contents/Resources/Teleport/"
 cp "$wood_templates/"{menu_bag,exit_welcome,confirm}.png "$contents/Resources/Teleport/"
+fish_templates="$repo_dir/BetterGenshinImpact/GameTask/AutoFishing/Assets/1920x1080"
+cp "$fish_templates/"{switch_bait,wait_bite,lift_rod,exit_fishing}.png "$contents/Resources/Teleport/"
+cp "$element_templates/btn_white_confirm.png" "$contents/Resources/Teleport/"
 cp "$repo_dir/BetterGenshinImpact/GameTask/AutoPick/Assets/1920x1080/icon_settings.png" "$contents/Resources/icon_settings.png"
 cp "$repo_dir/BetterGenshinImpact/GameTask/AutoSkip/Assets/1920x1080/icon_option.png" "$contents/Resources/icon_option.png"
 "$contents/Resources/Recognition/BetterGI.Mac.Recognition" --self-test "$contents/Resources/F.png"

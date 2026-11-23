@@ -75,12 +75,10 @@ internal sealed class MapFeatureMatcher : IDisposable
                 return null;
 
             using var descriptors = new Mat(indices.Count, _descriptors.Cols, _descriptors.Type());
+            var sourceRows = _descriptors.AsRows<float>();
+            var destinationRows = descriptors.AsRows<float>();
             for (var i = 0; i < indices.Count; i++)
-            {
-                using var source = _descriptors.Row(indices[i]);
-                using var target = descriptors.Row(i);
-                source.CopyTo(target);
-            }
+                sourceRows[indices[i]].CopyTo(destinationRows[i]);
             using var matcher = new BFMatcher(NormTypes.L2);
             return Estimate(matcher.KnnMatch(query, descriptors, 2), keypoints, indices, gray.Size(), minScale, maxScale);
         }

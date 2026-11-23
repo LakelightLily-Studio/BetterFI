@@ -12,12 +12,15 @@ internal sealed class MapRecognitionStream : IDisposable
     private readonly string _root;
     private readonly string _uiDirectory;
     private readonly string _scene;
+    private readonly string _fishModelPath;
+    private MapFishingVision? _fish;
     private readonly string _method;
     private readonly Point2d _origin;
     private readonly double _miniScale;
     private readonly MiniMapPreprocessor _preprocessor = new();
     private readonly Dictionary<string, Mat> _uiTemplates = new();
     private MapFeatureMatcher? _miniFeatures;
+    private MapFeatureMatcher[]? _undergroundFeatures;
     private MapFeatureMatcher? _bigFeatures;
     private MapTemplateMatcher? _templateMatcher;
     private Point2f? _lastPosition;
@@ -27,6 +30,7 @@ internal sealed class MapRecognitionStream : IDisposable
         _scene = scene;
         _method = method;
         _root = Path.Combine(root, scene);
+        _fishModelPath = Path.Combine(root, "..", "MapModels", "bgi_fish.onnx");
         _uiDirectory = uiDirectory;
         (_origin, _miniScale) = scene switch
         {
@@ -40,7 +44,7 @@ internal sealed class MapRecognitionStream : IDisposable
             throw new DirectoryNotFoundException($"缺少地图资源：{scene}");
     }
 
-    /// <summary>读取命令字节和 PNG 帧，逐行返回 JSON，识别失败返回空值。</summary>
+    /// <summary>读取命令字节和图像帧，逐行返回 JSON，识别失败返回空值。</summary>
     public static int Run(string root, string uiDirectory, string scene, string method)
     {
         using var worker = new MapRecognitionStream(root, uiDirectory, scene, method);
@@ -65,6 +69,10 @@ internal sealed class MapRecognitionStream : IDisposable
                 2 => worker.FindUi(image),
                 3 => worker.Locate(image, reset: true),
                 4 => worker.FindActionUi(image),
+                5 => worker.FindCombatTarget(image),
+                6 => worker.FindFishingUi(image),
+                7 => worker.FindFish(image),
+                8 => worker.ReadHeading(image),
                 _ => throw new ArgumentException("未知地图识别命令。")
             };
             Console.WriteLine(JsonSerializer.Serialize(result, options));
@@ -78,12 +86,7 @@ internal sealed class MapRecognitionStream : IDisposable
     {
         if (reset)
             _lastPosition = null;
-        var scale = Math.Min(frame.Width / 1920d, 1d);
-        var rect = new Rect((int)Math.Round(62 * scale), (int)Math.Round(19 * scale),
-            (int)Math.Round(212 * scale), (int)Math.Round(212 * scale));
-        using var mini = new Mat(frame, rect);
-        using var normalized = new Mat();
-        Cv2.Resize(mini, normalized, new Size(212, 212), interpolation: InterpolationFlags.Linear);
+        using var normalized = GetMiniMap(frame);
         var (heading, confidence) = _preprocessor.PredictRotationWithConfidence(normalized);
 
         Point2f? position = null;
@@ -107,12 +110,23 @@ internal sealed class MapRecognitionStream : IDisposable
                 ? new Point2f((float)((_origin.X - last.X) * _miniScale), (float)((_origin.Y - last.Y) * _miniScale))
                 : (Point2f?)null;
             _miniFeatures ??= OpenFeatures(big: false);
-            using var transform = _miniFeatures.Match(gray, roiMask, point, 0.25, 6)
+            using var ground = _miniFeatures.Match(gray, roiMask, point, 0.25, 6)
                 ?? (point is null ? null : _miniFeatures.Match(gray, roiMask, null, 0.25, 6));
-            if (transform is not null)
+            if (ground is not null)
+                position = ToMiniMapPosition(ground);
+            else if (_scene is "SeaOfBygoneEras" or "AncientSacredMountain")
             {
-                var center = MapFeatureMatcher.Project(transform, 106, 106);
-                position = new Point2f((float)(_origin.X - center.X / _miniScale), (float)(_origin.Y - center.Y / _miniScale));
+                _undergroundFeatures ??= Directory.EnumerateFiles(_root, "*_-*_1024.webp").Order()
+                    .Select(file => new MapFeatureMatcher(Path.ChangeExtension(file, null), file)).ToArray();
+                foreach (var features in _undergroundFeatures)
+                {
+                    using var underground = features.Match(gray, roiMask, point, 0.25, 6)
+                        ?? (point is null ? null : features.Match(gray, roiMask, null, 0.25, 6));
+                    if (underground is null)
+                        continue;
+                    position = ToMiniMapPosition(underground);
+                    break;
+                }
             }
         }
 
@@ -120,6 +134,33 @@ internal sealed class MapRecognitionStream : IDisposable
             return null;
         _lastPosition = found;
         return new { found.X, found.Y, Heading = float.IsFinite(heading) ? heading : 0, Confidence = float.IsFinite(confidence) ? confidence : 0 };
+    }
+
+    /// <summary>只读取朝向，适用于镜头位于没有可匹配地图贴图的区域。</summary>
+    private object? ReadHeading(Mat frame)
+    {
+        using var minimap = GetMiniMap(frame);
+        var (heading, confidence) = _preprocessor.PredictRotationWithConfidence(minimap);
+        return float.IsFinite(heading) && confidence >= 0.2 ? heading : null;
+    }
+
+    /// <summary>使用原版左上角范围截取并归一化小地图。</summary>
+    private static Mat GetMiniMap(Mat frame)
+    {
+        var scale = Math.Min(frame.Width / 1920d, 1d);
+        var rect = new Rect((int)Math.Round(62 * scale), (int)Math.Round(19 * scale),
+            (int)Math.Round(212 * scale), (int)Math.Round(212 * scale));
+        using var mini = new Mat(frame, rect);
+        var normalized = new Mat();
+        Cv2.Resize(mini, normalized, new Size(212, 212), interpolation: InterpolationFlags.Linear);
+        return normalized;
+    }
+
+    /// <summary>将已按小地图中心估计的投影转换为路线坐标。</summary>
+    private Point2f ToMiniMapPosition(Mat transform)
+    {
+        var center = MapFeatureMatcher.Project(transform, 106, 106);
+        return new Point2f((float)(_origin.X - center.X / _miniScale), (float)(_origin.Y - center.Y / _miniScale));
     }
 
     /// <summary>用原版大地图特征计算截图左右和上下边界对应的游戏坐标。</summary>
@@ -144,8 +185,12 @@ internal sealed class MapRecognitionStream : IDisposable
         var top = MapFeatureMatcher.Project(transform, centerX, 0);
         var bottom = MapFeatureMatcher.Project(transform, centerX, query.Height);
         var scale = _scene == "Teyvat" ? 0.25 : 1;
-        return new { Left = _origin.X - topLeft.X / scale, Right = _origin.X - bottomRight.X / scale,
+        var bounds = new { Left = _origin.X - topLeft.X / scale, Right = _origin.X - bottomRight.X / scale,
             Top = _origin.Y - top.Y / scale, Bottom = _origin.Y - bottom.Y / scale };
+        if (!(new[] { bounds.Left, bounds.Right, bounds.Top, bounds.Bottom }).All(double.IsFinite)
+            || bounds.Left <= bounds.Right || bounds.Top <= bounds.Bottom)
+            return null;
+        return bounds;
     }
 
     /// <summary>在靠近原版界面位置的区域匹配大地图、传送按钮和目标图标。</summary>
@@ -182,8 +227,85 @@ internal sealed class MapRecognitionStream : IDisposable
             EnterGame = FindIcon(gray, "exit_welcome", 0, h * 0.5, w, h * 0.5, scale, 0.86, false),
             Wonderland = FindIcon(gray, "wonderland_close", w * 0.68, 0, w * 0.32, h * 0.3, scale, 0.86, false),
             Confirm = FindIcon(gray, "btn_black_confirm", w * 0.35, h * 0.36, w * 0.64, h * 0.63, scale, 0.85, false),
-            BackToTeyvat = FindIcon(gray, "btn_back_teyvat", 0, h * 0.5, w * 0.65, h * 0.5, scale, 0.85, false)
+            BackToTeyvat = FindIcon(gray, "btn_back_teyvat", 0, h * 0.5, w * 0.65, h * 0.5, scale, 0.85, false),
+            PartyChoose = FindIcon(gray, "party_btn_choose_view", 0, h * 0.65, w * 0.30, h * 0.35, scale, 0.83, false),
+            PartyList = FindIcon(gray, "party_btn_delete", w * 0.25, h - 125 * scale, w * 0.5, 125 * scale, scale, 0.86, false),
+            PartyListConfirm = FindIcon(gray, "btn_white_confirm", 0, h * 0.70, w * 0.25, h * 0.30, scale, 0.85, false),
+            PartyApply = FindIcon(gray, "btn_white_confirm", w * 0.75, h * 0.70, w * 0.25, h * 0.30, scale, 0.85, false),
+            LowHealth = IsLowHealth(frame, scale)
         };
+    }
+
+    /// <summary>在底部血条位置按原版红色范围判断当前角色是否低血量。</summary>
+    private static bool IsLowHealth(Mat frame, double scale)
+    {
+        var x = (int)Math.Round(frame.Width / 2d - 152 * scale);
+        var y = (int)Math.Round(frame.Height - 70 * scale);
+        using var region = new Mat(frame, new Rect(Math.Max(0, x - 9), Math.Max(0, y - 3), 18, 7));
+        using var mask = new Mat();
+        Cv2.InRange(region, new Scalar(74, 74, 237), new Scalar(107, 107, 255), mask);
+        return Cv2.CountNonZero(mask) >= 11;
+    }
+
+    /// <summary>在原版血条搜索区域提取连续的红色色带。</summary>
+    private object? FindCombatTarget(Mat frame)
+    {
+        var s = Math.Min(frame.Width / 1920d, 1d);
+        var rect = new Rect((int)(200 * s), 0, (int)(1300 * s), Math.Min((int)(900 * s), frame.Height));
+        using var crop = new Mat(frame, rect);
+        using var mask = new Mat();
+        Cv2.InRange(crop, new Scalar(78, 78, 237), new Scalar(105, 105, 255), mask);
+        using var labels = new Mat();
+        using var stats = new Mat();
+        using var centroids = new Mat();
+        var count = Cv2.ConnectedComponentsWithStats(mask, labels, stats, centroids,
+            PixelConnectivity.Connectivity4, MatType.CV_32S);
+        UiPoint? nearest = null;
+        var distance = double.PositiveInfinity;
+        for (var i = 1; i < count; i++)
+        {
+            var width = stats.At<int>(i, 2);
+            var height = stats.At<int>(i, 3);
+            if (width < 18 * s || height < 2 * s || height > 15 * s || width < height * 5)
+                continue;
+
+            var point = new UiPoint((rect.X + centroids.At<double>(i, 0)) / frame.Width,
+                                   centroids.At<double>(i, 1) / frame.Height);
+            if (Math.Abs(point.X - 0.5) < distance)
+            {
+                nearest = point;
+                distance = Math.Abs(point.X - 0.5);
+            }
+        }
+        return nearest;
+    }
+
+    /// <summary>检查鱼饵与抛竿界面，同时给出拉条所需的鼠标方向。</summary>
+    private object FindFishingUi(Mat frame)
+    {
+        using var gray = new Mat();
+        Cv2.CvtColor(frame, gray, ColorConversionCodes.BGR2GRAY);
+        var s = Math.Min(frame.Width / 1920d, 1d);
+        var w = frame.Width;
+        var h = frame.Height;
+        var exit = FindIcon(gray, "exit_fishing", w - 150 * s, h - 160 * s, 150 * s, 160 * s, s, 0.8, false);
+        return new
+        {
+            Exit = exit,
+            Bait = FindIcon(gray, "switch_bait", w * 0.5, h * 0.75, w * 0.5, h * 0.25, s, 0.76, false),
+            Wait = FindIcon(gray, "wait_bite", w * 0.75, h * 0.5, w * 0.25, h * 0.5, s, 0.76, false),
+            Lift = FindIcon(gray, "lift_rod", w * 0.75, h * 0.5, w * 0.25, h * 0.5, s, 0.77, false),
+            Confirm = FindIcon(gray, "btn_white_confirm", w * 0.35, h * 0.55, w * 0.65, h * 0.45, s, 0.83, false),
+            BaitCards = MapFishingVision.GetBaitCenters(gray),
+            Reel = exit is null ? null : MapFishingVision.ShouldHold(frame)
+        };
+    }
+
+    /// <summary>使用原版鱼类模型识别鱼群和鱼饵落点。</summary>
+    private object FindFish(Mat frame)
+    {
+        _fish ??= new MapFishingVision(_fishModelPath);
+        return _fish.Recognize(frame);
     }
 
     /// <summary>返回匹配图标中心的归一化位置，供 macOS 将截图映射到窗口坐标。</summary>
@@ -244,6 +366,11 @@ internal sealed class MapRecognitionStream : IDisposable
         if (Math.Abs(global.X - result.X) > 2 || Math.Abs(global.Y - result.Y) > 2)
             throw new InvalidOperationException("地图全局和局部识别结果不一致。");
         CheckLayerResources(mapAssetDirectory);
+        var model = Path.Combine(mapAssetDirectory, "..", "MapModels", "bgi_fish.onnx");
+        using var fishing = new MapFishingVision(model);
+        using var blank = new Mat(850, 1280, MatType.CV_8UC3, Scalar.All(114));
+        _ = fishing.Recognize(blank);
+        Console.WriteLine("原版鱼类 ONNX 模型前向推理通过。");
     }
 
     /// <summary>检查分层地图在坐标转换后能重新定位一次局部切片。</summary>
@@ -283,9 +410,13 @@ internal sealed class MapRecognitionStream : IDisposable
     public void Dispose()
     {
         _miniFeatures?.Dispose();
+        if (_undergroundFeatures is not null)
+            foreach (var features in _undergroundFeatures)
+                features.Dispose();
         _bigFeatures?.Dispose();
         _templateMatcher?.Dispose();
         _preprocessor.Dispose();
+        _fish?.Dispose();
         foreach (var template in _uiTemplates.Values)
             template.Dispose();
     }

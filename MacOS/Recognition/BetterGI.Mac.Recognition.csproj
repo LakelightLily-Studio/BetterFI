@@ -14,6 +14,12 @@
                       GeneratePathProperty="true" Condition="'$(BetterGIPickAssetsVersion)' != ''" />
     <PackageReference Include="BetterGI.Assets.Map" Version="[$(BetterGIMapAssetsVersion)]" ExcludeAssets="all"
                       GeneratePathProperty="true" Condition="'$(BetterGIMapAssetsVersion)' != ''" />
+    <PackageReference Include="BetterGI.Assets.Model" Version="[$(BetterGIModelAssetsVersion)]" ExcludeAssets="all"
+                      GeneratePathProperty="true" Condition="'$(BetterGIModelAssetsVersion)' != ''" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoFishing/RodNet.cs" Link="Shared/RodNet.cs" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoFishing/RodInput.cs" Link="Shared/RodInput.cs" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoFishing/Model/BigFishType.cs" Link="Shared/BigFishType.cs" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoFishing/Model/BaitType.cs" Link="Shared/BaitType.cs" />
     <Compile Include="../../BetterGenshinImpact/GameTask/Common/Map/MiniMap/*.cs" Link="Shared/%(Filename)%(Extension)" />
     <Compile Include="../../BetterGenshinImpact/Core/Recognition/OpenCv/TemplateMatch/TemplateMatchHelper.cs" Link="Shared/TemplateMatchHelper.cs" />
     <Compile Include="../../BetterGenshinImpact/Core/Recognition/OpenCv/TemplateMatch/TemplateMatchNormalizer.cs" Link="Shared/TemplateMatchNormalizer.cs" />
@@ -26,5 +32,9 @@
   <ItemGroup Condition="'$(PkgBetterGI_Assets_Map)' != ''">
     <None Include="$(PkgBetterGI_Assets_Map)/contentFiles/any/any/Assets/Map/**/*"
           TargetPath="MapAssets/%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(PkgBetterGI_Assets_Model)' != ''">
+    <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Fish/bgi_fish.onnx"
+          TargetPath="MapModels/bgi_fish.onnx" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

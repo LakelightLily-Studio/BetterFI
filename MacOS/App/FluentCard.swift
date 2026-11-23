@@ -5,16 +5,19 @@ struct FluentCard<Icon: View, Header: View, BodyContent: View>: View {
     let expanded: Binding<Bool>?
     let hasIcon: Bool
     let contentPadding: EdgeInsets
+    let fill: Color
+    let hoverFill: Color
+    let outline: Color
+    let lineWidth: CGFloat
+    let cornerRadius: CGFloat
     @ViewBuilder var icon: Icon
     @ViewBuilder var header: Header
     @ViewBuilder var contents: BodyContent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
     @State private var hovered = false
 
-    private var theme: FluentTheme { FluentTheme(dark: colorScheme == .dark) }
-
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .circular)
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 if hasIcon {
@@ -37,7 +40,12 @@ struct FluentCard<Icon: View, Header: View, BodyContent: View>: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 16)
-            .background(hovered && expanded != nil ? theme.hover : theme.card)
+            .background(hovered && expanded != nil ? hoverFill : fill)
+            .overlay(alignment: .bottom) {
+                if expanded?.wrappedValue == true && lineWidth > 0 {
+                    Rectangle().fill(outline).frame(height: lineWidth).allowsHitTesting(false)
+                }
+            }
             .contentShape(Rectangle())
             .onTapGesture { if let expanded { toggle(expanded) } }
             .onHover { hovered = $0 }
@@ -46,12 +54,12 @@ struct FluentCard<Icon: View, Header: View, BodyContent: View>: View {
                 contents
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(contentPadding)
-                    .background(theme.card.opacity(0.65))
+                    .background(fill)
                     .transition(.opacity.combined(with: .offset(y: -4)))
             }
         }
-        .clipShape(.rect(cornerRadius: 6))
-        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(theme.stroke, lineWidth: 1).allowsHitTesting(false) }
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(outline, lineWidth: lineWidth).allowsHitTesting(false) }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.083), value: hovered)
     }
 

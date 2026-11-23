@@ -15,7 +15,7 @@ struct XamlBoxLayout: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let child = subviews.first else { return .zero }
         let available = offered(proposal)
-        let measured = child.sizeThatFits(available)
+        let measured = measure(child, available)
         let size = fitted(measured, available)
         return CGSize(width: max(0, size.width + margin.leading + margin.trailing),
                       height: max(0, size.height + margin.top + margin.bottom))
@@ -26,7 +26,7 @@ struct XamlBoxLayout: Layout {
         let cellWidth = proposal.width.map { $0.isFinite ? max($0, bounds.width) : bounds.width } ?? bounds.width
         let cellHeight = proposal.height.map { $0.isFinite ? max($0, bounds.height) : bounds.height } ?? bounds.height
         let available = offered(ProposedViewSize(width: cellWidth, height: cellHeight))
-        let size = fitted(child.sizeThatFits(available), available)
+        let size = fitted(measure(child, available), available)
         let x = max(0, cellWidth - margin.leading - margin.trailing - size.width)
         let y = max(0, cellHeight - margin.top - margin.bottom - size.height)
         let centerX = horizontal == "Center" || (horizontal == "Stretch" && width != nil)
@@ -34,6 +34,20 @@ struct XamlBoxLayout: Layout {
         let origin = CGPoint(x: bounds.minX + margin.leading + (horizontal == "Right" ? x : centerX ? x / 2 : 0),
                              y: bounds.minY + margin.top + (vertical == "Bottom" ? y : centerY ? y / 2 : 0))
         child.place(at: origin, anchor: .topLeading, proposal: ProposedViewSize(size))
+    }
+
+    /// WPF 的 Center、Right、Bottom 先算元素所需尺寸，再放进父级给的空间。
+    private func measure(_ child: LayoutSubview, _ available: ProposedViewSize) -> CGSize {
+        let intrinsicWidth = width == nil && (horizontal == "Center" || horizontal == "Right")
+        let intrinsicHeight = height == nil && vertical != "Stretch"
+        let measurement = ProposedViewSize(width: intrinsicWidth ? nil : available.width,
+                                           height: intrinsicHeight ? nil : available.height)
+        let ideal = child.sizeThatFits(measurement)
+        let limit = min(available.width ?? .infinity, maxWidth)
+        if intrinsicWidth && ideal.width > limit {
+            return child.sizeThatFits(ProposedViewSize(width: limit, height: measurement.height))
+        }
+        return ideal
     }
 
     private func offered(_ proposal: ProposedViewSize) -> ProposedViewSize {

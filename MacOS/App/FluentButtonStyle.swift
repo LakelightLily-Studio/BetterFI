@@ -7,6 +7,9 @@ struct FluentButtonStyle: ButtonStyle {
     var selected = false
     var insets: EdgeInsets? = nil
     var radius: CGFloat? = nil
+    var width: CGFloat? = nil
+    var height: CGFloat? = nil
+    var showsDisabledAccent = false
 
     func makeBody(configuration: Configuration) -> some View {
         Surface(configuration: configuration, style: self)
@@ -30,7 +33,8 @@ struct FluentButtonStyle: ButtonStyle {
                 .padding(style.insets ?? (drawsBorder
                     ? EdgeInsets(top: 5, leading: 11, bottom: 6, trailing: 11)
                     : EdgeInsets()))
-                .frame(minHeight: drawsBorder ? 32 : nil)
+                .frame(minHeight: drawsBorder && style.height == nil ? 32 : nil)
+                .frame(width: style.width, height: style.height)
                 .foregroundStyle(foreground)
                 .background(background, in: shape)
                 .overlay {
@@ -63,7 +67,10 @@ struct FluentButtonStyle: ButtonStyle {
         }
 
         private var background: Color {
-            guard isEnabled else { return drawsBorder ? theme.control.opacity(0.36) : .clear }
+            guard isEnabled else {
+                if style.appearance == .accent && style.showsDisabledAccent { return theme.accent.opacity(0.50) }
+                return drawsBorder ? theme.control.opacity(0.36) : .clear
+            }
             switch style.appearance {
             case .accent: return theme.accent.opacity(configuration.isPressed ? 0.8 : hovered ? 0.9 : 1)
             case .close: return hovered ? theme.color(configuration.isPressed ? 0xB20A1B : 0xC42B1C) : .clear

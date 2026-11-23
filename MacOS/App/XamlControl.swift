@@ -28,7 +28,10 @@ struct XamlControl: View {
             let visual = box(options, margin: margin, width: width, height: height) {
                 decorated(control(options), options: options)
             }
-            if visibility == "Hidden" { visual.hidden().accessibilityHidden(true) } else { visual }
+            Group {
+                if visibility == "Hidden" { visual.hidden().accessibilityHidden(true) } else { visual }
+            }
+            .zIndex(resources.number(options["Panel.ZIndex"]) ?? 0)
         }
     }
 
@@ -44,8 +47,7 @@ struct XamlControl: View {
 
     private func box<Content: View>(_ options: [String: String], margin: EdgeInsets,
                                     width: CGFloat?, height: CGFloat?, @ViewBuilder content: () -> Content) -> some View {
-        let horizontal = options["HorizontalAlignment"] ?? (options["GroupName"] == "AutoPickMode" ? "Stretch"
-                                                            : isCompactControl ? "Left" : "Stretch")
+        let horizontal = options["HorizontalAlignment"] ?? defaultHorizontalAlignment(options)
         let vertical = options["VerticalAlignment"] ?? (isCompactControl ? "Center" : "Stretch")
         return XamlBoxLayout(margin: margin, width: width, height: height,
                              minWidth: resources.number(options["MinWidth"]) ?? 0,
@@ -55,16 +57,23 @@ struct XamlControl: View {
                              horizontal: horizontal, vertical: vertical) { content() }
     }
 
+    private func defaultHorizontalAlignment(_ options: [String: String]) -> String {
+        if ["SymbolIcon", "SymbolIconFilled", "FontIcon"].contains(node.name) { return "Center" }
+        if options["GroupName"] == "AutoPickMode" || node.name == "ComboBox" { return "Stretch" }
+        return isCompactControl ? "Left" : "Stretch"
+    }
+
     private var isCompactControl: Bool {
         ["Button", "HyperlinkButton", "ToggleSwitch", "CheckBox", "RadioButton", "ComboBox", "DropDownButton",
-         "SplitButton", "SymbolIcon", "FontIcon", "SoloTaskButton", "TwoStateButton"].contains(node.name)
+         "SplitButton", "SymbolIcon", "SymbolIconFilled", "FontIcon", "SoloTaskButton", "TwoStateButton"].contains(node.name)
     }
 
     @ViewBuilder private func decorated<V: View>(_ view: V, options: [String: String]) -> some View {
         let radius = resources.number(options["CornerRadius"]) ?? 0
-        let shape = RoundedRectangle(cornerRadius: radius)
+        let shape = RoundedRectangle(cornerRadius: radius, style: .circular)
         let foreground = resources.color(options["Foreground"])
-        let ownsSurface = options["GroupName"] == "AutoPickMode"
+        let ownsSurface = options["GroupName"] == "AutoPickMode" ||
+            ["CardControl", "CardExpander", "Expander", "CardAction", "Card", "GroupBox"].contains(node.name)
         let background = ownsSurface || node.name == "GridSplitter" ? nil : resources.color(options["Background"])
         let stroke = ownsSurface ? nil : resources.color(options["BorderBrush"])
         let borders = resources.insets(options["BorderThickness"])
@@ -100,7 +109,6 @@ struct XamlControl: View {
             .opacity(Double(options["Opacity"] ?? "") ?? 1)
             .disabled(rawEnabled?.lowercased() == "false")
             .allowsHitTesting(options["IsHitTestVisible"] != "False")
-            .zIndex(resources.number(options["Panel.ZIndex"]) ?? 0)
 
         if let menu = node.property("ContextMenu")?.content.first(where: { $0.name == "ContextMenu" }) {
             view.contextMenu { contextItems(menu.children) }
@@ -113,10 +121,12 @@ struct XamlControl: View {
 
     @ViewBuilder private func control(_ options: [String: String]) -> some View {
         switch node.name {
-        case "Border" where children.isEmpty && node.property("Background")?.first("ImageBrush") != nil:
-            // 只有画刷的 Border 仍填充 Grid 给它的空间，背景图据此缩放和裁切。
-            Color.clear.frame(idealWidth: 0, idealHeight: 0)
-        case "Page", "UserControl", "FluentWindow", "Window", "Border", "ContentControl", "Viewbox",
+        case "Border":
+            // Border 的画刷和描边覆盖整个待呈现区域，子控件在此区域内自行对齐。
+            grid().padding(resources.insets(options["Padding"]))
+        case "ContentControl" where children.isEmpty:
+            group(presentation.styledContent(node))
+        case "Page", "UserControl", "FluentWindow", "Window", "ContentControl", "Viewbox",
              "HeaderedContentControl", "Decorator", "AdornerDecorator", "TransitioningContentControl":
             if children.count == 1, let child = children.first {
                 render(child).padding(resources.insets(options["Padding"]))
@@ -238,10 +248,22 @@ struct XamlControl: View {
         guard elements.count > 1 else { return render(first) }
         let rest = dockContent(elements.dropFirst())
         switch first["DockPanel.Dock"] {
-        case "Top": return AnyView(VStack(spacing: 0) { render(first); rest })
-        case "Bottom": return AnyView(VStack(spacing: 0) { rest; render(first) })
-        case "Right": return AnyView(HStack(spacing: 0) { rest; render(first) })
-        default: return AnyView(HStack(spacing: 0) { render(first); rest })
+        case "Top": return AnyView(VStack(spacing: 0) {
+            render(first).fixedSize(horizontal: false, vertical: true)
+            rest
+        })
+        case "Bottom": return AnyView(VStack(spacing: 0) {
+            rest
+            render(first).fixedSize(horizontal: false, vertical: true)
+        })
+        case "Right": return AnyView(HStack(spacing: 0) {
+            rest
+            render(first).fixedSize(horizontal: true, vertical: false)
+        })
+        default: return AnyView(HStack(spacing: 0) {
+            render(first).fixedSize(horizontal: true, vertical: false)
+            rest
+        })
         }
     }
 

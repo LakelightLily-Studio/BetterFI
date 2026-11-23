@@ -33,24 +33,36 @@ struct XamlPresentation {
 
     func settings(_ node: XamlElement) -> [String: String] {
         var state: [String: String] = [:]
-        let localStyle = node.property("Style")?.content.first?.children ?? []
-        let style = resources.style(node["Style"]) + localStyle
-        for setter in style where setter.name == "Setter" {
+        for setter in activeSetters(node) {
             if let key = setter["Property"], let value = setter["Value"] { state[key] = value }
         }
-        state.merge(node.attributes, uniquingKeysWith: { _, direct in direct })
+        return state.merging(node.attributes, uniquingKeysWith: { _, direct in direct })
+    }
+
+    /// 读取 WPF 样式提供的内容树，例如一条龙任务列表的空状态模板。
+    func styledContent(_ node: XamlElement) -> [XamlElement] {
+        let setters = activeSetters(node)
+        if let template = setters.last(where: { $0["Property"] == "ContentTemplate" })?
+            .property("Value")?.content.first(where: { $0.name == "DataTemplate" }) {
+            return template.content
+        }
+        return setters.last(where: { $0["Property"] == "Content" })?.property("Value")?.content ?? []
+    }
+
+    private func activeSetters(_ node: XamlElement) -> [XamlElement] {
+        let localStyle = node.property("Style")?.content.first?.children ?? []
+        let style = resources.style(node["Style"]) + localStyle
+        var setters = style.filter { $0.name == "Setter" }
         for triggers in style where triggers.name == "Style.Triggers" {
             for trigger in triggers.content where trigger.name == "DataTrigger" {
                 let expected = raw(trigger["Value"])?.lowercased()
                 let result = raw(trigger["Binding"])?.lowercased()
                 let matchesNull = trigger["Value"] == "{x:Null}" && result == nil
                 guard matchesNull || (expected != nil && result == expected) || (result == nil && expected == "false") else { continue }
-                for setter in trigger.content where setter.name == "Setter" {
-                    if let key = setter["Property"], let value = setter["Value"], node[key] == nil { state[key] = value }
-                }
+                setters += trigger.content.filter { $0.name == "Setter" }
             }
         }
-        return state
+        return setters
     }
 
     func shows(_ node: XamlElement) -> Bool { visibility(settings(node)["Visibility"]) != "Collapsed" }

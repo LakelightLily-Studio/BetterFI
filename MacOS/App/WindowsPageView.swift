@@ -11,7 +11,7 @@ struct WindowsPageView: View {
     var body: some View {
         if let document = WindowsViews.document(WindowsViews.controlPath(name) ?? "View/Pages/\(name)") {
             let presentation = XamlPresentation(page: name, resources: XamlResources(document: document, theme: theme),
-                                                theme: theme, session: session)
+                                                theme: theme, session: session, item: WindowsPageDefaults.values(for: name))
             Group {
                 if document.name == "Page" {
                     FluentScrollView {

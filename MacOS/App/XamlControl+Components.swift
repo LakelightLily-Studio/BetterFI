@@ -97,7 +97,14 @@ extension XamlControl {
             EdgeInsets(top: 16, leading: 14, bottom: 16, trailing: 14)
         let expanded = expandable ? session.expanded(presentation.key(node),
             default: presentation.isTrue(presentation.raw(options["IsExpanded"]))) : nil
-        FluentCard(expanded: expanded, hasIcon: cardIcon != nil || options["Icon"] != nil, contentPadding: padding) {
+        let fill = resources.color(options["Background"] ?? "{DynamicResource CardBackground}") ?? theme.card
+        let hoverFill = resources.color("{DynamicResource CardBackgroundPointerOver}") ?? fill
+        let outline = resources.color(options["BorderBrush"] ?? "{DynamicResource CardBorderBrush}") ?? theme.stroke
+        let lineWidth = resources.number(options["BorderThickness"]) ?? 1
+        let radius = resources.number(options["CornerRadius"] ?? "{DynamicResource ControlCornerRadius}") ?? 6
+        FluentCard(expanded: expanded, hasIcon: cardIcon != nil || options["Icon"] != nil,
+                   contentPadding: padding, fill: fill, hoverFill: hoverFill, outline: outline,
+                   lineWidth: lineWidth, cornerRadius: radius) {
             icon(options["Icon"], property: cardIcon, size: 24)
         } header: {
             if header.isEmpty {
@@ -118,7 +125,13 @@ extension XamlControl {
             HStack(spacing: 8) {
                 icon(config.icon, property: node.property("Icon"), size: 16)
                 if let label = config.label { Text(label) }
-                if config.label == nil, !children.isEmpty { group(children) }
+                if config.label == nil {
+                    if children.count == 1, let child = children.first, child.name == "SymbolIcon" {
+                        icon(child)
+                    } else if !children.isEmpty {
+                        group(children)
+                    }
+                }
             }
             .font(typography(options))
             .frame(maxWidth: options["HorizontalAlignment"] == "Stretch" || options["Width"] != nil ? .infinity : nil)
@@ -133,11 +146,15 @@ extension XamlControl {
         let appearance: FluentButtonStyle.Appearance
         switch options["Appearance"] {
         case "Primary", "Accent": appearance = .accent
-        case "Transparent", "Secondary": appearance = .navigation
+        case "Transparent": appearance = .navigation
+        case "Secondary": appearance = page == "MusicPage" ? .standard : .navigation
         default: appearance = prominent ? .accent : node.name == "HyperlinkButton" ? .navigation : .standard
         }
         let insets = options["Padding"].map(resources.insets)
-        return FluentButtonStyle(appearance: appearance, insets: insets, radius: resources.number(options["CornerRadius"]))
+        return FluentButtonStyle(appearance: appearance, insets: insets,
+                                 radius: resources.number(options["CornerRadius"]),
+                                 width: resources.number(options["Width"]), height: resources.number(options["Height"]),
+                                 showsDisabledAccent: page == "MusicPage" || page == "OneDragonFlowPage")
     }
 
     private func buttonConfiguration(_ options: [String: String])
@@ -221,6 +238,7 @@ extension XamlControl {
                     .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(theme.strongStroke, lineWidth: 1) }
             } else {
                 TextField(placeholder, text: value)
+                    .multilineTextAlignment(options["HorizontalContentAlignment"] == "Center" ? .center : .leading)
                     .modifier(FluentFieldStyle())
             }
         }
@@ -270,25 +288,48 @@ extension XamlControl {
         let max = resources.number(options["Maximum"]) ?? 100
         let resolved = Double(presentation.raw(options["Value"]) ?? "") ?? Double(min)
         let fraction = max > min ? ((CGFloat(resolved) - min) / (max - min)).clamped(to: 0...1) : 0
-        GeometryReader { geometry in
-            let width = geometry.size.width
-            Capsule().fill(theme.strongStroke).frame(height: 4)
-                .overlay(alignment: .leading) {
-                    Capsule().fill(theme.accent.opacity(0.55)).frame(width: width * fraction)
-                }
-                .overlay(alignment: .leading) {
-                    Circle().fill(theme.flyout)
-                        .overlay { Circle().strokeBorder(theme.strongStroke) }
-                        .frame(width: 18, height: 18)
-                        .overlay { Circle().fill(theme.accent.opacity(0.55)).frame(width: 9, height: 9) }
-                        .offset(x: Swift.max(0, width - 18) * fraction)
-                }
-                .frame(height: 20)
+        let isPlayback = XamlElement.markup(options["Style"])?.value == "PlaybackSliderStyle"
+        if isPlayback {
+            GeometryReader { geometry in
+                let width = geometry.size.width
+                let track = resources.color("{DynamicResource ScrollBarThumbFill}") ?? theme.secondary
+                Capsule().fill(track.opacity(0.38)).frame(height: 4)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(theme.accent).frame(width: width * fraction)
+                    }
+                    .overlay(alignment: .leading) {
+                        Circle().fill(theme.color(0x0067C0))
+                            .overlay { Circle().strokeBorder(theme.text, lineWidth: 1.5) }
+                            .frame(width: 12, height: 12)
+                            .offset(x: width * fraction - 6)
+                    }
+                    .frame(height: 26)
+            }
+            .frame(height: 26)
+            .accessibilityLabel("播放进度")
+            .accessibilityValue(String(resolved))
+            .help("未移植")
+        } else {
+            GeometryReader { geometry in
+                let width = geometry.size.width
+                Capsule().fill(theme.strongStroke).frame(height: 4)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(theme.accent.opacity(0.55)).frame(width: width * fraction)
+                    }
+                    .overlay(alignment: .leading) {
+                        Circle().fill(theme.flyout)
+                            .overlay { Circle().strokeBorder(theme.strongStroke) }
+                            .frame(width: 18, height: 18)
+                            .overlay { Circle().fill(theme.accent.opacity(0.55)).frame(width: 9, height: 9) }
+                            .offset(x: Swift.max(0, width - 18) * fraction)
+                    }
+                    .frame(height: 20)
+            }
+            .frame(minWidth: 70, idealWidth: 140, maxWidth: 240, minHeight: 20, maxHeight: 20)
+            .accessibilityLabel("滑块")
+            .accessibilityValue(String(resolved))
+            .help("未移植")
         }
-        .frame(minWidth: 70, idealWidth: 140, maxWidth: 240, minHeight: 20, maxHeight: 20)
-        .accessibilityLabel("滑块")
-        .accessibilityValue(String(resolved))
-        .help("未移植")
     }
 
     @ViewBuilder func progress(_ options: [String: String]) -> some View {

@@ -56,6 +56,8 @@ struct XamlGridLayout: Layout {
     let columns: [Track]
     let rows: [Track]
     let cells: [Cell]
+    var horizontalSplits: [Int: CGFloat] = [:]
+    var verticalSplits: [Int: CGFloat] = [:]
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let (widths, heights) = measures(proposal, subviews)
@@ -76,14 +78,29 @@ struct XamlGridLayout: Layout {
     }
 
     private func measures(_ proposal: ProposedViewSize, _ subviews: Subviews) -> ([CGFloat], [CGFloat]) {
-        let widths = measure(columns, axis: .horizontal, available: proposal.width, subviews: subviews) { index in
+        let columnsMeasured = measure(columns, axis: .horizontal, available: proposal.width, subviews: subviews) { index in
             subviews[index].sizeThatFits(.unspecified).width
         }
-        let heights = measure(rows, axis: .vertical, available: proposal.height, subviews: subviews) { index in
+        let widths = resize(columnsMeasured, tracks: columns, offsets: horizontalSplits)
+        let rowsMeasured = measure(rows, axis: .vertical, available: proposal.height, subviews: subviews) { index in
             let width = widths[cells[index].range(.horizontal, within: widths.count)].reduce(0, +)
             return subviews[index].sizeThatFits(ProposedViewSize(width: width, height: nil)).height
         }
-        return (widths, heights)
+        return (widths, resize(rowsMeasured, tracks: rows, offsets: verticalSplits))
+    }
+
+    private func resize(_ widths: [CGFloat], tracks: [Track], offsets: [Int: CGFloat]) -> [CGFloat] {
+        var sizes = widths
+        for splitter in offsets.keys.sorted() where splitter > 0 && splitter < tracks.count - 1 {
+            let before = splitter - 1
+            let after = splitter + 1
+            let lower = Swift.max(tracks[before].minimum - sizes[before], sizes[after] - tracks[after].maximum)
+            let upper = Swift.min(tracks[before].maximum - sizes[before], sizes[after] - tracks[after].minimum)
+            let delta = Swift.min(upper, Swift.max(lower, offsets[splitter] ?? 0))
+            sizes[before] += delta
+            sizes[after] -= delta
+        }
+        return sizes
     }
 
     private func measure(_ tracks: [Track], axis: Axis, available: CGFloat?, subviews: Subviews,

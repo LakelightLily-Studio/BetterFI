@@ -23,7 +23,7 @@ struct XamlPresentation {
 
     func visibility(_ input: String?) -> String {
         guard let input else { return "Visible" }
-        if input.hasPrefix("{Binding"), input.contains("Visibility") {
+        if input.hasPrefix("{Binding"), input.contains("Converter"), input.contains("Visibility") {
             let positive = isTrue(raw(input))
             let reversed = input.contains("Revert") || input.contains("Inverse")
             return positive == reversed ? "Collapsed" : "Visible"

@@ -6,6 +6,8 @@ struct XamlControl: View {
     let node: XamlElement
     let presentation: XamlPresentation
     var ancestors: [String] = []
+    @State private var horizontalSplits: [Int: CGFloat] = [:]
+    @State private var verticalSplits: [Int: CGFloat] = [:]
 
     var theme: FluentTheme { presentation.theme }
     var resources: XamlResources { presentation.resources }
@@ -42,7 +44,8 @@ struct XamlControl: View {
 
     private func box<Content: View>(_ options: [String: String], margin: EdgeInsets,
                                     width: CGFloat?, height: CGFloat?, @ViewBuilder content: () -> Content) -> some View {
-        let horizontal = options["HorizontalAlignment"] ?? (isCompactControl ? "Left" : "Stretch")
+        let horizontal = options["HorizontalAlignment"] ?? (options["GroupName"] == "AutoPickMode" ? "Stretch"
+                                                            : isCompactControl ? "Left" : "Stretch")
         let vertical = options["VerticalAlignment"] ?? (isCompactControl ? "Center" : "Stretch")
         return XamlBoxLayout(margin: margin, width: width, height: height,
                              minWidth: resources.number(options["MinWidth"]) ?? 0,
@@ -61,8 +64,9 @@ struct XamlControl: View {
         let radius = resources.number(options["CornerRadius"]) ?? 0
         let shape = RoundedRectangle(cornerRadius: radius)
         let foreground = resources.color(options["Foreground"])
-        let background = resources.color(options["Background"])
-        let stroke = resources.color(options["BorderBrush"])
+        let ownsSurface = options["GroupName"] == "AutoPickMode"
+        let background = ownsSurface || node.name == "GridSplitter" ? nil : resources.color(options["Background"])
+        let stroke = ownsSurface ? nil : resources.color(options["BorderBrush"])
         let borders = resources.insets(options["BorderThickness"])
         let rawEnabled = presentation.raw(options["IsEnabled"])
         let view = view
@@ -146,11 +150,12 @@ struct XamlControl: View {
         case "Slider": slider(options)
         case "ProgressBar", "ProgressRing": progress(options)
         case "ListView", "TreeListView", "ListBox", "ItemsControl", "DataGrid", "TreeView": list(options)
-        case "Separator", "GridSplitter":
+        case "Separator":
             Rectangle().fill(resources.color(options["Background"]) ?? theme.strongStroke)
-                .frame(width: node.name == "GridSplitter" ? 1 : nil,
-                       height: node.name == "GridSplitter" ? nil : resources.number(options["Height"]) ?? 1)
+                .frame(height: resources.number(options["Height"]) ?? 1)
                 .accessibilityHidden(true)
+        case "GridSplitter":
+            Rectangle().fill(resources.color(options["Background"]) ?? theme.strongStroke)
         case "Ellipse", "Rectangle", "InfoBadge":
             if node.name == "Ellipse" {
                 Ellipse().fill(resources.color(options["Fill"]) ?? theme.accent)
@@ -175,8 +180,33 @@ struct XamlControl: View {
     private func grid() -> some View {
         let horizontal = tracks("ColumnDefinitions", axis: .horizontal)
         let vertical = tracks("RowDefinitions", axis: .vertical)
-        return XamlGridLayout(columns: horizontal, rows: vertical, cells: children.map(XamlGridLayout.Cell.init)) {
-            ForEach(children, id: \.id) { render($0) }
+        let children = children
+        return XamlGridLayout(columns: horizontal, rows: vertical, cells: children.map(XamlGridLayout.Cell.init),
+                              horizontalSplits: horizontalSplits, verticalSplits: verticalSplits) {
+            ForEach(children, id: \.id) { child in
+                if child.name == "GridSplitter" {
+                    splitter(child, columns: horizontal.count, rows: vertical.count)
+                } else {
+                    render(child)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func splitter(_ child: XamlElement, columns: Int, rows: Int) -> some View {
+        let cell = XamlGridLayout.Cell(child)
+        let horizontal = child["ResizeDirection"] == "Columns" ||
+            (child["ResizeDirection"] != "Rows" && resources.number(child["Height"]) == nil)
+        let index = horizontal ? cell.column : cell.row
+        let count = horizontal ? columns : rows
+        if index > 0 && index < count - 1 {
+            let offset = Binding(get: { (horizontal ? horizontalSplits : verticalSplits)[index] ?? 0 },
+                                 set: { if horizontal { horizontalSplits[index] = $0 } else { verticalSplits[index] = $0 } })
+            FluentGridSplitter(axis: horizontal ? .horizontal : .vertical, movement: offset) {
+                render(child)
+            }
+        } else {
+            render(child)
         }
     }
 

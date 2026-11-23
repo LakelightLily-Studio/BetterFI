@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 用 SwiftUI 的按钮语义绘制 Fluent 的普通、强调和无边框状态。
 struct FluentButtonStyle: ButtonStyle {
-    enum Appearance { case standard, accent, chrome, navigation, close }
+    enum Appearance { case standard, accent, chrome, navigation, close, choice }
     var appearance: Appearance = .standard
     var selected = false
     var insets: EdgeInsets? = nil
@@ -22,7 +22,7 @@ struct FluentButtonStyle: ButtonStyle {
         @State private var hovered = false
 
         private var theme: FluentTheme { FluentTheme(dark: colorScheme == .dark) }
-        private var drawsBorder: Bool { style.appearance == .standard || style.appearance == .accent }
+        private var drawsBorder: Bool { style.appearance == .standard || style.appearance == .accent || style.appearance == .choice }
 
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: style.radius ?? radius)
@@ -35,9 +35,9 @@ struct FluentButtonStyle: ButtonStyle {
                 .background(background, in: shape)
                 .overlay {
                     if isFocused {
-                        shape.strokeBorder(theme.secondary, lineWidth: 2).allowsHitTesting(false)
+                        shape.strokeBorder(style.appearance == .choice ? theme.accent : theme.secondary, lineWidth: 2).allowsHitTesting(false)
                     } else if drawsBorder {
-                        shape.strokeBorder(theme.strongStroke, lineWidth: 1).allowsHitTesting(false)
+                        shape.strokeBorder(style.appearance == .choice && style.selected ? theme.accent : theme.strongStroke, lineWidth: 1).allowsHitTesting(false)
                     }
                 }
                 .contentShape(shape)
@@ -50,6 +50,7 @@ struct FluentButtonStyle: ButtonStyle {
             switch style.appearance {
             case .chrome, .close: 0
             case .navigation: 4
+            case .choice: 8
             case .standard, .accent: 6
             }
         }
@@ -67,6 +68,9 @@ struct FluentButtonStyle: ButtonStyle {
             case .accent: return theme.accent.opacity(configuration.isPressed ? 0.8 : hovered ? 0.9 : 1)
             case .close: return hovered ? theme.color(configuration.isPressed ? 0xB20A1B : 0xC42B1C) : .clear
             case .standard: return configuration.isPressed ? theme.control.opacity(0.55) : hovered ? theme.control.opacity(0.82) : theme.control
+            case .choice:
+                if style.selected { return theme.accent.opacity(0.08) }
+                return configuration.isPressed ? theme.pressed : hovered ? theme.hover : theme.card
             case .chrome, .navigation: return configuration.isPressed ? theme.pressed : hovered || style.selected ? theme.hover : .clear
             }
         }

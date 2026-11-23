@@ -5,6 +5,7 @@ import SwiftUI
 struct XamlResources {
     private var named: [String: XamlElement] = [:]
     private let theme: FluentTheme
+    private var mergedPaths: Set<String> = []
 
     init(document: XamlElement, theme: FluentTheme) {
         self.theme = theme
@@ -15,6 +16,15 @@ struct XamlResources {
     }
 
     private mutating func collect(in node: XamlElement) {
+        for merge in node.children where merge.name == "ResourceDictionary.MergedDictionaries" {
+            for dictionary in merge.content where dictionary.name == "ResourceDictionary" {
+                if let source = dictionary["Source"], let path = resourcePath(source) {
+                    if mergedPaths.insert(path).inserted, let document = WindowsViews.document(path) { collect(in: document) }
+                } else {
+                    collect(in: dictionary)
+                }
+            }
+        }
         for child in node.children {
             if let key = child["x:Key"] {
                 named[key] = child
@@ -22,6 +32,15 @@ struct XamlResources {
                 collect(in: child)
             }
         }
+    }
+
+    private func resourcePath(_ source: String) -> String? {
+        guard source.hasSuffix(".xaml") else { return nil }
+        if let location = source.range(of: "/View/") {
+            return String(source[location.lowerBound...].dropFirst().dropLast(5))
+        }
+        let name = (source as NSString).lastPathComponent
+        return WindowsViews.controlPath(String(name.dropLast(5)))
     }
 
     func value(_ input: String?, depth: Int = 0) -> String? {

@@ -160,16 +160,19 @@ extension XamlControl {
         if options["GroupName"] == "AutoPickMode", let binding {
             let mode: PickNameFilter.Mode = binding == "IsWhitelistAutoPickMode" ? .whitelist : .blacklist
             Button { session.selectPickMode(mode) } label: {
-                group(children)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 14) {
+                    group(children).frame(maxWidth: .infinity, alignment: .leading)
+                    Circle().strokeBorder(checked ? theme.accent : theme.strongStroke, lineWidth: 1.5)
+                        .frame(width: 20, height: 20)
+                        .overlay {
+                            if checked { Circle().fill(theme.accent).frame(width: 10, height: 10) }
+                        }
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: max(0, (resources.number(options["MinHeight"]) ?? 112) - 32))
             }
-            .buttonStyle(FluentButtonStyle(appearance: .navigation, selected: checked))
-            .background(theme.card, in: RoundedRectangle(cornerRadius: 6))
-            .overlay {
-                RoundedRectangle(cornerRadius: 6).strokeBorder(checked ? theme.accent : theme.stroke, lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
+            .buttonStyle(FluentButtonStyle(appearance: .choice, selected: checked,
+                                           insets: resources.insets(options["Padding"])))
             .accessibilityAddTraits(checked ? .isSelected : [])
         } else {
             let mapped = session.toggleBinding(binding)

@@ -14,6 +14,7 @@ struct FluentNavigationPane: View {
     @Namespace private var navigationCoordinates
 
     private let itemHeight: CGFloat = 40
+    private let itemSpacing: CGFloat = 2
 
     init(source: XamlElement, selection: Binding<String>) {
         self.source = source
@@ -41,7 +42,7 @@ struct FluentNavigationPane: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             FluentScrollView {
-                VStack(spacing: 0) {
+                VStack(spacing: itemSpacing) {
                     ForEach(menu, id: \.id) { item in
                         let nested = item.property("MenuItems")?.content ?? []
                         row(item, group: nested)
@@ -56,7 +57,7 @@ struct FluentNavigationPane: View {
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(navigationCoordinates)) }
                 action: { viewport = $0 }
 
-            VStack(spacing: 0) {
+            VStack(spacing: itemSpacing) {
                 ForEach(footer, id: \.id) { row($0) }
             }
         }

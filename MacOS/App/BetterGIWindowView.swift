@@ -24,7 +24,7 @@ struct BetterGIWindowView: View {
         VStack(spacing: 0) {
             FluentTitleBar(source: source?.first("TitleBar"), bridge: window)
             HStack(spacing: 0) {
-                if let navigation = source?.first("NavigationView") {
+                if let navigation = WindowsViews.document("MainNavigation") {
                     FluentNavigationPane(source: navigation, selection: $selection)
                 }
                 WindowsPageView(name: selection, theme: theme, session: session)

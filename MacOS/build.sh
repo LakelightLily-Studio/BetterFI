@@ -36,7 +36,7 @@ done < <(find "$ui_source/View" -type f -name '*.xaml' -print0)
 cp "$ui_source/Resources/Fonts/"{MiSans-Regular,Fgi-Regular}.ttf "$ui_resources/Fonts/"
 cp "$ui_source/Resources/Images/"{logo.png,banner.jpg,account-records-watermark.png} "$ui_resources/Images/"
 cp "$project_dir/Fluent/"{FluentSystemIcons-Regular.ttf,FluentSystemIcons-Filled.ttf,Symbols.json,LICENSE,FluentSystemIcons.LICENSE} "$ui_resources/Fonts/"
-cp "$project_dir/Fluent/"{Dark,Light}.xaml "$ui_resources/"
+cp "$project_dir/Fluent/"{Dark,Light,MainNavigation}.xaml "$ui_resources/"
 
 
 "$dotnet_path" publish "$project_dir/Recognition/BetterGI.Mac.Recognition.csproj" \

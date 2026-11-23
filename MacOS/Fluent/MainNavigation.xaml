@@ -1,0 +1,137 @@
+<!-- BetterGenshinImpact/View/MainWindow.xaml @ 841443d6f15fcb60062b24cb8153fae106186daf 的主导航和底部导航。 -->
+<ui:NavigationView xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                   xmlns:i18n="clr-namespace:BetterGenshinImpact.Service.I18n"
+                   xmlns:pages="clr-namespace:BetterGenshinImpact.View.Pages"
+                   x:Name="RootNavigation"
+                   Grid.Column="0"
+                   Grid.Row="1"
+                   IsBackButtonVisible="Collapsed"
+                   IsPaneToggleVisible="True"
+                   IsTopSeparatorVisible="False"
+                   IsFooterSeparatorVisible="False"
+                   OpenPaneLength="160">
+    <ui:NavigationView.MenuItems>
+        <ui:NavigationViewItem Content="{i18n:T 启动}"
+                               NavigationCacheMode="Enabled"
+                               TargetPageType="{x:Type pages:HomePage}">
+            <ui:NavigationViewItem.Icon>
+                <ui:SymbolIcon Symbol="Play24" />
+            </ui:NavigationViewItem.Icon>
+        </ui:NavigationViewItem>
+
+        <ui:NavigationViewItem Content="{i18n:T 实时触发}"
+                               NavigationCacheMode="Enabled"
+                               TargetPageType="{x:Type pages:TriggerSettingsPage}">
+            <ui:NavigationViewItem.Icon>
+                <ui:SymbolIcon Symbol="Timer24" />
+            </ui:NavigationViewItem.Icon>
+        </ui:NavigationViewItem>
+        <ui:NavigationViewItem Content="{i18n:T 独立任务}"
+                               NavigationCacheMode="Enabled"
+                               TargetPageType="{x:Type pages:TaskSettingsPage}">
+            <ui:NavigationViewItem.Icon>
+                <ui:SymbolIcon Symbol="TaskListSquareLtr24" />
+            </ui:NavigationViewItem.Icon>
+        </ui:NavigationViewItem>
+
+        <!--<ui:NavigationViewItemSeparator />-->
+
+        <ui:NavigationViewItem Content="{i18n:T 一条龙}"
+                               NavigationCacheMode="Enabled"
+                               TargetPageType="{x:Type pages:OneDragonFlowPage}">
+            <ui:NavigationViewItem.Icon>
+                <ui:SymbolIcon Symbol="AnimalTurtle24" />
+            </ui:NavigationViewItem.Icon>
+        </ui:NavigationViewItem>
+
+        <ui:NavigationViewItem Content="{i18n:T 全自动}">
+            <ui:NavigationViewItem.Icon>
+                <ui:SymbolIcon Symbol="Bot24" />
+            </ui:NavigationViewItem.Icon>
+            <ui:NavigationViewItem.MenuItems>
+
+                <!--<ui:NavigationViewItemSeparator />-->
+                <!--  ConvertRange20  -->
+                <ui:NavigationViewItem Content="{i18n:T 调度器}"
+                                       NavigationCacheMode="Enabled"
+                                       TargetPageType="{x:Type pages:ScriptControlPage}">
+                    <ui:NavigationViewItem.Icon>
+                        <ui:SymbolIcon Symbol="DeveloperBoard24" />
+                    </ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+                <!--  WebAsset24 | DocumentJs16 | Script16  -->
+                <ui:NavigationViewItem Content="{i18n:T JS 脚本}"
+                                       NavigationCacheMode="Enabled"
+                                       TargetPageType="{x:Type pages:JsListPage}">
+                    <ui:NavigationViewItem.Icon>
+                        <ui:SymbolIcon Symbol="DocumentJs16" />
+                    </ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+                <!--  Map24  -->
+                <ui:NavigationViewItem Content="{i18n:T 地图追踪}"
+                                       NavigationCacheMode="Enabled"
+                                       TargetPageType="{x:Type pages:MapPathingPage}">
+                    <ui:NavigationViewItem.Icon>
+                        <ui:SymbolIcon Symbol="Map24" />
+                    </ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+                <!--  Script16  -->
+                <ui:NavigationViewItem Content="{i18n:T 录制回放}"
+                                       NavigationCacheMode="Enabled"
+                                       TargetPageType="{x:Type pages:KeyMouseRecordPage}">
+                    <ui:NavigationViewItem.Icon>
+                        <ui:SymbolIcon Symbol="Record24" />
+                    </ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+            </ui:NavigationViewItem.MenuItems>
+        </ui:NavigationViewItem>
+
+        <ui:NavigationViewItem Content="{i18n:T 辅助操控}"
+                               NavigationCacheMode="Enabled"
+                               TargetPageType="{x:Type pages:MacroSettingsPage}">
+            <ui:NavigationViewItem.Icon>
+                <ui:SymbolIcon Symbol="XboxController24" />
+            </ui:NavigationViewItem.Icon>
+        </ui:NavigationViewItem>
+
+        <ui:NavigationViewItem Content="{i18n:T 自动演奏}"
+                               NavigationCacheMode="Enabled"
+                               TargetPageType="{x:Type pages:MusicPage}">
+            <ui:NavigationViewItem.Icon>
+                <ui:SymbolIcon Symbol="MusicNote224" />
+            </ui:NavigationViewItem.Icon>
+        </ui:NavigationViewItem>
+
+        <ui:NavigationViewItem Content="{i18n:T 快捷键}"
+                               NavigationCacheMode="Enabled"
+                               TargetPageType="{x:Type pages:HotKeyPage}">
+            <ui:NavigationViewItem.Icon>
+                <ui:SymbolIcon Symbol="Flash24" />
+            </ui:NavigationViewItem.Icon>
+        </ui:NavigationViewItem>
+        <!--<ui:NavigationViewItem Content="按键绑定"
+                               NavigationCacheMode="Enabled"
+                               TargetPageType="{x:Type pages:KeyBindingsSettingsPage}" Cursor="Hand">
+            <ui:NavigationViewItem.Icon>
+                <ui:SymbolIcon Symbol="KeyboardMouse16" />
+            </ui:NavigationViewItem.Icon>
+        </ui:NavigationViewItem>-->
+        <ui:NavigationViewItem Content="{i18n:T 通知}"
+                               NavigationCacheMode="Enabled"
+                               TargetPageType="{x:Type pages:NotificationSettingsPage}">
+            <ui:NavigationViewItem.Icon>
+                <ui:SymbolIcon Symbol="Alert24" />
+            </ui:NavigationViewItem.Icon>
+        </ui:NavigationViewItem>
+    </ui:NavigationView.MenuItems>
+    <ui:NavigationView.FooterMenuItems>
+        <ui:NavigationViewItem Content="{i18n:T 设置}"
+                               NavigationCacheMode="Enabled"
+                               TargetPageType="{x:Type pages:CommonSettingsPage}">
+            <ui:NavigationViewItem.Icon>
+                <ui:SymbolIcon Symbol="Settings24" />
+            </ui:NavigationViewItem.Icon>
+        </ui:NavigationViewItem>
+    </ui:NavigationView.FooterMenuItems>
+</ui:NavigationView>

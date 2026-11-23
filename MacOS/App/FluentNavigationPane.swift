@@ -1,18 +1,25 @@
 import SwiftUI
 
-/// 菜单分组、标题和图标均取自 MainWindow.xaml。
+/// 菜单分组、标题和图标均取自与实际运行界面一致的 Windows 主线源码。
 struct FluentNavigationPane: View {
     let source: XamlElement
     @Binding var selection: String
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isOpen = true
-    @State private var expanded: Set<Int> = []
+    @State private var expanded: Set<Int>
 
-    /// 原版侧栏的图标列和按钮高度，条目之间留出与边框相同的两点间隔。
     private let itemHeight: CGFloat = 40
-    private let itemSpacing: CGFloat = 2
     private let viewportAnchor = -1
+
+    init(source: XamlElement, selection: Binding<String>) {
+        self.source = source
+        _selection = selection
+        let groups = source.property("MenuItems")?.content.filter {
+            !($0.property("MenuItems")?.content.isEmpty ?? true)
+        } ?? []
+        _expanded = State(initialValue: Set(groups.map(\.id)))
+    }
 
     private var menu: [XamlElement] { source.property("MenuItems")?.content ?? [] }
     private var footer: [XamlElement] { source.property("FooterMenuItems")?.content ?? [] }
@@ -31,7 +38,7 @@ struct FluentNavigationPane: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             FluentScrollView {
-                VStack(spacing: itemSpacing) {
+                VStack(spacing: 0) {
                     ForEach(menu, id: \.id) { item in
                         let nested = item.property("MenuItems")?.content ?? []
                         row(item, group: nested)
@@ -45,7 +52,7 @@ struct FluentNavigationPane: View {
             }
             .anchorPreference(key: NavigationIndicatorAnchors.self, value: .bounds) { [viewportAnchor: $0] }
 
-            VStack(spacing: itemSpacing) {
+            VStack(spacing: 0) {
                 ForEach(footer, id: \.id) { row($0) }
             }
         }

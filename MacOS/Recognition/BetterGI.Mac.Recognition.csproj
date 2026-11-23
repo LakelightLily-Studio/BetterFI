@@ -3,13 +3,18 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);MACOS_RECOGNITION</DefineConstants>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="OpenCvSharp4" Version="4.11.0.20250507" />
-    <PackageReference Include="Sdcb.OpenCvSharp4.mini.runtime.osx-arm64" Version="4.11.0.34" />
+    <PackageReference Include="OpenCvSharp4" Version="4.13.0.20261107" />
+    <PackageReference Include="OpenCvSharp4.runtime.osx.arm64" Version="4.13.0.20261107" />
     <PackageReference Include="BetterGI.Assets.Other" Version="[$(BetterGIPickAssetsVersion)]" ExcludeAssets="all"
                       GeneratePathProperty="true" Condition="'$(BetterGIPickAssetsVersion)' != ''" />
+    <PackageReference Include="BetterGI.Assets.Map" Version="[$(BetterGIMapAssetsVersion)]" ExcludeAssets="all"
+                      GeneratePathProperty="true" Condition="'$(BetterGIMapAssetsVersion)' != ''" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/Common/Map/MiniMap/*.cs" Link="Shared/%(Filename)%(Extension)" />
     <Compile Include="../../BetterGenshinImpact/Core/Recognition/OpenCv/TemplateMatch/TemplateMatchHelper.cs" Link="Shared/TemplateMatchHelper.cs" />
     <Compile Include="../../BetterGenshinImpact/Core/Recognition/OpenCv/TemplateMatch/TemplateMatchNormalizer.cs" Link="Shared/TemplateMatchNormalizer.cs" />
     <Compile Include="../../BetterGenshinImpact/Core/Recognition/OpenCv/TemplateMatch/SubPixMatch.cs" Link="Shared/SubPixMatch.cs" />
@@ -17,5 +22,9 @@
   <ItemGroup Condition="'$(PkgBetterGI_Assets_Other)' != ''">
     <None Include="$(PkgBetterGI_Assets_Other)/contentFiles/any/any/Assets/Config/Pick/default_pick_*_lists.json"
           TargetPath="PickRules/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(PkgBetterGI_Assets_Map)' != ''">
+    <None Include="$(PkgBetterGI_Assets_Map)/contentFiles/any/any/Assets/Map/**/*"
+          TargetPath="MapAssets/%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

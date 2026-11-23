@@ -1,0 +1,298 @@
+using System.Buffers.Binary;
+using System.Text.Json;
+using BetterGenshinImpact.Core.Recognition.OpenCv.TemplateMatch;
+using BetterGenshinImpact.GameTask.Common.Map.MiniMap;
+using OpenCvSharp;
+
+namespace BetterGI.Mac.Recognition;
+
+/// <summary>为 macOS 路线执行提供小地图定位、镜头朝向、大地图范围和传送界面识别。</summary>
+internal sealed class MapRecognitionStream : IDisposable
+{
+    private readonly string _root;
+    private readonly string _uiDirectory;
+    private readonly string _scene;
+    private readonly string _method;
+    private readonly Point2d _origin;
+    private readonly double _miniScale;
+    private readonly MiniMapPreprocessor _preprocessor = new();
+    private readonly Dictionary<string, Mat> _uiTemplates = new();
+    private MapFeatureMatcher? _miniFeatures;
+    private MapFeatureMatcher? _bigFeatures;
+    private MapTemplateMatcher? _templateMatcher;
+    private Point2f? _lastPosition;
+
+    private MapRecognitionStream(string root, string uiDirectory, string scene, string method)
+    {
+        _scene = scene;
+        _method = method;
+        _root = Path.Combine(root, scene);
+        _uiDirectory = uiDirectory;
+        (_origin, _miniScale) = scene switch
+        {
+            "Teyvat" => (new Point2d(16384, 12288), 2d),
+            "TheChasm" or "Enkanomiya" or "AncientSacredMountain" or "TempleOfSpace" => (new Point2d(2048, 2048), 1d),
+            "SeaOfBygoneEras" => (new Point2d(6144, 3072), 1d),
+            "MoonCanon" => (new Point2d(11264, 4096), 1d),
+            _ => throw new ArgumentException($"未知地图：{scene}")
+        };
+        if (!Directory.Exists(_root))
+            throw new DirectoryNotFoundException($"缺少地图资源：{scene}");
+    }
+
+    /// <summary>读取命令字节和 PNG 帧，逐行返回 JSON，识别失败返回空值。</summary>
+    public static int Run(string root, string uiDirectory, string scene, string method)
+    {
+        using var worker = new MapRecognitionStream(root, uiDirectory, scene, method);
+        using var input = Console.OpenStandardInput();
+        var header = new byte[4];
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        while (input.ReadByte() is var command && command >= 0)
+        {
+            input.ReadExactly(header);
+            var length = BinaryPrimitives.ReadInt32LittleEndian(header);
+            if (length is <= 0 or > 16_000_000)
+                throw new ArgumentException("地图识别帧大小超出范围。");
+            var bytes = new byte[length];
+            input.ReadExactly(bytes);
+            using var image = Cv2.ImDecode(bytes, ImreadModes.Color);
+            if (image.Empty())
+                throw new ArgumentException("无法解码地图识别帧。");
+            var result = command switch
+            {
+                0 => worker.Locate(image, reset: false),
+                1 => worker.FindMap(image),
+                2 => worker.FindUi(image),
+                3 => worker.Locate(image, reset: true),
+                4 => worker.FindActionUi(image),
+                _ => throw new ArgumentException("未知地图识别命令。")
+            };
+            Console.WriteLine(JsonSerializer.Serialize(result, options));
+            Console.Out.Flush();
+        }
+        return 0;
+    }
+
+    /// <summary>先搜索上一帧位置，必要时重新全局定位。坐标统一转换成原版路线坐标。</summary>
+    private object? Locate(Mat frame, bool reset)
+    {
+        if (reset)
+            _lastPosition = null;
+        var scale = Math.Min(frame.Width / 1920d, 1d);
+        var rect = new Rect((int)Math.Round(62 * scale), (int)Math.Round(19 * scale),
+            (int)Math.Round(212 * scale), (int)Math.Round(212 * scale));
+        using var mini = new Mat(frame, rect);
+        using var normalized = new Mat();
+        Cv2.Resize(mini, normalized, new Size(212, 212), interpolation: InterpolationFlags.Linear);
+        var (heading, confidence) = _preprocessor.PredictRotationWithConfidence(normalized);
+
+        Point2f? position = null;
+        if (_method == "TemplateMatch" && _scene is "Teyvat" or "TheChasm" or "Enkanomiya")
+        {
+            _templateMatcher ??= new MapTemplateMatcher(_root);
+            var (template, mask) = _preprocessor.GetMiniMapAndMask(normalized);
+            using (template)
+            using (mask)
+                position = _templateMatcher.Match(template, mask, _lastPosition);
+        }
+
+        if (position is null)
+        {
+            using var gray = new Mat();
+            Cv2.CvtColor(normalized, gray, ColorConversionCodes.BGR2GRAY);
+            using var roiMask = new Mat(gray.Size(), MatType.CV_8U, Scalar.Black);
+            Cv2.Circle(roiMask, new Point(106, 106), 72, Scalar.White, -1);
+            Cv2.Circle(roiMask, new Point(106, 106), 16, Scalar.Black, -1);
+            var point = _lastPosition is { } last
+                ? new Point2f((float)((_origin.X - last.X) * _miniScale), (float)((_origin.Y - last.Y) * _miniScale))
+                : (Point2f?)null;
+            _miniFeatures ??= OpenFeatures(big: false);
+            using var transform = _miniFeatures.Match(gray, roiMask, point, 0.25, 6)
+                ?? (point is null ? null : _miniFeatures.Match(gray, roiMask, null, 0.25, 6));
+            if (transform is not null)
+            {
+                var center = MapFeatureMatcher.Project(transform, 106, 106);
+                position = new Point2f((float)(_origin.X - center.X / _miniScale), (float)(_origin.Y - center.Y / _miniScale));
+            }
+        }
+
+        if (position is not { } found || !float.IsFinite(found.X) || !float.IsFinite(found.Y))
+            return null;
+        _lastPosition = found;
+        return new { found.X, found.Y, Heading = float.IsFinite(heading) ? heading : 0, Confidence = float.IsFinite(confidence) ? confidence : 0 };
+    }
+
+    /// <summary>用原版大地图特征计算截图左右和上下边界对应的游戏坐标。</summary>
+    private object? FindMap(Mat frame)
+    {
+        var ui = FindUi(frame);
+        if (ui.MapControl is null && ui.Close is null)
+            return null;
+        using var gray = new Mat();
+        Cv2.CvtColor(frame, gray, ColorConversionCodes.BGR2GRAY);
+        var resize = _scene == "Teyvat" ? 0.25 : 0.65;
+        using var query = new Mat();
+        Cv2.Resize(gray, query, default, resize, resize, InterpolationFlags.Area);
+        var features = _scene == "Teyvat" ? _bigFeatures ??= OpenFeatures(big: true) : _miniFeatures ??= OpenFeatures(big: false);
+        using var transform = features.Match(query, null, null, 0.05, 45);
+        if (transform is null)
+            return null;
+        var centerX = query.Width / 2d;
+        var centerY = query.Height / 2d;
+        var topLeft = MapFeatureMatcher.Project(transform, 0, centerY);
+        var bottomRight = MapFeatureMatcher.Project(transform, query.Width, centerY);
+        var top = MapFeatureMatcher.Project(transform, centerX, 0);
+        var bottom = MapFeatureMatcher.Project(transform, centerX, query.Height);
+        var scale = _scene == "Teyvat" ? 0.25 : 1;
+        return new { Left = _origin.X - topLeft.X / scale, Right = _origin.X - bottomRight.X / scale,
+            Top = _origin.Y - top.Y / scale, Bottom = _origin.Y - bottom.Y / scale };
+    }
+
+    /// <summary>在靠近原版界面位置的区域匹配大地图、传送按钮和目标图标。</summary>
+    private MapUi FindUi(Mat frame)
+    {
+        using var gray = new Mat();
+        Cv2.CvtColor(frame, gray, ColorConversionCodes.BGR2GRAY);
+        var s = Math.Min(frame.Width / 1920d, 1d);
+        var w = frame.Width;
+        var h = frame.Height;
+        return new MapUi(
+            FindIcon(gray, "MapScaleButton", 22 * s, 370 * s, 62 * s, 350 * s, s, 0.79, true),
+            FindIcon(gray, "MapCloseButton", w - 140 * s, 8 * s, 130 * s, 95 * s, s, 0.78, false),
+            FindIcon(gray, "GoTeleport", w - 625 * s, h - 150 * s, 615 * s, 145 * s, s, 0.81, false),
+            FindIcon(gray, "MapChoose", w - 560 * s, 0, 280 * s, 90 * s, s, 0.78, false),
+            FindIcon(gray, "TeleportWaypoint", w - 665 * s, 70 * s, 655 * s, h - 170 * s, s, 0.87, false),
+            FindIcon(gray, "MapUndergroundToGroundButton", w - 140 * s, 220 * s, 130 * s, 650 * s, s, 0.82, false));
+    }
+
+    /// <summary>使用原版菜单、确认和加载模板核验带界面跳转的路线动作。</summary>
+    private object FindActionUi(Mat frame)
+    {
+        using var gray = new Mat();
+        Cv2.CvtColor(frame, gray, ColorConversionCodes.BGR2GRAY);
+        var scale = Math.Min(frame.Width / 1920d, 1d);
+        var w = frame.Width;
+        var h = frame.Height;
+        return new
+        {
+            Main = FindIcon(gray, "paimon_menu", 0, 0, 95 * scale, 105 * scale, scale, 0.82, false),
+            Menu = FindIcon(gray, "menu_bag", 0, 0, w / 2d, h, scale, 0.84, false),
+            Close = FindIcon(gray, "page_close_white", w - 130 * scale, 0, 130 * scale, 110 * scale, scale, 0.85, false),
+            ExitConfirm = FindIcon(gray, "confirm", w * 0.48, h * 0.43, w * 0.50, h * 0.54, scale, 0.84, false),
+            EnterGame = FindIcon(gray, "exit_welcome", 0, h * 0.5, w, h * 0.5, scale, 0.86, false),
+            Wonderland = FindIcon(gray, "wonderland_close", w * 0.68, 0, w * 0.32, h * 0.3, scale, 0.86, false),
+            Confirm = FindIcon(gray, "btn_black_confirm", w * 0.35, h * 0.36, w * 0.64, h * 0.63, scale, 0.85, false),
+            BackToTeyvat = FindIcon(gray, "btn_back_teyvat", 0, h * 0.5, w * 0.65, h * 0.5, scale, 0.85, false)
+        };
+    }
+
+    /// <summary>返回匹配图标中心的归一化位置，供 macOS 将截图映射到窗口坐标。</summary>
+    private UiPoint? FindIcon(Mat frame, string name, double x, double y, double width, double height,
+        double scale, double threshold, bool masked)
+    {
+        var region = new Rect((int)x, (int)y, (int)width, (int)height) & new Rect(0, 0, frame.Width, frame.Height);
+        if (!_uiTemplates.TryGetValue(name, out var template))
+        {
+            template = Cv2.ImRead(Path.Combine(_uiDirectory, name + ".png"), ImreadModes.Grayscale);
+            _uiTemplates.Add(name, template);
+        }
+        if (template.Empty())
+            return null;
+
+        using var resized = new Mat();
+        Cv2.Resize(template, resized, default, scale, scale, InterpolationFlags.Area);
+        if (region.Width < resized.Width || region.Height < resized.Height)
+            return null;
+        using var search = new Mat(frame, region);
+        using var mask = new Mat();
+        if (masked)
+            Cv2.Threshold(resized, mask, 1, 255, ThresholdTypes.Binary);
+        var method = masked ? TemplateMatchModes.CCorrNormed : TemplateMatchModes.CCoeffNormed;
+        var (point, value) = TemplateMatchHelper.MatchTemplate(search, resized, method, masked ? mask : null);
+        if (!double.IsFinite(value) || value < threshold)
+            return null;
+        return new UiPoint((region.X + point.X + resized.Width / 2d) / frame.Width,
+            (region.Y + point.Y + resized.Height / 2d) / frame.Height);
+    }
+
+    /// <summary>打开当前地图的原版特征资源。</summary>
+    private MapFeatureMatcher OpenFeatures(bool big)
+    {
+        var size = _scene == "Teyvat" ? (big ? 256 : 2048) : 1024;
+        var prefix = Path.Combine(_root, $"{_scene}_0_{size}");
+        var image = File.Exists(prefix + ".png") ? prefix + ".png" : null;
+        return new MapFeatureMatcher(prefix, image);
+    }
+
+    /// <summary>用地图资源本身截取一块作为夹具，验证原生库与原版坐标能配合使用。</summary>
+    public static void SelfTest(string mapAssetDirectory)
+    {
+        var prefix = Path.Combine(mapAssetDirectory, "Teyvat", "Teyvat_0_256");
+        using var map = Cv2.ImRead(prefix + ".png", ImreadModes.Grayscale);
+        using var features = new MapFeatureMatcher(prefix, prefix + ".png");
+        var area = new Rect(4200, 2350, 400, 300);
+        using var query = new Mat(map, area);
+        using var transform = features.Match(query, null, new Point2f(4400, 2500), 0.9, 1.1)
+            ?? throw new InvalidOperationException("原版地图特征校验未找到位置。");
+        var result = MapFeatureMatcher.Project(transform, 200, 150);
+        if (Math.Abs(result.X - 4400) > 2 || Math.Abs(result.Y - 2500) > 2)
+            throw new InvalidOperationException($"原版地图特征坐标错误：{result}");
+        Console.WriteLine("原版提瓦特地图 SIFT 特征与坐标校验通过。");
+        using var globalTransform = features.Match(query, null, null, 0.9, 1.1)
+            ?? throw new InvalidOperationException("原版地图全局定位校验未找到位置。");
+        var global = MapFeatureMatcher.Project(globalTransform, 200, 150);
+        if (Math.Abs(global.X - result.X) > 2 || Math.Abs(global.Y - result.Y) > 2)
+            throw new InvalidOperationException("地图全局和局部识别结果不一致。");
+        CheckLayerResources(mapAssetDirectory);
+    }
+
+    /// <summary>检查分层地图在坐标转换后能重新定位一次局部切片。</summary>
+    private static void CheckLayerResources(string root)
+    {
+        var directory = Path.Combine(root, "Enkanomiya");
+        var descriptor = Path.Combine(directory, "mapback_abyssalpalace_info.json");
+        using var manifest = JsonDocument.Parse(File.ReadAllBytes(descriptor));
+        var layer = manifest.RootElement[0];
+        var name = layer.GetProperty("LayerId").GetString();
+        var left = layer.GetProperty("Left").GetDouble();
+        var top = layer.GetProperty("Top").GetDouble();
+        var scale = layer.GetProperty("Scale").GetDouble();
+        using var gray = Cv2.ImRead(Path.Combine(directory, name + "_gray.webp"), ImreadModes.Grayscale);
+        using var color = Cv2.ImRead(Path.Combine(directory, name + "_color.webp"), ImreadModes.Color);
+        using var map = new MapTemplateMatcher(directory);
+        using var patch = new Mat();
+        using var mask = new Mat(156, 156, MatType.CV_8UC1, Scalar.Black);
+        Cv2.Circle(mask, new Point(78, 78), 68, Scalar.White, -1);
+        for (var i = 1; i <= 4; i++)
+        {
+            var centerX = color.Width * i / 5;
+            var centerY = color.Height / 2;
+            var roi = new Rect(centerX - 26, centerY - 26, 52, 52);
+            using var sample = new Mat(color, roi);
+            Cv2.Resize(sample, patch, new Size(156, 156), interpolation: InterpolationFlags.Cubic);
+            var expected = new Point2f((float)(left - centerX * 5 / scale), (float)(top - centerY * 5 / scale));
+            var found = map.Match(patch, mask, expected);
+            if (found is not { } position || position.DistanceTo(expected) > 10)
+                continue;
+            Console.WriteLine("原版渊下宫分层模板与坐标校验通过。");
+            return;
+        }
+        throw new InvalidOperationException("分层地图模板校验未定位到资源切片。");
+    }
+
+    public void Dispose()
+    {
+        _miniFeatures?.Dispose();
+        _bigFeatures?.Dispose();
+        _templateMatcher?.Dispose();
+        _preprocessor.Dispose();
+        foreach (var template in _uiTemplates.Values)
+            template.Dispose();
+    }
+
+    /// <summary>一帧内识别到的传送界面控件。</summary>
+    private sealed record MapUi(UiPoint? MapControl, UiPoint? Close, UiPoint? Teleport, UiPoint? Choose, UiPoint? Waypoint, UiPoint? Ground);
+
+    /// <summary>图标的截图归一化坐标。</summary>
+    private sealed record UiPoint(double X, double Y);
+}

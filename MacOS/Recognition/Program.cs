@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BetterGI.Mac.Recognition;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using BetterGenshinImpact.Core.Recognition.OpenCv.TemplateMatch;
@@ -6,6 +7,15 @@ using OpenCvSharp;
 
 try
 {
+    if (args is ["--map-stream", var mapAssetDirectory, var mapUiDirectory, var scene, var method])
+        return MapRecognitionStream.Run(mapAssetDirectory, mapUiDirectory, scene, method);
+
+    if (args is ["--map-self-test", var selfTestAssetDirectory])
+    {
+        MapRecognitionStream.SelfTest(selfTestAssetDirectory);
+        return 0;
+    }
+
     if (args is ["--stream", var streamTemplatePath])
     {
         using var streamTemplate = LoadGrayImage(streamTemplatePath);

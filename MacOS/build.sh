@@ -11,10 +11,11 @@ trap 'rm -rf -- "$staging"' EXIT
 
 dotnet_path=${BETTERGI_DOTNET:-dotnet}
 template="$repo_dir/BetterGenshinImpact/GameTask/AutoPick/Assets/1920x1080/F.png"
-pick_assets_version=$(xmllint --xpath 'string(/Project/ItemGroup/PackageReference[@Include="BetterGI.Assets.Other"]/@Version)' \
-    "$repo_dir/BetterGenshinImpact/BetterGenshinImpact.csproj")
-if [[ -z "$pick_assets_version" ]]; then
-    printf '无法从 Windows 项目读取 BetterGI.Assets.Other 版本。\n' >&2
+windows_project="$repo_dir/BetterGenshinImpact/BetterGenshinImpact.csproj"
+pick_assets_version=$(xmllint --xpath 'string(/Project/ItemGroup/PackageReference[@Include="BetterGI.Assets.Other"]/@Version)' "$windows_project")
+map_assets_version=$(xmllint --xpath 'string(/Project/ItemGroup/PackageReference[@Include="BetterGI.Assets.Map"]/@Version)' "$windows_project")
+if [[ -z "$pick_assets_version" || -z "$map_assets_version" ]]; then
+    printf '无法从 Windows 项目读取 BetterGI 资源包版本。\n' >&2
     exit 1
 fi
 contents="$staging/BetterGI Mac.app/Contents"
@@ -22,19 +23,29 @@ mkdir -p "$contents/MacOS" "$contents/Resources"
 
 "$dotnet_path" publish "$project_dir/Recognition/BetterGI.Mac.Recognition.csproj" \
     --configuration Release --runtime osx-arm64 --self-contained true --nologo \
-    "-p:BetterGIPickAssetsVersion=$pick_assets_version" \
+    "-p:BetterGIPickAssetsVersion=$pick_assets_version" "-p:BetterGIMapAssetsVersion=$map_assets_version" \
     --output "$contents/Resources/Recognition"
 
 cp "$template" "$contents/Resources/F.png"
+cp "$repo_dir/BetterGenshinImpact/GameTask/AutoTrackPath/Assets/tp.json" "$contents/Resources/TeleportPoints.json"
+mkdir -p "$contents/Resources/Teleport"
+cp "$repo_dir/BetterGenshinImpact/GameTask/QuickTeleport/Assets/1920x1080/"*.png "$contents/Resources/Teleport/"
+element_templates="$repo_dir/BetterGenshinImpact/GameTask/Common/Element/Assets/1920x1080"
+wood_templates="$repo_dir/BetterGenshinImpact/GameTask/AutoWood/Assets/1920x1080"
+cp "$element_templates/"{paimon_menu,page_close_white,btn_back_teyvat,wonderland_close,btn_black_confirm}.png "$contents/Resources/Teleport/"
+cp "$wood_templates/"{menu_bag,exit_welcome,confirm}.png "$contents/Resources/Teleport/"
 cp "$repo_dir/BetterGenshinImpact/GameTask/AutoPick/Assets/1920x1080/icon_settings.png" "$contents/Resources/icon_settings.png"
 cp "$repo_dir/BetterGenshinImpact/GameTask/AutoSkip/Assets/1920x1080/icon_option.png" "$contents/Resources/icon_option.png"
 "$contents/Resources/Recognition/BetterGI.Mac.Recognition" --self-test "$contents/Resources/F.png"
+"$contents/Resources/Recognition/BetterGI.Mac.Recognition" --map-self-test "$contents/Resources/Recognition/MapAssets"
 for list in black white fuzzy_white; do
     test -s "$contents/Resources/Recognition/PickRules/default_pick_${list}_lists.json"
 done
 
 xcrun swiftc -parse-as-library -swift-version 6 -O -target arm64-apple-macosx14.0 \
     "$project_dir"/App/*.swift -o "$contents/MacOS/BetterGI Mac"
+xcrun swiftc -parse-as-library -swift-version 6 -O -target arm64-apple-macosx14.0 \
+    "$project_dir/Tools/MapScriptWorker.swift" -o "$contents/Resources/BetterGI.MapScript"
 cp "$project_dir/App/Info.plist" "$contents/Info.plist"
 
 identity="BetterGI Local Development"

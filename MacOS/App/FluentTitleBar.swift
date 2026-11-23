@@ -10,7 +10,6 @@ struct FluentTitleBar: View {
 
     let source: XamlElement?
     let bridge: FluentWindowBridge
-    var command: (String) -> (() -> Void)?
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -28,15 +27,9 @@ struct FluentTitleBar: View {
             .background { FluentWindowDragRegion(bridge: bridge) }
             .allowsHitTesting(true)
 
-            if let buttons = source?.property("TrailingContent")?.content.first?.content {
-                ForEach(buttons.filter { $0.name == "Button" }, id: \.id) { button in
-                    let icon = XamlElement.markup(button["Icon"])?.value ?? ""
-                    let tooltip = XamlElement.display(button["ToolTip"]) ?? ""
-                    if let action = XamlElement.binding(button["Command"]) {
-                        chromeButton(icon, tooltip, width: CGFloat(Double(button["Width"] ?? "") ?? 40),
-                                     height: CGFloat(Double(button["Height"] ?? "") ?? 32), action: command(action))
-                    }
-                }
+            if let gift = source?.property("TrailingContent")?.content.first?.content
+                .first(where: { XamlElement.binding($0["Command"]) == "OpenFeedCommand" }) {
+                redeemCodeButton(gift)
             }
 
             captionButton(.minimize, "最小化") { bridge.window?.miniaturize(nil) }
@@ -47,12 +40,18 @@ struct FluentTitleBar: View {
         .frame(height: CGFloat(Double(source?["Height"] ?? "") ?? 48))
     }
 
-    private func chromeButton(_ icon: String, _ title: String, width: CGFloat, height: CGFloat,
-                              action: (() -> Void)?) -> some View {
-        Button { action?() } label: { FluentIcon(symbol: icon, size: 16).frame(width: width, height: height) }
-            .buttonStyle(FluentButtonStyle(appearance: .chrome))
-            .accessibilityLabel(title)
-            .help(title)
+    private func redeemCodeButton(_ button: XamlElement) -> some View {
+        let icon = XamlElement.markup(button["Icon"])?.value ?? "Gift16"
+        let title = XamlElement.display(button["ToolTip"]) ?? "获取兑换码信息"
+        return Button {} label: {
+            FluentIcon(symbol: icon, size: 16)
+                .frame(width: CGFloat(Double(button["Width"] ?? "") ?? 40),
+                       height: CGFloat(Double(button["Height"] ?? "") ?? 32))
+        }
+        .buttonStyle(FluentButtonStyle(appearance: .chrome))
+        .disabled(true)
+        .accessibilityLabel(title)
+        .help(title)
     }
 
     private func captionButton(_ glyph: CaptionGlyph, _ title: String, action: @escaping () -> Void) -> some View {

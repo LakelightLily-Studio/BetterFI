@@ -7,7 +7,7 @@ import SwiftUI
 @Observable
 final class WindowsUISession {
     enum Dialog: String, Identifiable {
-        case capture, blacklist, whitelist, routes, routeSettings, scripts, dispatcher
+        case captureTest, manualCapture, blacklist, whitelist, routes, routeSettings, scripts, dispatcher
         var id: String { rawValue }
     }
 
@@ -29,7 +29,6 @@ final class WindowsUISession {
     }
     private var pageChoices: [String: Bool] = [:]
     private var tabChoices: [String: Int] = [:]
-    private(set) var captureStarted = false
     private var pickDraft = PickDraft()
 
     init(model: GameProbeModel) { self.model = model }
@@ -45,12 +44,13 @@ final class WindowsUISession {
     func value(_ binding: String?, page: String) -> String? {
         guard let binding else { return nil }
         switch binding {
-        case "IsTriggerButtonChecked", "TaskDispatcherEnabled": return String(captureStarted)
+        case "IsTriggerButtonChecked", "TaskDispatcherEnabled": return String(model.captureStarted)
+        case "CanManuallyAttachCapture": return String(!model.captureStarted && !model.isBusy)
         case "Config.AutoPickConfig.Enabled": return String(model.isAutoPicking)
         case "Config.AutoPickConfig.OcrEngine", "InferenceRuntimeStatusText": return "Apple Vision"
         case "Config.CaptureMode", "Config.GameCaptureConfig.CaptureMode": return "ScreenCaptureKit"
         case "Config.AutoPickConfig.PickKey": return "F"
-        case "Config.TriggerInterval": return "50"
+        case "Config.TriggerInterval": return String(model.triggerInterval)
         case "IsBlacklistAutoPickMode": return String(model.pickFilterMode == .blacklist)
         case "IsWhitelistAutoPickMode": return String(model.pickFilterMode == .whitelist)
         case "IsChildSessionEntryVisible", "IsPrimary", "IsRoot": return "true"
@@ -109,19 +109,13 @@ final class WindowsUISession {
         if let url = Self.documentation[name] { return { NSWorkspace.shared.open(url) } }
         switch name {
         case "StartTriggerCommand" where !model.isBusy:
-            return {
-                self.model.capturePreview { self.captureStarted = true }
-            }
+            return model.startCapture
         case "StopTriggerCommand":
-            return {
-                self.captureStarted = false
-                self.model.cancel()
-            }
-        case "StartCaptureTestCommand" where !model.isBusy:
-            return {
-                self.dialog = .capture
-                self.model.capturePreview()
-            }
+            return model.stopCapture
+        case "StartCaptureTestCommand":
+            return { self.dialog = .captureTest }
+        case "ManualPickWindowCommand":
+            return { self.dialog = .manualCapture }
         case "OpenBlacklistModeConfigCommand":
             return { self.openPickRules(.blacklist) }
         case "OpenWhitelistModeConfigCommand":

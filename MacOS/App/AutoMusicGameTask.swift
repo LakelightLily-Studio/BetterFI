@@ -12,8 +12,8 @@ enum AutoMusicGameTask {
     private static let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "MusicGame")
 
     /// 独占运行直到停止、游戏失焦或窗口不再产出画面。
-    static func run(in app: NSRunningApplication, reportArmed: () -> Void) async throws {
-        guard let window = try await PlayCoverGame.findWindow(processID: app.processIdentifier) else {
+    static func run(in app: NSRunningApplication, windowID: CGWindowID?, reportArmed: () -> Void) async throws {
+        guard let window = try await PlayCoverGame.findWindow(processID: app.processIdentifier, windowID: windowID) else {
             throw PlayCoverGame.CaptureUnavailable()
         }
         let size = "\(Int(window.width.rounded())) × \(Int(window.height.rounded()))"

@@ -20,21 +20,11 @@ struct WindowsDialogView: View {
                     .font(fluentFont())
                     .background(theme.mica)
             }
-        case .capture:
-            chrome("测试图像捕获") {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let frame = session.model.frame {
-                        Image(decorative: frame, scale: 1).resizable().scaledToFit()
-                            .clipShape(.rect(cornerRadius: 6))
-                            .accessibilityLabel("游戏截图")
-                    }
-                    Text(session.model.status).foregroundStyle(theme.secondary)
-                    Button("测试", action: { session.model.capturePreview() })
-                        .buttonStyle(FluentButtonStyle(appearance: .accent))
-                        .disabled(session.model.isBusy)
+        case .captureTest, .manualCapture:
+            chrome("选择捕获窗口") {
+                CaptureWindowDialog(isTest: dialog == .captureTest, theme: theme, model: session.model) {
+                    session.dialog = nil
                 }
-                .padding(16)
-                .frame(minWidth: 440, maxWidth: 760, minHeight: 160, maxHeight: 560)
             }
         case .routes:
             chrome("开发者工具") {

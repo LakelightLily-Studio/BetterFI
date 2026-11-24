@@ -29,11 +29,24 @@ final class XamlElement {
     }
 
     func first(_ name: String) -> XamlElement? {
-        if self.name == name { return self }
+        first { $0.name == name }
+    }
+
+    /// 深度优先定位具有指定结构或绑定的控件。
+    fileprivate func first(where matches: (XamlElement) -> Bool) -> XamlElement? {
+        if matches(self) { return self }
         for child in children {
-            if let match = child.first(name) { return match }
+            if let match = child.first(where: matches) { return match }
         }
         return nil
+    }
+
+    /// 在不改动 Windows XAML 的情况下替换 macOS 展示所用的属性。
+    fileprivate func updating(_ overrides: [String: String]) -> XamlElement {
+        let element = XamlElement(id: id, name: qualifiedName, attributes: attributes.merging(overrides) { _, new in new })
+        element.children = children
+        element.text = text
+        return element
     }
 
     var literal: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -114,7 +127,50 @@ enum WindowsViews {
         if let document = documents[path] { return document }
         guard let directory = Bundle.main.resourceURL?.appendingPathComponent("WindowsUI"),
               let document = XamlDocumentParser.read(directory.appendingPathComponent(path + ".xaml")) else { return nil }
+        if path == "View/Pages/HomePage" { adaptHomeCaptureSettings(in: document) }
         documents[path] = document
         return document
+    }
+
+    /// 启动卡片沿用原版布局，只替换平台相关的捕获设置。
+    private static func adaptHomeCaptureSettings(in document: XamlElement) {
+        guard let settings = document.first(where: { panel in
+            panel.name == "StackPanel" && panel.content.contains { row in
+                row.name == "Grid" && row.content.contains { XamlElement.binding($0["SelectedValue"]) == "Config.CaptureMode" }
+            }
+        }) else { return }
+
+        if let index = settings.children.firstIndex(where: { row in
+            row.content.contains { XamlElement.binding($0["IsChecked"]) == "Config.AutoFixWin11BitBlt" }
+        }) {
+            settings.children.remove(at: index)
+            if index > 0, settings.children[index - 1].name == "Separator" {
+                settings.children.remove(at: index - 1)
+            }
+        }
+
+        for row in settings.content where row.name == "Grid" {
+            for (index, control) in row.children.enumerated() {
+                if XamlElement.binding(control["SelectedValue"]) == "Config.CaptureMode" {
+                    var layout = control.attributes.filter { $0.key.hasPrefix("Grid.") || $0.key == "Margin" }
+                    layout["Text"] = "{Binding Config.CaptureMode, Mode=OneWay}"
+                    layout["VerticalAlignment"] = "Center"
+                    row.children[index] = XamlElement(id: control.id, name: "TextBlock", attributes: layout)
+                } else if XamlElement.binding(control["Command"]) == "ManualPickWindowCommand" {
+                    row.children[index] = control.updating(["IsEnabled": "{Binding CanManuallyAttachCapture}"])
+                } else if let text = XamlElement.display(control["Text"]) {
+                    switch text {
+                    case "推荐选择 BitBlt，问题较少":
+                        row.children[index] = control.updating(["Text": "使用 macOS 的窗口捕获接口"])
+                    case "默认50ms，普通用户不建议调整这个值，具体调整方式见文档":
+                        row.children[index] = control.updating(["Text": "默认 50 毫秒，用于实时触发检查画面的间隔"])
+                    case "测试功能，测试几种截图模式的效果":
+                        row.children[index] = control.updating(["Text": "选择窗口，预览 ScreenCaptureKit 捕获的画面"])
+                    default:
+                        break
+                    }
+                }
+            }
+        }
     }
 }

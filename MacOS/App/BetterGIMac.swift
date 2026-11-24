@@ -12,7 +12,7 @@ struct BetterGIMac: App {
         let mainWindow = WindowsViews.document("View/MainWindow")
         Window(FluentTitleBar.applicationTitle, id: "game-probe") {
             BetterGIWindowView(model: model)
-                .onDisappear(perform: model.cancel)
+                .onDisappear(perform: model.stopCapture)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: CGFloat(Double(mainWindow?["Width"] ?? "") ?? 1050),

@@ -220,13 +220,18 @@ extension XamlControl {
 
     @ViewBuilder func field(_ options: [String: String]) -> some View {
         let key = node.name == "NumberBox" ? "Value" : "Text"
-        let input = session.textBinding(XamlElement.binding(options[key]))
+        let binding = XamlElement.binding(options[key])
+        let input = session.textBinding(binding)
         let value = input ?? .constant(presentation.raw(options[key]) ?? "")
         let placeholder = presentation.raw(options["PlaceholderText"]) ?? ""
         let multiline = options["AcceptsReturn"] == "True" || node.name == "RichTextBox"
 
         Group {
-            if node.name == "PasswordBox" {
+            if binding == "Config.TriggerInterval" {
+                let interval = Binding(get: { session.model.triggerInterval }, set: { session.model.setTriggerInterval($0) })
+                TextField("触发器间隔（毫秒）", value: interval, format: .number.grouping(.never))
+                    .modifier(FluentFieldStyle())
+            } else if node.name == "PasswordBox" {
                 SecureField(placeholder, text: value)
                     .modifier(FluentFieldStyle())
             } else if multiline {
@@ -243,8 +248,8 @@ extension XamlControl {
             }
         }
         .font(typography(options))
-        .disabled(input == nil || options["IsReadOnly"] == "True")
-        .help(input == nil && options["IsReadOnly"] != "True" ? "未移植" : "")
+        .disabled((input == nil && binding != "Config.TriggerInterval") || options["IsReadOnly"] == "True")
+        .help(input == nil && binding != "Config.TriggerInterval" && options["IsReadOnly"] != "True" ? "未移植" : "")
     }
 
     @ViewBuilder func combo(_ options: [String: String]) -> some View {

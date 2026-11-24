@@ -13,13 +13,13 @@ final class MapGameSession {
     private var lastWindowBounds: CGRect?
     private var contentBounds = CGRect(x: 0, y: 0, width: 1, height: 1)
 
-    init(app: NSRunningApplication) async throws {
+    init(app: NSRunningApplication, windowID: CGWindowID? = nil) async throws {
         self.app = app
-        guard let window = try await PlayCoverGame.findWindow(processID: app.processIdentifier) else {
+        guard let window = try await PlayCoverGame.findWindow(processID: app.processIdentifier, windowID: windowID) else {
             throw PlayCoverGame.CaptureUnavailable()
         }
         filter = window.filter
-        windowID = window.windowID
+        self.windowID = window.windowID
         let scale = min(1920 / window.width, 1)
         let config = SCStreamConfiguration()
         config.width = Int((window.width * scale).rounded())

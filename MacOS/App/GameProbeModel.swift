@@ -10,6 +10,11 @@ final class GameProbeModel {
     private(set) var status = "正在检查连接…"
     private(set) var frame: CGImage?
     private(set) var hasGame = false
+    private var captureConnection: (window: PlayCoverGame.WindowTarget, app: NSRunningApplication)?
+    var captureStarted: Bool { captureConnection != nil }
+    /// 实时触发在等待识别时使用的轮询间隔，单位为毫秒。
+    private(set) var triggerInterval = 50
+    private static let triggerIntervalKey = "RealtimeTriggerIntervalMilliseconds"
     private(set) var isAutoPicking = false
     /// 千音雅集占用当前任务槽时，页面可以直接停止演奏。
     private(set) var isMusicPlaying = false
@@ -65,6 +70,8 @@ final class GameProbeModel {
 
     /// 启动时在后台预热 Vision 中文模型，避免第一次识别等待模型加载。
     init() {
+        let savedInterval = UserDefaults.standard.integer(forKey: Self.triggerIntervalKey)
+        if (1...Int(Int32.max)).contains(savedInterval) { triggerInterval = savedInterval }
         if let settings = PickFilterSettings.load() {
             nameFilterEnabled = settings.nameFilterEnabled
             pickFilterMode = settings.mode
@@ -82,7 +89,7 @@ final class GameProbeModel {
     }
 
     func refreshPermissions() {
-        hasGame = PlayCoverGame.running != nil
+        hasGame = gameApplication != nil
         let captureStatus = CGPreflightScreenCaptureAccess() ? "已授权" : "待授权"
         let inputStatus = CGPreflightPostEventAccess() ? "已授权" : "待授权"
         status = "屏幕录制\(captureStatus) · 辅助功能\(inputStatus)"
@@ -94,6 +101,12 @@ final class GameProbeModel {
         saveFilterSettings()
     }
 
+    /// 保存可用的轮询间隔，保留自动拾取成功后的专用延时。
+    func setTriggerInterval(_ milliseconds: Int) {
+        triggerInterval = min(max(1, milliseconds), Int(Int32.max))
+        UserDefaults.standard.set(triggerInterval, forKey: Self.triggerIntervalKey)
+    }
+
     /// 连接原神前台后启动单曲演奏，与自动拾取共用任务互斥和停止入口。
     func startMusicGame() {
         run { app in
@@ -101,9 +114,10 @@ final class GameProbeModel {
             try self.requireInputAccess()
             self.isMusicPlaying = true
             defer { self.isMusicPlaying = false }
+            let windowID = self.captureConnection?.window.id
             try await self.prepareInput(in: app)
             self.status = "正在等待千音雅集判定点…"
-            try await AutoMusicGameTask.run(in: app) {
+            try await AutoMusicGameTask.run(in: app, windowID: windowID) {
                 self.status = "千音雅集演奏中。离开乐曲前请停止任务。"
             }
         }
@@ -173,7 +187,7 @@ final class GameProbeModel {
                 } else {
                     self.status = "自动拾取运行中，等待 F 提示。"
                 }
-                let remaining = Duration.milliseconds(100) - (clock.now - capturedAt)
+                let remaining = Duration.milliseconds(self.triggerInterval) - (clock.now - capturedAt)
                 if remaining > .zero { try await Task.sleep(for: remaining) }
             }
             self.hasGame = false
@@ -181,15 +195,51 @@ final class GameProbeModel {
         }
     }
 
-    func capturePreview(onCaptured: (() -> Void)? = nil) {
+    /// 自动查找并连接原神主窗口。
+    func startCapture() {
+        guard !captureStarted else { return }
         run { app in
             try self.requireScreenAccess()
-            let frame = try await PlayCoverGame.capture(processID: app.processIdentifier)
-            try Task.checkCancellation()
-            self.frame = frame
-            onCaptured?()
-            self.status = "已截取 \(frame.width) × \(frame.height) 画面。"
+            guard let source = try await PlayCoverGame.findWindow(processID: app.processIdentifier) else {
+                throw PlayCoverGame.CaptureUnavailable()
+            }
+            try await self.connectCapture(to: source, app: app)
         }
+    }
+
+    /// 手动选窗按窗口 ID 验证并连接，即使自动找窗未通过尺寸或应用匹配也可使用。
+    func startCapture(in target: PlayCoverGame.WindowTarget) async throws {
+        try requireScreenAccess()
+        guard let app = NSRunningApplication(processIdentifier: target.processID),
+              let source = try await PlayCoverGame.findWindow(processID: target.processID, windowID: target.id) else {
+            throw PlayCoverGame.failure("所选窗口已不可用，请还原窗口或重新选择。")
+        }
+        try await connectCapture(to: source, app: app, manual: true)
+    }
+
+    /// 先验证目标能输出画面，再更新运行状态和后续任务共用的目标。
+    private func connectCapture(to source: PlayCoverGame.WindowSource, app: NSRunningApplication,
+                                manual: Bool = false) async throws {
+        try Task.checkCancellation()
+        let image = try await source.screenshot()
+        try Task.checkCancellation()
+        guard !app.isTerminated else { throw PlayCoverGame.failure("所选窗口的应用已退出。") }
+        if manual, isBusy || captureStarted {
+            throw PlayCoverGame.failure("请先停止当前截图器或任务，再连接所选窗口。")
+        }
+        captureConnection = (source.target, app)
+        hasGame = true
+        frame = image
+        let name = source.target.title.isEmpty ? source.target.applicationName : source.target.title
+        status = "已连接「\(name)」，捕获尺寸 \(image.width) × \(image.height)。"
+    }
+
+    /// 停止当前任务并解除截图器绑定。
+    func stopCapture() {
+        cancel()
+        captureConnection = nil
+        hasGame = PlayCoverGame.running != nil
+        status = "截图器已停止。"
     }
 
     func testMapKey() {
@@ -324,9 +374,10 @@ final class GameProbeModel {
         }
         let method = maps.route.matchingMethod
         run { app in
+            let windowID = self.captureConnection?.window.id
             try self.requireScreenAccess()
             try await self.prepareInput(in: app)
-            let game = try await MapGameSession(app: app)
+            let game = try await MapGameSession(app: app, windowID: windowID)
             let worker = MapRecognitionWorker(scene: scene, method: method)
             do {
                 self.status = "正在定位小地图…"
@@ -348,7 +399,7 @@ final class GameProbeModel {
         guard !maps.isRecording else { return }
         maps.beginRecording { [weak self] in
             guard let self, self.maps.isRecording,
-                  let app = PlayCoverGame.running, PlayCoverGame.isForeground(app) else { return }
+                  let app = self.gameApplication, PlayCoverGame.isForeground(app) else { return }
             self.locateRoutePoint(append: true)
         }
         locateRoutePoint(append: true)
@@ -363,10 +414,11 @@ final class GameProbeModel {
     func showMapError(_ error: any Error) { status = error.localizedDescription }
 
     private func prepareMapGame(_ app: NSRunningApplication) async throws -> MapGameSession {
+        let windowID = captureConnection?.window.id
         try requireScreenAccess()
         try requireInputAccess()
         try await prepareInput(in: app)
-        return try await MapGameSession(app: app)
+        return try await MapGameSession(app: app, windowID: windowID)
     }
 
     private func executeRoute(_ route: MapRoute, options: MapRouteOptions, game: MapGameSession) async throws {
@@ -487,9 +539,10 @@ final class GameProbeModel {
     }
 
     private func capturePrompt(in app: NSRunningApplication) async throws -> PickPrompt {
+        try Task.checkCancellation()
         let clock = ContinuousClock()
         let started = clock.now
-        let image = try await PlayCoverGame.capture(processID: app.processIdentifier)
+        let image = try await PlayCoverGame.capture(processID: app.processIdentifier, windowID: captureConnection?.window.id)
         try Task.checkCancellation()
         frame = image
         let match = try await recognizer.detect(in: image)
@@ -499,11 +552,18 @@ final class GameProbeModel {
         return match
     }
 
+    /// 已连接时使用所选应用；连接的应用退出后由用户停止并重新选窗。
+    private var gameApplication: NSRunningApplication? {
+        if let captureConnection { return captureConnection.app.isTerminated ? nil : captureConnection.app }
+        return PlayCoverGame.running
+    }
+
     private func run(_ action: @escaping @MainActor (NSRunningApplication) async throws -> Void) {
         guard operation == nil else { return }
-        guard let app = PlayCoverGame.running else {
+        guard let app = gameApplication else {
             hasGame = false
-            status = "请先用 PlayCover 启动原神，再试一次。"
+            status = captureStarted ? "所选应用已退出，请停止截图器并重新连接。"
+                : "请先用 PlayCover 启动原神，再试一次。"
             return
         }
         hasGame = true
@@ -522,9 +582,7 @@ final class GameProbeModel {
     }
 
     private func requireScreenAccess() throws {
-        guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
-            throw PlayCoverGame.failure("请在「隐私与安全性 → 屏幕录制」授权 BetterGI Mac，重新打开后再试。")
-        }
+        try PlayCoverGame.requireScreenAccess()
     }
 
     private func requireInputAccess() throws {

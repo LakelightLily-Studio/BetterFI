@@ -12,8 +12,54 @@ enum PlayCoverGame {
         }
     }
 
+    private static let gameBundleIDs = ["com.miHoYo.Yuanshen", "com.miHoYo.GenshinImpact"]
+
+    /// 窗口列表和截图器共享的精确目标。同一应用的不同窗口各有独立 ID。
+    struct WindowTarget: Identifiable {
+        let id: CGWindowID
+        let processID: pid_t
+        let title: String
+        let applicationName: String
+        let isGame: Bool
+
+        @MainActor fileprivate init(window: SCWindow, owner: SCRunningApplication) {
+            id = window.windowID
+            processID = owner.processID
+            title = window.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            applicationName = owner.applicationName
+            isGame = PlayCoverGame.gameBundleIDs.contains(owner.bundleIdentifier)
+        }
+    }
+
+    /// ScreenCaptureKit 为单个窗口给出的捕获过滤器和实际像素尺寸。
+    struct WindowSource {
+        let filter: SCContentFilter
+        let width: CGFloat
+        let height: CGFloat
+        let target: WindowTarget
+        var windowID: CGWindowID { target.id }
+
+        @MainActor fileprivate init(window: SCWindow, owner: SCRunningApplication) {
+            let filter = SCContentFilter(desktopIndependentWindow: window)
+            self.filter = filter
+            width = filter.contentRect.width * CGFloat(filter.pointPixelScale)
+            height = filter.contentRect.height * CGFloat(filter.pointPixelScale)
+            target = WindowTarget(window: window, owner: owner)
+        }
+
+        /// 捕获原始像素，隐藏鼠标指针与系统窗影。
+        @MainActor func screenshot() async throws -> CGImage {
+            let config = SCStreamConfiguration()
+            config.width = Int(width.rounded())
+            config.height = Int(height.rounded())
+            config.ignoreShadowsSingleWindow = true
+            config.showsCursor = false
+            return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        }
+    }
+
     static var running: NSRunningApplication? {
-        for identifier in ["com.miHoYo.Yuanshen", "com.miHoYo.GenshinImpact"] {
+        for identifier in gameBundleIDs {
             if let app = NSRunningApplication.runningApplications(withBundleIdentifier: identifier).first {
                 return app
             }
@@ -48,51 +94,69 @@ enum PlayCoverGame {
         !app.isTerminated && NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
     }
 
-    static func capture(processID: pid_t) async throws -> CGImage {
+    /// 选窗时主动申请屏幕录制权限，与启动截图器使用相同的权限提示。
+    static func requireScreenAccess() throws {
+        guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
+            throw failure("请在「隐私与安全性 → 屏幕录制」授权 BetterGI Mac，重新打开后再试。")
+        }
+    }
+
+    /// 只列当前桌面上的应用窗口，原神排在前面。
+    static func availableWindows() async throws -> [WindowTarget] {
+        try requireScreenAccess()
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        return content.windows.compactMap { window -> WindowTarget? in
+            guard let owner = window.owningApplication, owner.processID != ProcessInfo.processInfo.processIdentifier,
+                  window.windowLayer == 0, window.isOnScreen, !window.frame.isEmpty else { return nil }
+            let target = WindowTarget(window: window, owner: owner)
+            return target.title.isEmpty && !target.isGame ? nil : target
+        }.sorted {
+            if $0.isGame != $1.isGame { return $0.isGame }
+            return $0.id > $1.id
+        }
+    }
+
+    static func capture(processID: pid_t, windowID: CGWindowID? = nil) async throws -> CGImage {
         guard CGPreflightScreenCaptureAccess() else { throw failure("缺少屏幕录制授权，无法截取游戏窗口。") }
 
         do {
-            guard let capture = try await findWindow(processID: processID) else { throw CaptureUnavailable() }
-
-            let config = SCStreamConfiguration()
-            config.width = Int(capture.width.rounded())
-            config.height = Int(capture.height.rounded())
-            config.ignoreShadowsSingleWindow = true
-            config.showsCursor = false
-            return try await SCScreenshotManager.captureImage(contentFilter: capture.filter, configuration: config)
+            guard let source = try await findWindow(processID: processID, windowID: windowID) else {
+                throw CaptureUnavailable()
+            }
+            try Task.checkCancellation()
+            return try await source.screenshot()
         } catch let error as SCStreamError where [.noWindowList, .noDisplayList, .noCaptureSource,
                                                    .failedApplicationConnectionInterrupted].contains(error.code) {
             throw CaptureUnavailable()
         }
     }
 
-    /// 优先选择当前桌面的游戏主窗口，其次选择尺寸符合要求的同进程窗口。
-    static func findWindow(processID: pid_t) async throws
-        -> (filter: SCContentFilter, width: CGFloat, height: CGFloat, windowID: CGWindowID)? {
+    /// 明确指定窗口时按 ID 查找；自动查找时优先使用当前桌面的游戏主窗口。
+    static func findWindow(processID: pid_t, windowID: CGWindowID? = nil) async throws -> WindowSource? {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        let windows = content.windows.filter {
-            $0.owningApplication?.processID == processID && $0.windowLayer == 0 && $0.isOnScreen
-        }
-        let candidates = windows.compactMap { window
-            -> (filter: SCContentFilter, width: CGFloat, height: CGFloat, windowID: CGWindowID, hasGameTitle: Bool)? in
-            let title = window.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let hasGameTitle = title == "原神" || title.localizedCaseInsensitiveCompare("Genshin Impact") == .orderedSame
-
+        let sources = content.windows.compactMap { window -> WindowSource? in
+            guard let owner = window.owningApplication, owner.processID == processID,
+                  window.windowLayer == 0, window.isOnScreen,
+                  windowID == nil || window.windowID == windowID else { return nil }
+            let source = WindowSource(window: window, owner: owner)
+            guard source.width.isFinite, source.height.isFinite, source.width >= 1, source.height >= 1 else { return nil }
+            if windowID != nil { return source }
             // Retina 窗口的逻辑尺寸可能很小，按实际捕获像素过滤工具窗口。
-            let filter = SCContentFilter(desktopIndependentWindow: window)
-            let width = filter.contentRect.width * CGFloat(filter.pointPixelScale)
-            let height = filter.contentRect.height * CGFloat(filter.pointPixelScale)
-            guard width.isFinite, height.isFinite, width >= 800, height >= 450,
-                  (1.25...3.6).contains(width / height) else { return nil }
-            return (filter, width, height, window.windowID, hasGameTitle)
+            guard source.width >= 800, source.height >= 450,
+                  (1.25...3.6).contains(source.width / source.height) else { return nil }
+            return source
         }
-        guard let window = candidates.max(by: {
-            if $0.hasGameTitle != $1.hasGameTitle { return $1.hasGameTitle }
+        if windowID != nil { return sources.first }
+        return sources.max {
+            let lhsTitle = isGameTitle($0.target.title)
+            let rhsTitle = isGameTitle($1.target.title)
+            if lhsTitle != rhsTitle { return rhsTitle }
             return $0.width * $0.height < $1.width * $1.height
-        }) else {
-            return nil
         }
-        return (window.filter, window.width, window.height, window.windowID)
+    }
+
+    private static func isGameTitle(_ title: String) -> Bool {
+        title == "原神" || title.localizedCaseInsensitiveCompare("Genshin Impact") == .orderedSame
     }
 
     static func tap(_ key: Int, in app: NSRunningApplication, holdDuration: Duration = .milliseconds(10)) async throws {

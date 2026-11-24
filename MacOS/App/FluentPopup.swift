@@ -66,15 +66,15 @@ final class FluentPopupCenter: ObservableObject {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { event in
             let type = event.type
             let location = event.locationInWindow
-            let keyCode = event.keyCode
+            let isEscape = type == .keyDown && event.keyCode == 53
             let handled = MainActor.assumeIsolated {
-                FluentPopupCenter.shared.handle(type: type, location: location, keyCode: keyCode)
+                FluentPopupCenter.shared.handle(type: type, location: location, isEscape: isEscape)
             }
             return handled ? nil : event
         }
     }
 
-    private func handle(type: NSEvent.EventType, location: CGPoint, keyCode: UInt16) -> Bool {
+    private func handle(type: NSEvent.EventType, location: CGPoint, isEscape: Bool) -> Bool {
         guard let presentation else { return false }
         switch type {
         case .leftMouseDown:
@@ -90,7 +90,7 @@ final class FluentPopupCenter: ObservableObject {
             close()
             return false
         case .keyDown:
-            if keyCode == 53 {
+            if isEscape {
                 close()
                 return true
             }

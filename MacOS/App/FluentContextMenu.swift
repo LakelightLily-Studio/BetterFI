@@ -112,12 +112,13 @@ final class FluentContextMenuCenter: ObservableObject {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown, .keyDown]) { event in
             let type = event.type
             let location = event.locationInWindow
-            let keyCode = event.keyCode
+            // AppKit 只允许对键盘事件读取 keyCode，鼠标事件会因此中断派发。
+            let isEscape = type == .keyDown && event.keyCode == 53
             let modifiers = event.modifierFlags.rawValue
             let windowNumber = event.windowNumber
             let handled = MainActor.assumeIsolated {
                 FluentContextMenuCenter.shared.handle(
-                    type: type, location: location, keyCode: keyCode,
+                    type: type, location: location, isEscape: isEscape,
                     modifiers: modifiers, windowNumber: windowNumber)
             }
             return handled ? nil : event
@@ -125,7 +126,7 @@ final class FluentContextMenuCenter: ObservableObject {
     }
 
     private func handle(type: NSEvent.EventType, location: CGPoint,
-                        keyCode: UInt16, modifiers: UInt, windowNumber: Int) -> Bool {
+                        isEscape: Bool, modifiers: UInt, windowNumber: Int) -> Bool {
         switch type {
         case .rightMouseDown:
             return openContextMenu(at: location, windowNumber: windowNumber)
@@ -141,7 +142,7 @@ final class FluentContextMenuCenter: ObservableObject {
             return true
         case .keyDown:
             guard presentation != nil else { return false }
-            if keyCode == 53 {
+            if isEscape {
                 close()
                 return true
             }

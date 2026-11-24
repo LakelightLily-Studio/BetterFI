@@ -37,17 +37,11 @@ cp "$ui_source/Resources/Images/"{banner.jpg,account-records-watermark.png} "$ui
 cp "$project_dir/Fluent/"{FluentSystemIcons-Regular.ttf,FluentSystemIcons-Filled.ttf,Symbols.json,LICENSE,FluentSystemIcons.LICENSE} "$ui_resources/Fonts/"
 cp "$project_dir/Fluent/"{Dark,Light,MainNavigation}.xaml "$ui_resources/"
 
-# 标题栏和 XAML 共用新徽章，Finder 和 Dock 使用从同一张图生成的多尺寸图标。
+# 应用内徽章和 Finder、Dock 使用的系统图标分别打包。
 logo="$project_dir/Branding/logo.png"
 sips -z 128 128 "$logo" --out "$ui_resources/Images/logo.png" >/dev/null
-iconset="$staging/BetterFI.iconset"
-mkdir -p "$iconset"
-for size in 16 32 128 256 512; do
-    sips -z "$size" "$size" "$logo" --out "$iconset/icon_${size}x${size}.png" >/dev/null
-    doubled=$((size * 2))
-    sips -z "$doubled" "$doubled" "$logo" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$iconset" -o "$contents/Resources/BetterFI.icns"
+# 签名要求包内图标没有 Finder 扩展属性或资源分支。
+cp -X "$project_dir/Branding/BetterFI.icns" "$contents/Resources/BetterFI.icns"
 
 "$dotnet_path" publish "$project_dir/Recognition/BetterFI.Mac.Recognition.csproj" \
     --configuration Release --runtime osx-arm64 --self-contained true --nologo \

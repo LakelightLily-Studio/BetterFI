@@ -28,6 +28,7 @@ final class GameProbeModel {
     private static let genshinDetectionWarningText = "未检测到原神.app！"
     private(set) var toast: Toast?
     private var captureConnection: (window: PlayCoverGame.WindowTarget, app: NSRunningApplication)?
+    private var gameCaptureSource: PlayCoverGame.WindowSource?
     var captureStarted: Bool { captureConnection != nil }
     /// 实时触发在等待识别时使用的轮询间隔，单位为毫秒。
     private(set) var triggerInterval = 50
@@ -412,15 +413,23 @@ final class GameProbeModel {
         guard let app = PlayCoverGame.running else {
             hasGame = false
             gameAvailability = .notRunning
+            gameCaptureSource = nil
             return
         }
         hasGame = true
+        if isAutoPicking, let gameCaptureSource,
+           gameCaptureSource.target.processID == app.processIdentifier {
+            gameAvailability = .ready
+            return
+        }
         do {
             let connectedWindowID = captureConnection?.window.isGame == true ? captureConnection?.window.id : nil
             let source = try await PlayCoverGame.findWindow(processID: app.processIdentifier,
                                                             windowID: connectedWindowID)
+            gameCaptureSource = source
             gameAvailability = source == nil ? .windowUnavailable : .ready
         } catch {
+            gameCaptureSource = nil
             gameAvailability = .windowUnavailable
         }
         resumePersistedAutoPickIfReady()
@@ -865,7 +874,7 @@ final class GameProbeModel {
         try Task.checkCancellation()
         let clock = ContinuousClock()
         let started = clock.now
-        let image = try await PlayCoverGame.capture(processID: app.processIdentifier, windowID: captureConnection?.window.id)
+        let image = try await captureGameFrame(in: app)
         try Task.checkCancellation()
         frame = image
         let match = try await recognizer.detect(in: image, pickKey: autoPickKey)
@@ -873,6 +882,28 @@ final class GameProbeModel {
         let elapsed = clock.now - started
         recognitionMilliseconds = Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
         return match
+    }
+
+    /// 优先复用监控缓存，截图失败时只重新解析一次窗口。
+    private func captureGameFrame(in app: NSRunningApplication) async throws -> CGImage {
+        let requestedWindowID = captureConnection?.window.isGame == true ? captureConnection?.window.id : nil
+        if let source = gameCaptureSource,
+           source.target.processID == app.processIdentifier,
+           requestedWindowID == nil || source.target.id == requestedWindowID {
+            do {
+                return try await PlayCoverGame.capture(source: source)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                gameCaptureSource = nil
+            }
+        }
+        guard let source = try await PlayCoverGame.findWindow(processID: app.processIdentifier,
+                                                              windowID: requestedWindowID) else {
+            throw PlayCoverGame.CaptureUnavailable()
+        }
+        gameCaptureSource = source
+        return try await PlayCoverGame.capture(source: source)
     }
 
     /// 已连接时使用所选应用；连接的应用退出后由用户停止并重新选窗。

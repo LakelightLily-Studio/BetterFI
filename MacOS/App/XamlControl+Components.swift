@@ -155,6 +155,7 @@ extension XamlControl {
         let insets = options["Padding"].map(resources.insets)
         return FluentButtonStyle(appearance: appearance, insets: insets,
                                  radius: resources.number(options["CornerRadius"]),
+                                 minWidth: resources.number(options["MinWidth"]),
                                  width: resources.number(options["Width"]), height: resources.number(options["Height"]),
                                  showsDisabledAccent: page == "MusicPage" || page == "OneDragonFlowPage")
     }
@@ -237,9 +238,8 @@ extension XamlControl {
                 SecureField(placeholder, text: value)
                     .modifier(FluentFieldStyle())
             } else if multiline {
-                TextEditor(text: value)
-                    .scrollContentBackground(.hidden)
-                    .modifier(FluentFieldStyle(multiline: true, minimumHeight: 70))
+                FluentMultilineTextField(text: value, placeholder: placeholder)
+                    .frame(minHeight: 70)
             } else {
                 TextField(placeholder, text: value)
                     .multilineTextAlignment(options["HorizontalContentAlignment"] == "Center" ? .center : .leading)
@@ -258,14 +258,8 @@ extension XamlControl {
         let index = Int(presentation.raw(options["SelectedIndex"]) ?? "") ?? 0
         let label = selection ?? (list.indices.contains(index) ? presentation.text(list[index]) : "")
         if selectedBinding == "Config.AutoPickConfig.PickKey" {
-            FluentFlyout(action: "选择拾取按键") {
-                Text(session.model.autoPickKey)
-            } contents: {
-                ForEach(GameProbeModel.autoPickKeys, id: \.self) { key in
-                    PickKeyMenuItem(key: key, selected: session.model.autoPickKey) {
-                        session.model.setAutoPickKey(key)
-                    }
-                }
+            FluentKeyPicker(keys: GameProbeModel.autoPickKeys, selection: session.model.autoPickKey) { key in
+                session.model.setAutoPickKey(key)
             }
         } else {
             Button {} label: {
@@ -384,37 +378,15 @@ extension XamlControl {
                 selected.wrappedValue = index
             }
             if items.indices.contains(selected.wrappedValue) {
-                group(items[selected.wrappedValue].content)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            }
-        }
-    }
-}
-
-/// 拾取按键下拉项，选择后关闭 Fluent 浮层。
-private struct PickKeyMenuItem: View {
-    let key: String
-    let selected: String
-    let choose: () -> Void
-
-    @Environment(\.dismissFluentFlyout) private var dismiss
-
-    var body: some View {
-        Button {
-            choose()
-            dismiss()
-        } label: {
-            HStack {
-                Text(key)
-                Spacer(minLength: 24)
-                if selected == key {
-                    FluentIcon(symbol: "Checkmark16", size: 14)
+                let content = items[selected.wrappedValue].content
+                if content.count == 1, let child = content.first {
+                    GeometryReader { _ in render(child) }
+                } else {
+                    group(content)
                 }
             }
-            .padding(.horizontal, 8)
-            .frame(minWidth: 76, minHeight: 32)
         }
-        .buttonStyle(FluentButtonStyle(appearance: .navigation))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 

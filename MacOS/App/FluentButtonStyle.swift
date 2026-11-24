@@ -7,6 +7,7 @@ struct FluentButtonStyle: ButtonStyle {
     var selected = false
     var insets: EdgeInsets? = nil
     var radius: CGFloat? = nil
+    var minWidth: CGFloat? = nil
     var width: CGFloat? = nil
     var height: CGFloat? = nil
     var showsDisabledAccent = false
@@ -34,6 +35,7 @@ struct FluentButtonStyle: ButtonStyle {
                     ? EdgeInsets(top: 5, leading: 11, bottom: 6, trailing: 11)
                     : EdgeInsets()))
                 .frame(minHeight: drawsBorder && style.height == nil ? 32 : nil)
+                .frame(minWidth: style.minWidth)
                 .frame(width: style.width, height: style.height)
                 .foregroundStyle(foreground)
                 .background(background, in: shape)

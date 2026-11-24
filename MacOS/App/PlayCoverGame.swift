@@ -37,6 +37,7 @@ enum PlayCoverGame {
         let width: CGFloat
         let height: CGFloat
         let target: WindowTarget
+        private let configuration: SCStreamConfiguration
         var windowID: CGWindowID { target.id }
 
         @MainActor fileprivate init(window: SCWindow, owner: SCRunningApplication) {
@@ -45,16 +46,17 @@ enum PlayCoverGame {
             width = filter.contentRect.width * CGFloat(filter.pointPixelScale)
             height = filter.contentRect.height * CGFloat(filter.pointPixelScale)
             target = WindowTarget(window: window, owner: owner)
-        }
-
-        /// 捕获原始像素，隐藏鼠标指针与系统窗影。
-        @MainActor func screenshot() async throws -> CGImage {
             let config = SCStreamConfiguration()
             config.width = Int(width.rounded())
             config.height = Int(height.rounded())
             config.ignoreShadowsSingleWindow = true
             config.showsCursor = false
-            return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+            configuration = config
+        }
+
+        /// 复用尺寸与过滤配置捕获原始像素，隐藏鼠标指针与系统窗影。
+        @MainActor func screenshot() async throws -> CGImage {
+            try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
         }
     }
 
@@ -152,6 +154,16 @@ enum PlayCoverGame {
                 throw CaptureUnavailable()
             }
             try Task.checkCancellation()
+            return try await capture(source: source)
+        } catch let error as SCStreamError where [.noWindowList, .noDisplayList, .noCaptureSource,
+                                                   .failedApplicationConnectionInterrupted].contains(error.code) {
+            throw CaptureUnavailable()
+        }
+    }
+
+    /// 复用已解析的窗口过滤器，避免自动拾取每帧重新枚举全系统窗口。
+    static func capture(source: WindowSource) async throws -> CGImage {
+        do {
             return try await source.screenshot()
         } catch let error as SCStreamError where [.noWindowList, .noDisplayList, .noCaptureSource,
                                                    .failedApplicationConnectionInterrupted].contains(error.code) {

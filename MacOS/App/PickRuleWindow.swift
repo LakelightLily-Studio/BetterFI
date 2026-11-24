@@ -46,13 +46,17 @@ struct PickRuleWindow: View {
             let height: CGFloat = 640
             VStack(spacing: 0) {
                 FluentTitleBar(source: nil, bridge: window, displayTitle: purpose.title)
-                XamlControl(node: document, presentation: XamlPresentation(
-                    page: purpose.documentName,
-                    resources: resources,
-                    theme: theme,
-                    session: session
-                ))
+                ZStack(alignment: .topLeading) {
+                    theme.mica
+                    XamlControl(node: document, presentation: XamlPresentation(
+                        page: purpose.documentName,
+                        resources: resources,
+                        theme: theme,
+                        session: session
+                    ))
+                }
                 .frame(width: width, height: max(320, height - 48))
+                .clipped()
             }
             .frame(width: width, height: height)
             .font(fluentFont())

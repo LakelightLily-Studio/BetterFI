@@ -10,6 +10,7 @@ struct BetterGIMac: App {
     init() {
         FluentTheme.registerFonts()
         FluentFocusMonitor.install()
+        FluentContextMenuCenter.shared.installMonitor()
     }
 
     var body: some Scene {

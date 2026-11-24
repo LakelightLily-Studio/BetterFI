@@ -57,6 +57,11 @@ struct FluentContextMenuTester: View {
                     Text("最近执行：\(lastAction)")
                         .font(fluentFont(12))
                         .foregroundStyle(theme.tertiary)
+
+                    Button("直接弹出测试菜单（绕过右键）") {
+                        FluentContextMenuCenter.shared.presentGlobalSample()
+                    }
+                    .buttonStyle(FluentButtonStyle())
                 }
                 .padding(20)
             }

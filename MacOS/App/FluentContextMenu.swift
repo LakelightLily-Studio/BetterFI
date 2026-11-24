@@ -45,7 +45,9 @@ final class FluentContextMenuCenter: ObservableObject {
         weak var view: FluentContextMenuRegion.RegionView?
     }
 
-    private init() {}
+    private init() {
+        installMonitor()
+    }
 
     func register(_ view: FluentContextMenuRegion.RegionView) {
         regions.removeAll { $0.view == nil }
@@ -70,6 +72,12 @@ final class FluentContextMenuCenter: ObservableObject {
     func close() {
         withAnimation(nil) { presentation = nil }
         menuBounds = nil
+    }
+
+    /// 诊断用：绕过鼠标事件，直接在主窗口中央弹出全局测试菜单。
+    func presentGlobalSample() {
+        guard rootFrame.width > 0 else { return }
+        present(globalEntries(), at: CGPoint(x: rootFrame.midX, y: rootFrame.midY))
     }
 
     private func present(_ entries: [FluentContextMenuEntry], at point: CGPoint) {
@@ -97,7 +105,7 @@ final class FluentContextMenuCenter: ObservableObject {
         return min(340, width)
     }
 
-    private func installMonitor() {
+    func installMonitor() {
         guard !installed else { return }
         installed = true
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown, .keyDown]) { event in
@@ -300,6 +308,9 @@ struct FluentContextMenuHost: View {
             }
         }
         .allowsHitTesting(center.presentation != nil)
+        .onAppear {
+            center.installMonitor()
+        }
     }
 }
 

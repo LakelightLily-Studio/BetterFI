@@ -98,7 +98,7 @@ extension XamlControl {
         let outerPadding = options["Padding"].map(resources.insets) ?? padding
         let expanded = expandable ? session.expanded(presentation.key(node),
             default: presentation.isTrue(presentation.raw(options["IsExpanded"]))) : nil
-        let fill = resources.color(options["Background"] ?? "{DynamicResource CardBackground}") ?? theme.card
+        let fill = FluentCardBackground.usesDefaultBrush(options["Background"]) ? nil : resources.color(options["Background"])
         let outline = resources.color(options["BorderBrush"] ?? "{DynamicResource CardBorderBrush}") ?? theme.stroke
         let lineWidth = resources.number(options["BorderThickness"]) ?? 1
         let radius = resources.number(options["CornerRadius"] ?? "{DynamicResource ControlCornerRadius}") ?? 6
@@ -121,6 +121,7 @@ extension XamlControl {
             FluentCardAction(insets: outerPadding,
                              hasIcon: cardIcon != nil || options["Icon"] != nil,
                              showsChevron: options["IsChevronVisible"] != "False",
+                             fill: fill,
                              action: session.action(XamlElement.binding(options["Command"]), page: page)) {
                 icon(options["Icon"], property: cardIcon, size: 24)
             } content: {

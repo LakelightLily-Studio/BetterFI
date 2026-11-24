@@ -11,6 +11,7 @@ struct FluentButtonStyle: ButtonStyle {
     var width: CGFloat? = nil
     var height: CGFloat? = nil
     var showsDisabledAccent = false
+    var cardFill: Color? = nil
 
     func makeBody(configuration: Configuration) -> some View {
         Surface(configuration: configuration, style: self)
@@ -39,7 +40,19 @@ struct FluentButtonStyle: ButtonStyle {
                 .frame(minWidth: style.minWidth)
                 .frame(width: style.width, height: style.height)
                 .foregroundStyle(foreground)
-                .background(background, in: shape)
+                .background {
+                    if style.appearance == .card && style.cardFill == nil {
+                        FluentCardBackground(theme: theme, hovered: isEnabled && hovered)
+                            .clipShape(shape)
+                            .overlay {
+                                if configuration.isPressed {
+                                    shape.fill(theme.pressed).allowsHitTesting(false)
+                                }
+                            }
+                    } else {
+                        shape.fill(background)
+                    }
+                }
                 .overlay {
                     if isFocused {
                         FluentFocusBorder(shape: shape, color: theme.keyboardFocus, lineWidth: 1)
@@ -102,7 +115,7 @@ struct FluentButtonStyle: ButtonStyle {
                 if style.selected { return theme.accent.opacity(0.08) }
                 return configuration.isPressed ? theme.controlPressed : hovered ? theme.controlHover : theme.card
             case .card:
-                return configuration.isPressed ? theme.controlPressed : hovered ? theme.controlHover : theme.card
+                return configuration.isPressed ? theme.controlPressed : hovered ? theme.controlHover : style.cardFill ?? theme.card
             case .chrome: return hovered ? theme.captionHover : .clear
             case .navigation: return configuration.isPressed ? theme.pressed : hovered || style.selected ? theme.hover : .clear
             }

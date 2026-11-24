@@ -76,13 +76,18 @@ struct XamlControl: View {
         let ownsSurface = options["GroupName"] == "AutoPickMode" ||
             ["CardControl", "CardExpander", "Expander", "CardAction", "Card", "GroupBox"].contains(node.name)
         let background = ownsSurface || node.name == "GridSplitter" ? nil : resources.color(options["Background"])
+        let usesCardBackground = node.name == "Border" && FluentCardBackground.usesDefaultBrush(options["Background"])
         let stroke = ownsSurface ? nil : resources.color(options["BorderBrush"])
         let borders = resources.insets(options["BorderThickness"])
         let rawEnabled = presentation.raw(options["IsEnabled"])
         let view = view
             .foregroundStyle(foreground ?? theme.text)
             .background {
-                if let background { shape.fill(background) }
+                if usesCardBackground {
+                    FluentCardBackground(theme: theme).clipShape(shape)
+                } else if let background {
+                    shape.fill(background)
+                }
                 if let brush = node.property("Background")?.content.first, brush.name == "ImageBrush" {
                     imageBrush(brush).clipShape(shape)
                 }

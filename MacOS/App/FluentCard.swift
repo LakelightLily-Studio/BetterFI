@@ -5,7 +5,7 @@ struct FluentCard<Icon: View, Header: View, BodyContent: View>: View {
     let expanded: Binding<Bool>?
     let hasIcon: Bool
     let contentPadding: EdgeInsets
-    let fill: Color
+    let fill: Color?
     let outline: Color
     let lineWidth: CGFloat
     let cornerRadius: CGFloat
@@ -17,6 +17,7 @@ struct FluentCard<Icon: View, Header: View, BodyContent: View>: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .circular)
@@ -45,11 +46,16 @@ struct FluentCard<Icon: View, Header: View, BodyContent: View>: View {
                 contents
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(contentPadding)
-                    .background(isEnabled ? fill : disabledFill)
                     .transition(.opacity.combined(with: .offset(y: -4)))
             }
         }
-        .background(isEnabled ? fill : disabledFill)
+        .background {
+            if let fill {
+                isEnabled ? fill : disabledFill
+            } else {
+                FluentCardBackground(theme: FluentTheme(dark: colorScheme == .dark))
+            }
+        }
         .clipShape(shape)
         .overlay {
             shape.strokeBorder(isEnabled ? outline : disabledOutline, lineWidth: lineWidth)
@@ -67,7 +73,7 @@ struct FluentCard<Icon: View, Header: View, BodyContent: View>: View {
 /// Card 控件没有标题行，内容整体按 14×16 内边距铺在单层描边内。
 struct FluentSimpleCard<Content: View>: View {
     let padding: EdgeInsets
-    let fill: Color
+    let fill: Color?
     let outline: Color
     let lineWidth: CGFloat
     let cornerRadius: CGFloat
@@ -76,13 +82,20 @@ struct FluentSimpleCard<Content: View>: View {
     @ViewBuilder var content: Content
 
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .circular)
         content
             .padding(padding)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .background(isEnabled ? fill : disabledFill)
+            .background {
+                if let fill {
+                    isEnabled ? fill : disabledFill
+                } else {
+                    FluentCardBackground(theme: FluentTheme(dark: colorScheme == .dark))
+                }
+            }
             .clipShape(shape)
             .overlay {
                 shape.strokeBorder(isEnabled ? outline : disabledOutline, lineWidth: lineWidth)
@@ -96,6 +109,7 @@ struct FluentCardAction<Icon: View, Content: View>: View {
     let insets: EdgeInsets
     let hasIcon: Bool
     let showsChevron: Bool
+    let fill: Color?
     let action: (() -> Void)?
     @ViewBuilder var icon: Icon
     @ViewBuilder var content: Content
@@ -112,7 +126,7 @@ struct FluentCardAction<Icon: View, Content: View>: View {
                 }
             }
         }
-        .buttonStyle(FluentButtonStyle(appearance: .card, insets: insets))
+        .buttonStyle(FluentButtonStyle(appearance: .card, insets: insets, cardFill: fill))
         .disabled(action == nil)
     }
 }

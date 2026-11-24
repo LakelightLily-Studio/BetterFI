@@ -32,6 +32,7 @@ struct CapturePreviewWindow: View {
                         ProgressView("正在捕获画面…")
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if let errorMessage {
                     Text(errorMessage).foregroundStyle(theme.secondary)
                 }

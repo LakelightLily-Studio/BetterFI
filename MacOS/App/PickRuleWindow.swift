@@ -2,7 +2,8 @@ import SwiftUI
 
 /// 黑名单和白名单规则使用原版 XAML 内容，但作为独立 Fluent 窗口显示。
 struct PickRuleWindow: View {
-    enum Purpose: String, Codable, Hashable {
+    @MainActor
+    enum Purpose: String {
         case blacklist
         case whitelist
 
@@ -17,13 +18,17 @@ struct PickRuleWindow: View {
         var documentName: String {
             self == .blacklist ? "AutoPickBlacklistConfigWindow" : "AutoPickWhitelistConfigWindow"
         }
+
+        var sceneID: String { "pick-rule-\(rawValue)" }
+
+        var document: XamlElement? { WindowsViews.document("View/Windows/\(documentName)") }
+
+        var width: CGFloat { CGFloat(Double(document?["Width"] ?? "") ?? 500) }
+
+        var height: CGFloat { CGFloat(Double(document?["Height"] ?? "") ?? 640) }
     }
 
-    static let sceneID = "pick-rule-window"
-
     let purpose: Purpose
-    let model: GameProbeModel
-
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.colorScheme) private var colorScheme
     @State private var window = FluentWindowBridge()
@@ -31,34 +36,26 @@ struct PickRuleWindow: View {
 
     init(purpose: Purpose, model: GameProbeModel) {
         self.purpose = purpose
-        self.model = model
-        let session = WindowsUISession(model: model, openCapturePicker: { _ in })
-        session.preparePickRules(purpose.mode)
-        _session = State(initialValue: session)
+        _session = State(initialValue: WindowsUISession(model: model, openCapturePicker: { _ in }))
     }
 
     var body: some View {
         let theme = FluentTheme(dark: colorScheme == .dark)
-        let path = "View/Windows/\(purpose.documentName)"
-        if let document = WindowsViews.document(path) {
+        if let document = purpose.document, let body = document.content.first {
             let resources = XamlResources(document: document, theme: theme)
-            let width: CGFloat = purpose == .blacklist ? 820 : 500
-            let height: CGFloat = 640
             VStack(spacing: 0) {
                 FluentTitleBar(source: nil, bridge: window, displayTitle: purpose.title)
-                ZStack(alignment: .topLeading) {
-                    theme.mica
-                    XamlControl(node: document, presentation: XamlPresentation(
-                        page: purpose.documentName,
-                        resources: resources,
-                        theme: theme,
-                        session: session
-                    ))
-                }
-                .frame(width: width, height: max(320, height - 48))
-                .clipped()
+                XamlControl(node: body, presentation: XamlPresentation(
+                    page: purpose.documentName,
+                    resources: resources,
+                    theme: theme,
+                    session: session
+                ))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(theme.mica)
             }
-            .frame(width: width, height: height)
+            .frame(minWidth: resources.number(document["MinWidth"]) ?? 400,
+                   minHeight: resources.number(document["MinHeight"]) ?? 400)
             .font(fluentFont())
             .foregroundStyle(theme.text)
             .buttonStyle(FluentButtonStyle())
@@ -71,8 +68,11 @@ struct PickRuleWindow: View {
             }
             .ignoresSafeArea(.container, edges: .top)
             .onAppear {
+                session.preparePickRules(purpose.mode)
+                let dismiss = dismissWindow
+                let sceneID = purpose.sceneID
                 session.closePickRules = {
-                    dismissWindow(id: Self.sceneID, value: purpose)
+                    dismiss(id: sceneID)
                 }
             }
         } else {

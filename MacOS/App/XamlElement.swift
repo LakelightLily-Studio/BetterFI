@@ -308,8 +308,6 @@ enum WindowsViews {
 
     /// 独立规则窗口使用自绘标题栏，并把底部按钮固定为原版尺寸。
     private static func adaptPickRuleWindow(in document: XamlElement) {
-        document.attributes.removeValue(forKey: "Width")
-        document.attributes.removeValue(forKey: "Height")
         updateDescendants(in: document) { element in
             if element.name == "TitleBar" {
                 return element.updating(["Visibility": "Collapsed"])

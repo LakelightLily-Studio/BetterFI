@@ -23,12 +23,13 @@ struct BetterGIMac: App {
                 },
                 openPickRules: { mode in
                     let purpose: PickRuleWindow.Purpose = mode == .blacklist ? .blacklist : .whitelist
-                    openWindow(id: PickRuleWindow.sceneID, value: purpose)
+                    openWindow(id: purpose.sceneID)
                 }
             )
             .onDisappear(perform: model.stopCapture)
         }
         .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentMinSize)
         .defaultSize(width: CGFloat(Double(mainWindow?["Width"] ?? "") ?? 1050),
                      height: CGFloat(Double(mainWindow?["Height"] ?? "") ?? 700))
         .commands {
@@ -44,7 +45,8 @@ struct BetterGIMac: App {
                 .toggleStyle(FluentToggleStyle())
                 .font(fluentFont())
         }
-        .windowResizability(.contentSize)
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 420, height: 480)
 
         WindowGroup("选择捕获窗口", id: CaptureWindowPicker.sceneID, for: CaptureWindowPicker.Purpose.self) { $purpose in
             if let purpose {
@@ -55,18 +57,12 @@ struct BetterGIMac: App {
             }
         }
         .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentMinSize)
         .defaultSize(width: 620, height: 410)
         .commandsRemoved()
 
-        WindowGroup("配置规则", id: PickRuleWindow.sceneID, for: PickRuleWindow.Purpose.self) { $purpose in
-            if let purpose {
-                PickRuleWindow(purpose: purpose, model: model)
-            }
-        }
-        .windowStyle(.hiddenTitleBar)
-        .windowResizability(.contentSize)
-        .defaultSize(width: 820, height: 640)
-        .commandsRemoved()
+        pickRuleScene(.blacklist)
+        pickRuleScene(.whitelist)
 
         Window("测试图像捕获", id: CapturePreviewWindow.sceneID) {
             if let capturePreview {
@@ -76,6 +72,7 @@ struct BetterGIMac: App {
             }
         }
         .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentMinSize)
         .defaultSize(width: 700, height: 450)
         .commandsRemoved()
 
@@ -103,5 +100,16 @@ struct BetterGIMac: App {
             Button("停止当前任务", action: model.cancel)
                 .disabled(!model.isBusy && !model.maps.isRecording)
         }
+    }
+
+    /// 配置窗口各自记住初次打开的尺寸和调整后的大小。
+    private func pickRuleScene(_ purpose: PickRuleWindow.Purpose) -> some Scene {
+        Window(purpose.title, id: purpose.sceneID) {
+            PickRuleWindow(purpose: purpose, model: model)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: purpose.width, height: purpose.height)
+        .commandsRemoved()
     }
 }

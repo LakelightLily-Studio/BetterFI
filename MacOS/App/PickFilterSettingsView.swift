@@ -56,6 +56,6 @@ struct PickFilterSettingsView: View {
         }
         .lineLimit(1...4)
         .padding(16)
-        .frame(width: 380)
+        .frame(minWidth: 380, minHeight: 260)
     }
 }

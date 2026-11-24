@@ -38,22 +38,26 @@ actor PickPromptRecognizer {
                   (1.25...3.6).contains(Double(image.width) / Double(image.height)) else {
                 throw failure("游戏画面尺寸超出识别范围。")
             }
-            var pixels = Data(count: width * height)
-            try pixels.withUnsafeMutableBytes { buffer in
-                guard let context = CGContext(data: buffer.baseAddress, width: width, height: height,
-                                              bitsPerComponent: 8, bytesPerRow: width,
+            // 与识别进程约定只传画面中右部，覆盖提示、保护图标和动画采样区域。
+            let left = width / 2
+            let top = height / 4
+            let cropWidth = min(width - left, (height * 2 + 2) / 3)
+            let cropHeight = height - 2 * top
+            let headerSize = 2 * MemoryLayout<UInt32>.size
+            var request = Data(count: headerSize + cropWidth * cropHeight)
+            try request.withUnsafeMutableBytes { buffer in
+                buffer.storeBytes(of: UInt32(width).littleEndian, as: UInt32.self)
+                buffer.storeBytes(of: UInt32(height).littleEndian, toByteOffset: MemoryLayout<UInt32>.size, as: UInt32.self)
+                guard let context = CGContext(data: buffer.baseAddress?.advanced(by: headerSize),
+                                              width: cropWidth, height: cropHeight,
+                                              bitsPerComponent: 8, bytesPerRow: cropWidth,
                                               space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else {
                     throw failure("无法转换游戏画面。")
                 }
                 context.interpolationQuality = .medium
-                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                let bottom = height - top - cropHeight
+                context.draw(image, in: CGRect(x: -left, y: -bottom, width: width, height: height))
             }
-            var request = Data()
-            for dimension in [width, height] {
-                var value = UInt32(dimension).littleEndian
-                withUnsafeBytes(of: &value) { request.append(contentsOf: $0) }
-            }
-            request.append(pixels)
             let clock = ContinuousClock()
             let deadline = clock.now + .seconds(3)
             guard let input, let output else { throw failure("识别进程未启动。") }
@@ -76,7 +80,7 @@ actor PickPromptRecognizer {
                 if count > 0 { response.append(contentsOf: buffer.prefix(count)) }
                 else if count == 0 { throw failure("识别进程已退出。") }
                 else if errno != EAGAIN && errno != EINTR { throw failure("读取识别结果失败。") }
-                else { try await Task.sleep(for: .milliseconds(2)) }
+                else { try await Task.sleep(for: .milliseconds(1)) }
                 guard response.count <= 4096 else { throw failure("识别结果格式异常。") }
             }
             let prompt = try JSONDecoder().decode(PickPrompt.self, from: response)
@@ -100,7 +104,7 @@ actor PickPromptRecognizer {
         let input = Pipe()
         let output = Pipe()
         worker.executableURL = resources.appending(path: "Recognition/BetterGI.Mac.Recognition")
-        worker.arguments = ["--stream", template.path]
+        worker.arguments = ["--region-stream", template.path]
         worker.standardInput = input
         worker.standardOutput = output
         worker.standardError = FileHandle.nullDevice

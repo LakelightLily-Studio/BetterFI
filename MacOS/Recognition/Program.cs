@@ -1,7 +1,6 @@
 using System.Text.Json;
 using BetterGI.Mac.Recognition;
 using System.Buffers.Binary;
-using System.Runtime.InteropServices;
 using BetterGenshinImpact.Core.Recognition.OpenCv.TemplateMatch;
 using OpenCvSharp;
 
@@ -16,8 +15,9 @@ try
         return 0;
     }
 
-    if (args is ["--stream", var streamTemplatePath])
+    if (args is ["--stream" or "--region-stream", var streamTemplatePath])
     {
+        var cropped = args[0] == "--region-stream";
         using var streamTemplate = LoadGrayImage(streamTemplatePath);
         var assetDirectory = Path.GetDirectoryName(streamTemplatePath) ?? ".";
         using var settingsTemplate = LoadOptionalGrayImage(Path.Combine(assetDirectory, "icon_settings.png"));
@@ -39,13 +39,21 @@ try
             if (width is < 800 or > 3888 || height is < 450 or > 1080)
                 throw new ArgumentException("识别帧尺寸超出允许范围。");
 
-            var length = checked(width * height);
+            // 区域协议的帧头仍给出完整的缩放后尺寸，像素只覆盖提示和图标搜索区。
+            var left = cropped ? width / 2 : 0;
+            var top = cropped ? height / 4 : 0;
+            var cropWidth = cropped ? Math.Min(width - left, (height * 2 + 2) / 3) : width;
+            var cropHeight = height - 2 * top;
+            var length = checked(cropWidth * cropHeight);
             if (pixels.Length != length)
                 pixels = new byte[length];
             input.ReadExactly(pixels);
-            using var image = new Mat(height, width, MatType.CV_8UC1);
-            Marshal.Copy(pixels, 0, image.Data, length);
-            Console.WriteLine(JsonSerializer.Serialize(MatchPrompt(image, streamTemplate, settingsTemplate, chatTemplate), options));
+            using var image = Mat.FromPixelData(cropHeight, cropWidth, MatType.CV_8UC1, pixels);
+            var match = cropped
+                ? MatchPromptRegion(image, new Size(width, height), new Point(left, top), 1, 1,
+                    streamTemplate, settingsTemplate, chatTemplate)
+                : MatchPrompt(image, streamTemplate, settingsTemplate, chatTemplate);
+            Console.WriteLine(JsonSerializer.Serialize(match, options));
             Console.Out.Flush();
         }
     }
@@ -152,15 +160,25 @@ static PromptMatch MatchPrompt(Mat screenshot, Mat template, Mat? settingsTempla
     if (screenshot.Width < 800 || screenshot.Height < 450 || aspect is < 1.249 or > 3.601)
         throw new ArgumentException($"游戏画面尺寸超出识别范围：{screenshot.Width} × {screenshot.Height}。");
 
-    using var referenceFrame = new Mat();
     var resize = Math.Min(1080d / screenshot.Height, 1);
     var size = new Size((int)Math.Round(screenshot.Width * resize), (int)Math.Round(screenshot.Height * resize));
-    Cv2.Resize(screenshot, referenceFrame, size, interpolation: InterpolationFlags.Area);
+    if (resize == 1)
+        return MatchPromptRegion(screenshot, size, default, 1, 1, template, settingsTemplate, chatTemplate);
 
-    var scale = referenceFrame.Height / 1080d;
-    var region = new Rect((int)(referenceFrame.Width / 2d + 105 * scale), (int)(315 * scale),
+    using var referenceFrame = new Mat();
+    Cv2.Resize(screenshot, referenceFrame, size, interpolation: InterpolationFlags.Area);
+    return MatchPromptRegion(referenceFrame, size, default, screenshot.Width / (double)size.Width,
+        screenshot.Height / (double)size.Height, template, settingsTemplate, chatTemplate);
+}
+
+/// <summary>用局部灰度图匹配提示，并将局部坐标换算回完整截图坐标。</summary>
+static PromptMatch MatchPromptRegion(Mat frame, Size referenceSize, Point origin, double imageScaleX,
+    double imageScaleY, Mat template, Mat? settingsTemplate, Mat? chatTemplate)
+{
+    var scale = referenceSize.Height / 1080d;
+    var region = new Rect((int)(referenceSize.Width / 2d + 105 * scale) - origin.X, (int)(315 * scale) - origin.Y,
         (int)(110 * scale), (int)(460 * scale));
-    using var searchArea = new Mat(referenceFrame, region);
+    using var searchArea = new Mat(frame, region);
     var position = default(Point);
     var score = double.NegativeInfinity;
     var promptHeight = 0;
@@ -179,13 +197,11 @@ static PromptMatch MatchPrompt(Mat screenshot, Mat template, Mat? settingsTempla
     var confidence = double.IsFinite(score) ? Math.Clamp(score, -1, 1) : 0;
     var detected = confidence >= 0.8;
     var promptPoint = position + region.Location;
-    var transitioning = detected && IsPickListTransitioning(referenceFrame, promptPoint, scale);
-    var excludedIcon = detected && HasNonPickIcon(referenceFrame, promptPoint, promptHeight,
+    var transitioning = detected && IsPickListTransitioning(frame, promptPoint, scale);
+    var excludedIcon = detected && HasNonPickIcon(frame, promptPoint, promptHeight,
         scale, settingsTemplate, chatTemplate);
-    var imageScaleX = screenshot.Width / (double)size.Width;
-    var imageScaleY = screenshot.Height / (double)size.Height;
-    var promptX = position.X + region.X;
-    var promptY = position.Y + region.Y;
+    var promptX = promptPoint.X + origin.X;
+    var promptY = promptPoint.Y + origin.Y;
     var textX = promptX + 96 * scale;
     var textWidth = 304 * scale;
     return new PromptMatch(detected, confidence,

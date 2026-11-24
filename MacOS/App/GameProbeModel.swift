@@ -354,9 +354,11 @@ final class GameProbeModel {
                 } else if match.detected {
                     do {
                         let decision = try await self.evaluatePick(match: match)
-                        guard decision.shouldPick else {
+                        if !decision.shouldPick {
                             self.status = decision.reason
-                            try await Task.sleep(for: .milliseconds(200))
+                            // 跳过当前目标后按正常节奏复查，避免走向下一个物品时额外等 200 ms。
+                            let remaining = Duration.milliseconds(self.triggerInterval) - (clock.now - capturedAt)
+                            if remaining > .zero { try await Task.sleep(for: remaining) }
                             continue
                         }
                         let sent = try await PickFrameRunner.run(prompt: match, sinceLastInput: sinceLastInput,

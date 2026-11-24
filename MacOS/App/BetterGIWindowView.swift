@@ -7,9 +7,7 @@ struct BetterGIWindowView: View {
     @State private var selection = "HomePage"
     @State private var window = FluentWindowBridge()
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorSchemeContrast) private var contrast
 
     init(model: GameProbeModel, openCapturePicker: @escaping (CaptureWindowPicker.Purpose) -> Void,
          openPickRules: @escaping (PickNameFilter.Mode) -> Void) {
@@ -25,8 +23,7 @@ struct BetterGIWindowView: View {
     var body: some View {
         let source = WindowsViews.document("View/MainWindow")
         let theme = FluentTheme(dark: colorScheme == .dark)
-        let chromeTint = Color(nsColor: .windowBackgroundColor)
-        let contentBackground = Color(nsColor: .windowBackgroundColor)
+        let contentShape = UnevenRoundedRectangle(topLeadingRadius: 8)
         @Bindable var session = session
 
         VStack(spacing: 0) {
@@ -38,26 +35,19 @@ struct BetterGIWindowView: View {
                 WindowsPageView(name: selection, theme: theme, session: session)
                     .id(selection)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(contentBackground, in: UnevenRoundedRectangle(topLeadingRadius: 8))
-                    .clipShape(UnevenRoundedRectangle(topLeadingRadius: 8))
+                    .background {
+                        FluentWindowMaterial(role: .content).clipShape(contentShape)
+                    }
+                    .clipShape(contentShape)
                     .overlay {
-                        UnevenRoundedRectangle(topLeadingRadius: 8)
-                            .strokeBorder(theme.stroke, lineWidth: 1)
+                        contentShape.strokeBorder(theme.stroke, lineWidth: 1)
                             .allowsHitTesting(false)
                     }
             }
         }
         .font(fluentFont())
         .foregroundStyle(theme.text)
-        .background {
-            if reduceTransparency || contrast == .increased {
-                chromeTint
-            } else {
-                FluentWindowMaterial()
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
+        .background { FluentWindowMaterial() }
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 760, minHeight: 520)
         .background {

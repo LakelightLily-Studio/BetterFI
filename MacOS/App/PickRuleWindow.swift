@@ -52,7 +52,7 @@ struct PickRuleWindow: View {
                     session: session
                 ))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(theme.mica)
+                .background { FluentWindowMaterial(role: .content) }
             }
             .frame(minWidth: resources.number(document["MinWidth"]) ?? 400,
                    minHeight: resources.number(document["MinHeight"]) ?? 400)
@@ -61,11 +61,7 @@ struct PickRuleWindow: View {
             .buttonStyle(FluentButtonStyle())
             .toggleStyle(FluentToggleStyle())
             .textFieldStyle(.plain)
-            .background {
-                FluentWindowMaterial()
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
+            .background { FluentWindowMaterial() }
             .ignoresSafeArea(.container, edges: .top)
             .onAppear {
                 session.preparePickRules(purpose.mode)

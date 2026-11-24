@@ -48,16 +48,13 @@ struct CapturePreviewWindow: View {
             }
             .padding(16)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background { FluentWindowMaterial(role: .content) }
         }
         .frame(minWidth: 460, minHeight: 340)
         .font(fluentFont())
         .foregroundStyle(theme.text)
         .buttonStyle(FluentButtonStyle())
-        .background {
-            FluentWindowMaterial()
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
+        .background { FluentWindowMaterial() }
         .ignoresSafeArea(.container, edges: .top)
         .task { await capturePreview() }
     }

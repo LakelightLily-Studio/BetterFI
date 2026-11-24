@@ -27,6 +27,8 @@ final class GameProbeModel {
     private static let captureStartWarningText = "请先启动原神或指定原神窗口！"
     private static let genshinDetectionWarningText = "未检测到原神.app！"
     private(set) var toast: Toast?
+    /// 菜单栏诊断入口：在主窗口显示 Fluent 右键菜单测试面板。
+    var showsFluentMenuTester = false
     private var captureConnection: (window: PlayCoverGame.WindowTarget, app: NSRunningApplication)?
     private var gameCaptureSource: PlayCoverGame.WindowSource?
     var captureStarted: Bool { captureConnection != nil }

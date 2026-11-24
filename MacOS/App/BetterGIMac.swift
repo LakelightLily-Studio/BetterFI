@@ -93,6 +93,11 @@ struct BetterGIMac: App {
                 openWindow(id: "pick-filter")
                 NSApp.activate()
             }
+            Button("测试 Fluent 右键菜单") {
+                model.showsFluentMenuTester = true
+                openWindow(id: "game-probe")
+                NSApp.activate()
+            }
             Divider()
             Button("停止当前任务", action: model.cancel)
                 .disabled(!model.isBusy && !model.maps.isRecording)

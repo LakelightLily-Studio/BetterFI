@@ -50,10 +50,11 @@ final class WindowsUISession {
         switch binding {
         case "IsTriggerButtonChecked", "TaskDispatcherEnabled": return String(model.captureStarted)
         case "CanManuallyAttachCapture": return String(!model.captureStarted && !model.isBusy)
-        case "Config.AutoPickConfig.Enabled": return String(model.isAutoPicking)
+        case "Config.AutoPickConfig.Enabled": return String(model.autoPickEnabled)
         case "Config.AutoPickConfig.OcrEngine", "InferenceRuntimeStatusText": return "Apple Vision"
         case "Config.CaptureMode", "Config.GameCaptureConfig.CaptureMode": return "ScreenCaptureKit"
-        case "Config.AutoPickConfig.PickKey": return "F"
+        case "Config.AutoPickConfig.PickKey": return model.autoPickKey
+        case "GameAvailabilityText": return model.gameAvailabilityText
         case "Config.TriggerInterval": return String(model.triggerInterval)
         case "Config.GenshinStartConfig.LinkedStartEnabled": return String(model.linkedStartEnabled)
         case "GenshinInstallStatusText": return model.genshinInstallStatusText
@@ -103,10 +104,7 @@ final class WindowsUISession {
         case "Config.GenshinStartConfig.LinkedStartEnabled":
             return Binding(get: { self.model.linkedStartEnabled }, set: { self.model.linkedStartEnabled = $0 })
         case "Config.AutoPickConfig.Enabled":
-            return Binding(get: { self.model.isAutoPicking }, set: { enabled in
-                if enabled, !self.model.isBusy { self.model.startAutoPick() }
-                if !enabled, self.model.isAutoPicking { self.model.cancel() }
-            })
+            return Binding(get: { self.model.autoPickEnabled }, set: self.model.setAutoPickEnabled)
         case "PickEnabled": return Binding(get: { self.pickDraft.pickEnabled }, set: { self.pickDraft.pickEnabled = $0 })
         case "DoNotPickEnabled": return Binding(get: { self.pickDraft.excludeEnabled }, set: { self.pickDraft.excludeEnabled = $0 })
         default: return nil

@@ -7,6 +7,13 @@ import UniformTypeIdentifiers
 @MainActor
 @Observable
 final class GameProbeModel {
+    /// 截图器后台检测到的游戏运行状态。
+    enum GameAvailability: String {
+        case notRunning
+        case windowUnavailable
+        case ready
+    }
+
     /// 主窗口右下角显示的可关闭提示。
     struct Toast: Identifiable {
         let id = UUID()
@@ -26,6 +33,9 @@ final class GameProbeModel {
     private(set) var triggerInterval = 50
     private static let triggerIntervalKey = "RealtimeTriggerIntervalMilliseconds"
     private static let linkedStartEnabledKey = "LinkedStartGenshinEnabled"
+    private static let autoPickEnabledKey = "AutoPickEnabled"
+    private static let autoPickKeyKey = "AutoPickKey"
+    static let autoPickKeys = ["F", "E", "G"]
     private static let genshinInstallModeKey = "GenshinInstallMode"
     private static let genshinCustomInstallPathKey = "GenshinCustomInstallationPath"
     private static let legacyGenshinInstallPathKey = "GenshinInstallationPath"
@@ -42,6 +52,11 @@ final class GameProbeModel {
     var linkedStartEnabled = false {
         didSet { UserDefaults.standard.set(linkedStartEnabled, forKey: Self.linkedStartEnabledKey) }
     }
+    /// 自动拾取开关持久化状态。与当前是否已取得前台运行槽分开保存。
+    private(set) var autoPickEnabled = false
+    /// 当前用于提示识别和投递输入的拾取键。
+    private(set) var autoPickKey = "F"
+    private(set) var gameAvailability = GameAvailability.notRunning
     private(set) var isAutoPicking = false
     /// 千音雅集占用当前任务槽时，页面可以直接停止演奏。
     private(set) var isMusicPlaying = false
@@ -88,6 +103,8 @@ final class GameProbeModel {
         didSet { scheduleFilterSave() }
     }
     private var operation: Task<Void, Never>?
+    @ObservationIgnored private var gameAvailabilityTask: Task<Void, Never>?
+    @ObservationIgnored private var autoPickRestorePending = false
     /// 输入停止 300 ms 后落盘，避免连续按键触发大量磁盘写入。
     @ObservationIgnored private var filterSaveTask: Task<Void, Never>?
     private let recognizer = PickPromptRecognizer()
@@ -100,6 +117,11 @@ final class GameProbeModel {
         let savedInterval = UserDefaults.standard.integer(forKey: Self.triggerIntervalKey)
         if (1...Int(Int32.max)).contains(savedInterval) { triggerInterval = savedInterval }
         linkedStartEnabled = UserDefaults.standard.bool(forKey: Self.linkedStartEnabledKey)
+        let storedAutoPickEnabled = UserDefaults.standard.bool(forKey: Self.autoPickEnabledKey)
+        autoPickEnabled = storedAutoPickEnabled
+        autoPickRestorePending = storedAutoPickEnabled
+        let storedPickKey = UserDefaults.standard.string(forKey: Self.autoPickKeyKey) ?? "F"
+        autoPickKey = Self.autoPickKeys.contains(storedPickKey) ? storedPickKey : "F"
         loadGenshinInstallSettings()
         refreshDetectedGenshinInstallPath()
         if let settings = PickFilterSettings.load() {
@@ -116,6 +138,7 @@ final class GameProbeModel {
             whitelistAllowedNames = settings.whitelistAllowedNames
         }
         Task { await itemNameRecognizer.warmUp() }
+        startGameAvailabilityMonitor()
     }
 
     func refreshPermissions() {
@@ -129,6 +152,35 @@ final class GameProbeModel {
         operation?.cancel()
         maps.stopRecording()
         saveFilterSettings()
+    }
+
+    var gameAvailabilityText: String {
+        switch gameAvailability {
+        case .notRunning: return "未检测到原神进程"
+        case .windowUnavailable: return "原神已启动，等待游戏窗口"
+        case .ready: return "已检测到原神和可捕获游戏窗口"
+        }
+    }
+
+    /// 更新用户选择的自动拾取运行状态。
+    func setAutoPickEnabled(_ enabled: Bool) {
+        autoPickEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.autoPickEnabledKey)
+        guard enabled else {
+            autoPickRestorePending = false
+            if isAutoPicking { cancel() }
+            return
+        }
+        autoPickRestorePending = true
+        resumePersistedAutoPickIfReady()
+    }
+
+    /// 只接受自带模板支持的 F、E、G，并持久化到下次启动。
+    func setAutoPickKey(_ key: String) {
+        let normalized = key.uppercased()
+        guard Self.autoPickKeys.contains(normalized) else { return }
+        autoPickKey = normalized
+        UserDefaults.standard.set(normalized, forKey: Self.autoPickKeyKey)
     }
 
     /// 保存可用的轮询间隔，保留自动拾取成功后的专用延时。
@@ -273,7 +325,6 @@ final class GameProbeModel {
             defer { self.isAutoPicking = false }
             let clock = ContinuousClock()
             var lastInput: ContinuousClock.Instant?
-            PlayCoverGame.requestForeground(app)
             while !app.isTerminated {
                 try Task.checkCancellation()
                 guard PlayCoverGame.isForeground(app) else {
@@ -309,7 +360,8 @@ final class GameProbeModel {
                                                                isForeground: {
                             clock.now - capturedAt <= .seconds(1) && PlayCoverGame.isForeground(app)
                         }) {
-                            try await PlayCoverGame.tap(kVK_ANSI_F, in: app, holdDuration: .milliseconds(10))
+                            try await PlayCoverGame.tap(self.autoPickKeyCode, in: app,
+                                                        holdDuration: .milliseconds(10))
                         }
                         if sent {
                             lastInput = clock.now
@@ -326,7 +378,7 @@ final class GameProbeModel {
                         throw error
                     }
                 } else {
-                    self.status = "自动拾取运行中，等待 F 提示。"
+                    self.status = "自动拾取运行中，等待 \(self.autoPickKey) 提示。"
                 }
                 let remaining = Duration.milliseconds(self.triggerInterval) - (clock.now - capturedAt)
                 if remaining > .zero { try await Task.sleep(for: remaining) }
@@ -334,6 +386,50 @@ final class GameProbeModel {
             self.hasGame = false
             self.status = "原神已退出，自动拾取已停止。"
         }
+    }
+
+    private var autoPickKeyCode: Int {
+        switch autoPickKey {
+        case "E": return kVK_ANSI_E
+        case "G": return kVK_ANSI_G
+        default: return kVK_ANSI_F
+        }
+    }
+
+    /// 后台检测原神进程与窗口，避免任务启动后才迟到发现游戏不可用。
+    private func startGameAvailabilityMonitor() {
+        gameAvailabilityTask?.cancel()
+        gameAvailabilityTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.refreshGameAvailability()
+                try? await Task.sleep(for: .milliseconds(750))
+            }
+        }
+    }
+
+    private func refreshGameAvailability() async {
+        guard let app = gameApplication else {
+            hasGame = false
+            gameAvailability = .notRunning
+            return
+        }
+        hasGame = true
+        do {
+            let source = try await PlayCoverGame.findWindow(processID: app.processIdentifier,
+                                                            windowID: captureConnection?.window.id)
+            gameAvailability = source == nil ? .windowUnavailable : .ready
+        } catch {
+            gameAvailability = .windowUnavailable
+        }
+        resumePersistedAutoPickIfReady()
+    }
+
+    private func resumePersistedAutoPickIfReady() {
+        guard autoPickEnabled, autoPickRestorePending,
+              gameAvailability == .ready, !isAutoPicking, operation == nil else { return }
+        autoPickRestorePending = false
+        startAutoPick()
     }
 
     /// 自动查找并连接原神主窗口。
@@ -480,7 +576,7 @@ final class GameProbeModel {
             let match = try await self.capturePrompt(in: app)
             let score = match.score.formatted(.percent.precision(.fractionLength(0)))
             guard match.detected else {
-                self.status = "未识别到 F 提示（最高匹配度 \(score)）。"
+                self.status = "未识别到 \(self.autoPickKey) 提示（最高匹配度 \(score)）。"
                 return
             }
             if let decision = self.nameFilter.decisionWithoutName(isExcludedIcon: match.isExcludedIcon), !decision.shouldPick {
@@ -503,7 +599,7 @@ final class GameProbeModel {
             try await self.prepareInput(in: app)
             let match = try await self.capturePrompt(in: app)
             guard match.detected else {
-                self.status = "未发现 F 提示（最高匹配度 \(match.score.formatted(.percent.precision(.fractionLength(0))))）。"
+                self.status = "未发现 \(self.autoPickKey) 提示（最高匹配度 \(match.score.formatted(.percent.precision(.fractionLength(0))))）。"
                 return
             }
             let decision = try await self.evaluatePick(match: match)
@@ -512,11 +608,13 @@ final class GameProbeModel {
                 return
             }
 
-            try await PlayCoverGame.tap(kVK_ANSI_F, in: app)
-            self.status = "已发送 F，正在复查提示…"
+            try await PlayCoverGame.tap(self.autoPickKeyCode, in: app)
+            self.status = "已发送 \(self.autoPickKey)，正在复查提示…"
             try await Task.sleep(for: .milliseconds(250))
             let remaining = try await self.capturePrompt(in: app)
-            self.status = remaining.detected ? "已发送 F，画面仍有 F 提示。" : "已发送 F，当前画面未再识别到 F 提示。"
+            self.status = remaining.detected
+                ? "已发送 \(self.autoPickKey)，画面仍有 \(self.autoPickKey) 提示。"
+                : "已发送 \(self.autoPickKey)，当前画面未再识别到 \(self.autoPickKey) 提示。"
         }
     }
 
@@ -664,7 +762,7 @@ final class GameProbeModel {
             } pick: { image in
                 try Task.checkCancellation()
                 self.frame = image
-                let prompt = try await self.recognizer.detect(in: image)
+                let prompt = try await self.recognizer.detect(in: image, pickKey: self.autoPickKey)
                 guard prompt.detected, !prompt.isTransitioning else { return false }
                 let decision = try await self.evaluatePick(match: prompt)
                 if decision.shouldPick { try await game.key(kVK_ANSI_F, .milliseconds(10)) }
@@ -768,7 +866,7 @@ final class GameProbeModel {
         let image = try await PlayCoverGame.capture(processID: app.processIdentifier, windowID: captureConnection?.window.id)
         try Task.checkCancellation()
         frame = image
-        let match = try await recognizer.detect(in: image)
+        let match = try await recognizer.detect(in: image, pickKey: autoPickKey)
         try Task.checkCancellation()
         let elapsed = clock.now - started
         recognitionMilliseconds = Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)

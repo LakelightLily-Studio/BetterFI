@@ -67,7 +67,7 @@ struct BetterGIMac: App {
             Text(model.status)
             Button("检查权限", action: model.refreshPermissions)
             Button("测试地图键 M", action: model.testMapKey).disabled(model.isBusy)
-            Button("识别 F 提示", action: model.inspectPrompt).disabled(model.isBusy)
+            Button("识别 \(model.autoPickKey) 提示", action: model.inspectPrompt).disabled(model.isBusy)
             Button("尝试拾取一次", action: model.pickOnce).disabled(model.isBusy)
             Button("拾取过滤设置") {
                 openWindow(id: "pick-filter")

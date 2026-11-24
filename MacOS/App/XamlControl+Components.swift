@@ -254,20 +254,44 @@ extension XamlControl {
 
     @ViewBuilder func combo(_ options: [String: String]) -> some View {
         let list = children.filter { ["ComboBoxItem", "String"].contains($0.name) }
+        let selectedBinding = XamlElement.binding(options["SelectedItem"] ?? options["SelectedValue"] ?? options["Text"])
         let selection = presentation.raw(options["SelectedItem"] ?? options["SelectedValue"] ?? options["Text"])
         let index = Int(presentation.raw(options["SelectedIndex"]) ?? "") ?? 0
         let label = selection ?? (list.indices.contains(index) ? presentation.text(list[index]) : "")
-        Button {} label: {
-            HStack(spacing: 8) {
-                Text(label)
-                Spacer(minLength: 8)
-                FluentIcon(symbol: "ChevronDown12", size: 12)
+        if selectedBinding == "Config.AutoPickConfig.PickKey" {
+            FluentFlyout(action: "选择拾取按键") {
+                Text(session.model.autoPickKey)
+            } contents: {
+                ForEach(GameProbeModel.autoPickKeys, id: \.self) { key in
+                    Button {
+                        session.model.setAutoPickKey(key)
+                    } label: {
+                        HStack {
+                            Text(key)
+                            Spacer(minLength: 24)
+                            if session.model.autoPickKey == key {
+                                FluentIcon(symbol: "Checkmark16", size: 14)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(minWidth: 76, minHeight: 32)
+                    }
+                    .buttonStyle(FluentButtonStyle(appearance: .navigation))
+                }
             }
-            .frame(minWidth: 62)
+        } else {
+            Button {} label: {
+                HStack(spacing: 8) {
+                    Text(label)
+                    Spacer(minLength: 8)
+                    FluentIcon(symbol: "ChevronDown12", size: 12)
+                }
+                .frame(minWidth: 62)
+            }
+            .buttonStyle(buttonStyle(options))
+            .disabled(true)
+            .help("未移植")
         }
-        .buttonStyle(buttonStyle(options))
-        .disabled(true)
-        .help("未移植")
     }
 
     @ViewBuilder func flyout(_ options: [String: String]) -> some View {

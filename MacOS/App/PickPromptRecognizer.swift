@@ -8,6 +8,7 @@ actor PickPromptRecognizer {
     private var process: Process?
     private var input: Pipe?
     private var output: Pipe?
+    private var templateName: String?
 
     init(resources: URL? = Bundle.main.resourceURL) {
         self.resources = resources
@@ -23,12 +24,13 @@ actor PickPromptRecognizer {
         process = nil
         input = nil
         output = nil
+        templateName = nil
     }
 
-    func detect(in image: CGImage) async throws -> PickPrompt {
+    func detect(in image: CGImage, pickKey: String = "F") async throws -> PickPrompt {
         try Task.checkCancellation()
         do {
-            try startIfNeeded()
+            try startIfNeeded(templateName: pickKey)
             let scale = min(1080 / Double(image.height), 1)
             let width = Int((Double(image.width) * scale).rounded())
             let height = Int((Double(image.height) * scale).rounded())
@@ -86,15 +88,19 @@ actor PickPromptRecognizer {
         }
     }
 
-    private func startIfNeeded() throws {
-        if let process, process.isRunning { return }
+    private func startIfNeeded(templateName: String) throws {
+        if let process, process.isRunning, self.templateName == templateName { return }
         close()
         guard let resources else { throw CocoaError(.fileNoSuchFile) }
+        let template = resources.appending(path: "\(templateName).png")
+        guard FileManager.default.fileExists(atPath: template.path) else {
+            throw failure("缺少 \(templateName) 键的识别模板。")
+        }
         let worker = Process()
         let input = Pipe()
         let output = Pipe()
         worker.executableURL = resources.appending(path: "Recognition/BetterGI.Mac.Recognition")
-        worker.arguments = ["--stream", resources.appending(path: "F.png").path]
+        worker.arguments = ["--stream", template.path]
         worker.standardInput = input
         worker.standardOutput = output
         worker.standardError = FileHandle.nullDevice
@@ -102,6 +108,7 @@ actor PickPromptRecognizer {
         self.process = worker
         self.input = input
         self.output = output
+        self.templateName = templateName
         try input.fileHandleForReading.close()
         try output.fileHandleForWriting.close()
         for descriptor in [input.fileHandleForWriting.fileDescriptor, output.fileHandleForReading.fileDescriptor] {

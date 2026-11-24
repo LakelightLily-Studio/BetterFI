@@ -45,7 +45,9 @@ cp "$project_dir/Fluent/"{Dark,Light,MainNavigation}.xaml "$ui_resources/"
     "-p:BetterGIModelAssetsVersion=$model_assets_version" \
     --output "$contents/Resources/Recognition"
 
-cp "$template" "$contents/Resources/F.png"
+for key in F E G; do
+    cp "$repo_dir/BetterGenshinImpact/GameTask/AutoPick/Assets/1920x1080/$key.png" "$contents/Resources/$key.png"
+done
 cp "$repo_dir/BetterGenshinImpact/GameTask/AutoTrackPath/Assets/tp.json" "$contents/Resources/TeleportPoints.json"
 mkdir -p "$contents/Resources/Teleport"
 cp "$repo_dir/BetterGenshinImpact/GameTask/QuickTeleport/Assets/1920x1080/"*.png "$contents/Resources/Teleport/"

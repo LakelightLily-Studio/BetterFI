@@ -10,6 +10,8 @@ struct FluentTheme {
     var secondary: Color { text.opacity(dark ? 0.773 : 0.69) }
     var tertiary: Color { text.opacity(dark ? 0.529 : 0.50) }
     var accent: Color { color(dark ? 0x60CDFF : 0x0067C0) }
+    var caution: Color { color(dark ? 0xFCE100 : 0x9D5D00) }
+    var cautionBackground: Color { color(dark ? 0x433519 : 0xFFF4CE) }
     var hover: Color { text.opacity(dark ? 0.0605 : 0.0373) }
     var pressed: Color { text.opacity(dark ? 0.0419 : 0.0241) }
     var selected: Color { hover }

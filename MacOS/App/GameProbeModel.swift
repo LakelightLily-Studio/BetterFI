@@ -10,6 +10,8 @@ final class GameProbeModel {
     private(set) var status = "正在检查连接…"
     private(set) var frame: CGImage?
     private(set) var hasGame = false
+    static let captureStartWarningText = "请先启动原神或指定原神窗口！"
+    private(set) var captureStartWarningID: UUID?
     private var captureConnection: (window: PlayCoverGame.WindowTarget, app: NSRunningApplication)?
     var captureStarted: Bool { captureConnection != nil }
     /// 实时触发在等待识别时使用的轮询间隔，单位为毫秒。
@@ -197,15 +199,32 @@ final class GameProbeModel {
 
     /// 自动查找并连接原神主窗口。
     func startCapture() {
-        guard !captureStarted else { return }
-        run { app in
+        guard !captureStarted, !isBusy else { return }
+        guard let app = PlayCoverGame.running else {
+            hasGame = false
+            showCaptureStartWarning()
+            return
+        }
+        run(in: app) { app in
             try self.requireScreenAccess()
-            guard let source = try await PlayCoverGame.findWindow(processID: app.processIdentifier) else {
-                throw PlayCoverGame.CaptureUnavailable()
+            let source = try await PlayCoverGame.findWindow(processID: app.processIdentifier)
+            try Task.checkCancellation()
+            guard let source, !app.isTerminated else {
+                self.hasGame = !app.isTerminated
+                self.showCaptureStartWarning()
+                return
             }
             try await self.connectCapture(to: source, app: app)
         }
     }
+
+    /// 每次启动失败都重新开始 Toast 的显示时间。
+    private func showCaptureStartWarning() {
+        status = Self.captureStartWarningText
+        captureStartWarningID = UUID()
+    }
+
+    func dismissCaptureStartWarning() { captureStartWarningID = nil }
 
     /// 手动选窗按窗口 ID 验证并连接，即使自动找窗未通过尺寸或应用匹配也可使用。
     func startCapture(in target: PlayCoverGame.WindowTarget) async throws {
@@ -228,6 +247,7 @@ final class GameProbeModel {
             throw PlayCoverGame.failure("请先停止当前截图器或任务，再连接所选窗口。")
         }
         captureConnection = (source.target, app)
+        dismissCaptureStartWarning()
         hasGame = true
         frame = image
         let name = source.target.title.isEmpty ? source.target.applicationName : source.target.title
@@ -237,6 +257,7 @@ final class GameProbeModel {
     /// 停止当前任务并解除截图器绑定。
     func stopCapture() {
         cancel()
+        dismissCaptureStartWarning()
         captureConnection = nil
         hasGame = PlayCoverGame.running != nil
         status = "截图器已停止。"
@@ -566,6 +587,11 @@ final class GameProbeModel {
                 : "请先用 PlayCover 启动原神，再试一次。"
             return
         }
+        run(in: app, action)
+    }
+
+    /// 共享已经定位到目标应用的任务生命周期与取消入口。
+    private func run(in app: NSRunningApplication, _ action: @escaping @MainActor (NSRunningApplication) async throws -> Void) {
         hasGame = true
         status = "正在处理…"
         operation = Task {

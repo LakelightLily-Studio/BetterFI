@@ -1,3 +1,4 @@
+import Accessibility
 import SwiftUI
 
 /// macOS 窗口由原版主窗口的导航结构驱动。
@@ -7,6 +8,7 @@ struct BetterGIWindowView: View {
     @State private var window = FluentWindowBridge()
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
 
     init(model: GameProbeModel, openCapturePicker: @escaping (CaptureWindowPicker.Purpose) -> Void) {
@@ -53,9 +55,30 @@ struct BetterGIWindowView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 760, minHeight: 520)
+        .overlay(alignment: .bottomTrailing) {
+            if model.captureStartWarningID != nil {
+                FluentToast(message: GameProbeModel.captureStartWarningText, theme: theme) {
+                    model.dismissCaptureStartWarning()
+                }
+                .padding(16)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.captureStartWarningID != nil)
         .task { model.refreshPermissions() }
+        .task(id: model.captureStartWarningID) { await dismissCaptureWarningAfterDelay() }
         .sheet(item: $session.dialog, onDismiss: session.refreshRoutes) { dialog in
             WindowsDialogView(dialog: dialog, theme: theme, session: session)
+        }
+    }
+
+    /// 通知旁白并关闭对应 Toast，避免连续点击时旧计时器关掉新的提示。
+    private func dismissCaptureWarningAfterDelay() async {
+        guard let warningID = model.captureStartWarningID else { return }
+        AccessibilityNotification.Announcement(GameProbeModel.captureStartWarningText).post()
+        try? await Task.sleep(for: .seconds(5))
+        if !Task.isCancelled, model.captureStartWarningID == warningID {
+            model.dismissCaptureStartWarning()
         }
     }
 }

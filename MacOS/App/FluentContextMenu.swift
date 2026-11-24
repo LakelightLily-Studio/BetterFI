@@ -34,6 +34,7 @@ final class FluentContextMenuCenter: ObservableObject {
 
     @Published private(set) var presentation: Presentation?
     private(set) var rootFrame = CGRect.zero
+    private(set) var rootWindowNumber = 0
 
     private var regions: [WeakRegion] = []
     private var menuBounds: CGRect?
@@ -54,7 +55,8 @@ final class FluentContextMenuCenter: ObservableObject {
         installMonitor()
     }
 
-    func updateRootFrame(_ frame: CGRect) {
+    func updateRootFrame(_ frame: CGRect, windowNumber: Int) {
+        rootWindowNumber = windowNumber
         if abs(frame.minX - rootFrame.minX) > 0.25 || abs(frame.minY - rootFrame.minY) > 0.25 ||
             abs(frame.width - rootFrame.width) > 0.25 || abs(frame.height - rootFrame.height) > 0.25 {
             rootFrame = frame
@@ -121,8 +123,14 @@ final class FluentContextMenuCenter: ObservableObject {
                 return true
             }
             close()
-            guard let region = region(at: location, window: window),
-                  let entries = region.entries?() else { return false }
+            let entries: [FluentContextMenuEntry]
+            if let region = region(at: location, window: window), let value = region.entries?() {
+                entries = value
+            } else if windowNumber == rootWindowNumber {
+                entries = globalEntries()
+            } else {
+                return false
+            }
             var visible = entries
             while visible.first?.isSeparator == true { visible.removeFirst() }
             while visible.last?.isSeparator == true { visible.removeLast() }
@@ -162,6 +170,20 @@ final class FluentContextMenuCenter: ObservableObject {
             }
         }
         return best?.view
+    }
+
+    /// 临时分支的全局右键回退菜单：主窗口没有命中 XAML 菜单时也能验证弹出效果。
+    private func globalEntries() -> [FluentContextMenuEntry] {
+        [
+            FluentContextMenuEntry(title: "全局右键菜单已生效", icon: "CheckmarkCircle24", isEnabled: false),
+            .separator(),
+            FluentContextMenuEntry(title: "普通菜单项", icon: "Add24"),
+            FluentContextMenuEntry(title: "可勾选菜单项", icon: "Settings24",
+                                   isCheckable: true, isChecked: true),
+            FluentContextMenuEntry(title: "带快捷键的菜单项", icon: "Document24", shortcut: "⌘T"),
+            .separator(),
+            FluentContextMenuEntry(title: "禁用菜单项", icon: "Delete24", isEnabled: false)
+        ]
     }
 }
 
@@ -217,8 +239,9 @@ struct FluentContextMenuRootProbe: NSViewRepresentable {
         }
 
         func report() {
-            guard window != nil else { return }
-            FluentContextMenuCenter.shared.updateRootFrame(convert(bounds, to: nil))
+            guard let window else { return }
+            FluentContextMenuCenter.shared.updateRootFrame(convert(bounds, to: nil),
+                                                           windowNumber: window.windowNumber)
         }
     }
 }

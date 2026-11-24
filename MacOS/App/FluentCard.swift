@@ -17,7 +17,6 @@ struct FluentCard<Icon: View, Header: View, BodyContent: View>: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
-    @State private var contentHeight: CGFloat = 0
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .circular)
@@ -30,7 +29,6 @@ struct FluentCard<Icon: View, Header: View, BodyContent: View>: View {
                 if let expanded {
                     FluentIcon(symbol: "ChevronDown24", size: 16)
                         .rotationEffect(.degrees(expanded.wrappedValue ? 180 : 0))
-                        .animation(reduceMotion ? nil : .linear(duration: 0.167), value: expanded.wrappedValue)
                         .frame(width: 16, height: 24)
                         .accessibilityHidden(true)
                 } else {
@@ -43,17 +41,12 @@ struct FluentCard<Icon: View, Header: View, BodyContent: View>: View {
             .onTapGesture { if let expanded { toggle(expanded) } }
             .accessibilityAddTraits(expanded == nil ? [] : .isButton)
 
-            if let expanded {
+            if expanded?.wrappedValue == true {
                 contents
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(contentPadding)
                     .background(isEnabled ? fill : disabledFill)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
-                    .frame(height: expanded.wrappedValue ? contentHeight : 0, alignment: .top)
-                    .clipped()
-                    .allowsHitTesting(expanded.wrappedValue)
-                    .accessibilityHidden(!expanded.wrappedValue)
+                    .transition(.opacity.combined(with: .offset(y: -4)))
             }
         }
         .background(isEnabled ? fill : disabledFill)
@@ -62,15 +55,10 @@ struct FluentCard<Icon: View, Header: View, BodyContent: View>: View {
             shape.strokeBorder(isEnabled ? outline : disabledOutline, lineWidth: lineWidth)
                 .allowsHitTesting(false)
         }
-        .clipped()
     }
 
     private func toggle(_ expanded: Binding<Bool>) {
-        let duration = expanded.wrappedValue ? 0.167 : 0.333
-        let curve: Animation = expanded.wrappedValue
-            ? .timingCurve(1, 1, 0, 1, duration: duration)
-            : .timingCurve(0, 0, 0, 1, duration: duration)
-        withAnimation(reduceMotion ? nil : curve) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.167)) {
             expanded.wrappedValue.toggle()
         }
     }

@@ -56,8 +56,8 @@ final class WindowsUISession {
         case "Config.AutoPickConfig.PickKey": return "F"
         case "Config.TriggerInterval": return String(model.triggerInterval)
         case "Config.GenshinStartConfig.LinkedStartEnabled": return String(model.linkedStartEnabled)
-        case "Config.GenshinStartConfig.InstallPath":
-            return model.genshinInstallPath.isEmpty ? "尚未选择原神 .app 文件" : model.genshinInstallPath
+        case "GenshinInstallStatusText": return model.genshinInstallStatusText
+        case "ShowGenshinDetectButton": return String(model.showsGenshinDetectButton)
         case "IsBlacklistAutoPickMode": return String(model.pickFilterMode == .blacklist)
         case "IsWhitelistAutoPickMode": return String(model.pickFilterMode == .whitelist)
         case "IsChildSessionEntryVisible", "IsPrimary", "IsRoot": return "true"
@@ -127,6 +127,8 @@ final class WindowsUISession {
             return { self.openCapturePicker(.manual) }
         case "SelectInstallPathCommand":
             return model.selectGenshinInstallPath
+        case "DetectGenshinInstallPathCommand":
+            return model.detectGenshinInstallPath
         case "OpenBlacklistModeConfigCommand":
             return { self.openPickRules(.blacklist) }
         case "OpenWhitelistModeConfigCommand":

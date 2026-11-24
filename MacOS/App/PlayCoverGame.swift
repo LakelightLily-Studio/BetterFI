@@ -12,7 +12,7 @@ enum PlayCoverGame {
         }
     }
 
-    private static let gameBundleIDs = ["com.miHoYo.Yuanshen", "com.miHoYo.GenshinImpact"]
+    static let gameBundleIDs = ["com.miHoYo.Yuanshen", "com.miHoYo.GenshinImpact"]
 
     /// 窗口列表和截图器共享的精确目标。同一应用的不同窗口各有独立 ID。
     struct WindowTarget: Identifiable {

@@ -56,29 +56,29 @@ struct BetterGIWindowView: View {
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 760, minHeight: 520)
         .overlay(alignment: .bottomTrailing) {
-            if model.captureStartWarningID != nil {
-                FluentToast(message: GameProbeModel.captureStartWarningText, theme: theme) {
-                    model.dismissCaptureStartWarning()
+            if let toast = model.toast {
+                FluentToast(message: toast.message, theme: theme) {
+                    model.dismissToast()
                 }
                 .padding(16)
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
             }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.captureStartWarningID != nil)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.toast?.id)
         .task { model.refreshPermissions() }
-        .task(id: model.captureStartWarningID) { await dismissCaptureWarningAfterDelay() }
+        .task(id: model.toast?.id) { await dismissToastAfterDelay() }
         .sheet(item: $session.dialog, onDismiss: session.refreshRoutes) { dialog in
             WindowsDialogView(dialog: dialog, theme: theme, session: session)
         }
     }
 
     /// 通知旁白并关闭对应 Toast，避免连续点击时旧计时器关掉新的提示。
-    private func dismissCaptureWarningAfterDelay() async {
-        guard let warningID = model.captureStartWarningID else { return }
-        AccessibilityNotification.Announcement(GameProbeModel.captureStartWarningText).post()
+    private func dismissToastAfterDelay() async {
+        guard let toast = model.toast else { return }
+        AccessibilityNotification.Announcement(toast.message).post()
         try? await Task.sleep(for: .seconds(5))
-        if !Task.isCancelled, model.captureStartWarningID == warningID {
-            model.dismissCaptureStartWarning()
+        if !Task.isCancelled, model.toast?.id == toast.id {
+            model.dismissToast()
         }
     }
 }

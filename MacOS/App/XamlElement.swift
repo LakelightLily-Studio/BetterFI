@@ -177,7 +177,7 @@ enum WindowsViews {
         }
     }
 
-    /// 启动卡片保留 macOS 可使用的同时启动、应用选择、启动参数和自动进入游戏。
+    /// 启动卡片保留 macOS 可使用的同时启动、应用选择、自动检测和自动进入游戏。
     private static func adaptHomeStartSettings(in document: XamlElement) {
         guard let card = document.first(where: { element in
             element.name == "CardExpander" && element.first(where: {
@@ -191,24 +191,35 @@ enum WindowsViews {
                     row.children[index] = control.updating(["Text": "{i18n:T 原神安装位置}"])
                 } else if XamlElement.binding(control["Text"]) == "Config.GenshinStartConfig.InstallPath" {
                     row.children[index] = control.updating([
-                        "Text": "{Binding Config.GenshinStartConfig.InstallPath, Mode=OneWay}"
+                        "Text": "{Binding GenshinInstallStatusText, Mode=OneWay}"
                     ])
                 }
             }
+            addGenshinDetectionButton(to: row)
         }
 
-        removeStartRows(in: settings, matching: [
-            "Config.GenshinStartConfig.AutoDisableGenshinHdrEnabled",
-            "Config.GenshinStartConfig.StartGameWithCmd",
-            "Config.GenshinStartConfig.RecordGameTimeEnabled"
-        ])
+        removeStartRows(
+            in: settings,
+            toggleBindings: [
+                "Config.GenshinStartConfig.AutoDisableGenshinHdrEnabled",
+                "Config.GenshinStartConfig.StartGameWithCmd",
+                "Config.GenshinStartConfig.RecordGameTimeEnabled"
+            ],
+            elementBindings: ["Config.GenshinStartConfig.GenshinStartArgs"]
+        )
     }
 
     /// 删除整行时同步移除其前置分隔线，避免卡片末尾残留空行。
-    private static func removeStartRows(in settings: XamlElement, matching bindings: Set<String>) {
+    private static func removeStartRows(in settings: XamlElement, toggleBindings: Set<String>,
+                                        elementBindings: Set<String> = []) {
         let rows = settings.children.indices.filter { index in
             settings.children[index].content.contains { control in
-                XamlElement.binding(control["IsChecked"]).map(bindings.contains) == true
+                if XamlElement.binding(control["IsChecked"]).map(toggleBindings.contains) == true {
+                    return true
+                }
+                return ["Text", "Content", "Value"].contains { property in
+                    XamlElement.binding(control[property]).map(elementBindings.contains) == true
+                }
             }
         }
         for index in rows.reversed() {
@@ -217,5 +228,27 @@ enum WindowsViews {
                 settings.children.remove(at: index - 1)
             }
         }
+    }
+
+    /// 在原版浏览按钮左侧插入按状态显示的检测按钮。
+    private static func addGenshinDetectionButton(to row: XamlElement) {
+        guard row.name == "Grid",
+              let browseIndex = row.children.firstIndex(where: {
+                  XamlElement.binding($0["Command"]) == "SelectInstallPathCommand"
+              }) else { return }
+        if let columns = row.property("ColumnDefinitions") {
+            columns.children.insert(XamlElement(id: -100, name: "ColumnDefinition", attributes: ["Width": "Auto"]), at: 1)
+        }
+        row.children[browseIndex] = row.children[browseIndex].updating(["Grid.Column": "2"])
+        let detect = XamlElement(id: -101, name: "ui:Button", attributes: [
+            "Grid.Row": "0",
+            "Grid.RowSpan": "2",
+            "Grid.Column": "1",
+            "Margin": "0,0,10,0",
+            "Command": "{Binding DetectGenshinInstallPathCommand}",
+            "Content": "{i18n:T 检测}",
+            "Visibility": "{Binding ShowGenshinDetectButton, Converter={StaticResource BooleanToVisibilityConverter}}"
+        ])
+        row.children.insert(detect, at: browseIndex)
     }
 }

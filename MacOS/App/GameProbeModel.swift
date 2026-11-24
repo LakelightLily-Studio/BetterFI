@@ -7,26 +7,40 @@ import UniformTypeIdentifiers
 @MainActor
 @Observable
 final class GameProbeModel {
+    /// 主窗口右下角显示的可关闭提示。
+    struct Toast: Identifiable {
+        let id = UUID()
+        let message: String
+    }
+
     let maps = MapWorkspace()
     private(set) var status = "正在检查连接…"
     private(set) var frame: CGImage?
     private(set) var hasGame = false
-    static let captureStartWarningText = "请先启动原神或指定原神窗口！"
-    private(set) var captureStartWarningID: UUID?
+    private static let captureStartWarningText = "请先启动原神或指定原神窗口！"
+    private static let genshinDetectionWarningText = "未检测到原神.app！"
+    private(set) var toast: Toast?
     private var captureConnection: (window: PlayCoverGame.WindowTarget, app: NSRunningApplication)?
     var captureStarted: Bool { captureConnection != nil }
     /// 实时触发在等待识别时使用的轮询间隔，单位为毫秒。
     private(set) var triggerInterval = 50
     private static let triggerIntervalKey = "RealtimeTriggerIntervalMilliseconds"
     private static let linkedStartEnabledKey = "LinkedStartGenshinEnabled"
-    private static let genshinInstallPathKey = "GenshinInstallationPath"
+    private static let genshinInstallModeKey = "GenshinInstallMode"
+    private static let genshinCustomInstallPathKey = "GenshinCustomInstallationPath"
+    private static let legacyGenshinInstallPathKey = "GenshinInstallationPath"
+    private enum GenshinInstallMode: String {
+        case automatic
+        case custom
+    }
+    private var genshinInstallMode = GenshinInstallMode.automatic
+    /// 自动检测到的原神应用路径，空字符串表示没有检测到。
+    private(set) var detectedGenshinInstallPath = ""
+    /// 用户通过浏览按钮自定义的原神应用路径。
+    private(set) var customGenshinInstallPath = ""
     /// 启动截图器时是否在原神未运行时自动启动所选应用。
     var linkedStartEnabled = false {
         didSet { UserDefaults.standard.set(linkedStartEnabled, forKey: Self.linkedStartEnabledKey) }
-    }
-    /// 用户通过系统文件选择器指定的原神应用包路径。
-    private(set) var genshinInstallPath = "" {
-        didSet { UserDefaults.standard.set(genshinInstallPath, forKey: Self.genshinInstallPathKey) }
     }
     private(set) var isAutoPicking = false
     /// 千音雅集占用当前任务槽时，页面可以直接停止演奏。
@@ -86,7 +100,8 @@ final class GameProbeModel {
         let savedInterval = UserDefaults.standard.integer(forKey: Self.triggerIntervalKey)
         if (1...Int(Int32.max)).contains(savedInterval) { triggerInterval = savedInterval }
         linkedStartEnabled = UserDefaults.standard.bool(forKey: Self.linkedStartEnabledKey)
-        genshinInstallPath = UserDefaults.standard.string(forKey: Self.genshinInstallPathKey) ?? ""
+        loadGenshinInstallSettings()
+        refreshDetectedGenshinInstallPath()
         if let settings = PickFilterSettings.load() {
             nameFilterEnabled = settings.nameFilterEnabled
             pickFilterMode = settings.mode
@@ -141,8 +156,96 @@ final class GameProbeModel {
             status = "请选择原神 .app 文件。"
             return
         }
-        genshinInstallPath = url.path
+        customGenshinInstallPath = url.path
+        genshinInstallMode = .custom
+        saveGenshinInstallMode()
         status = "已选择原神应用：\(url.lastPathComponent)"
+    }
+
+    /// 当前用于显示和启动的应用路径，自动模式下始终采用最新检测结果。
+    var genshinInstallPath: String {
+        genshinInstallMode == .custom ? customGenshinInstallPath : detectedGenshinInstallPath
+    }
+
+    var genshinInstallStatusText: String {
+        switch genshinInstallMode {
+        case .automatic where !detectedGenshinInstallPath.isEmpty:
+            return "已检测到原神 \(detectedGenshinInstallPath)"
+        case .automatic:
+            return "尚未检测到原神.app"
+        case .custom where !customGenshinInstallPath.isEmpty:
+            return "已选择 \(customGenshinInstallPath)"
+        case .custom:
+            return "尚未检测到原神.app"
+        }
+    }
+
+    /// 自动模式检测成功时隐藏检测按钮，自定义或未检测到状态显示检测按钮。
+    var showsGenshinDetectButton: Bool {
+        genshinInstallMode == .custom || detectedGenshinInstallPath.isEmpty
+    }
+
+    /// 重新检测原神，并在失败时保留当前自定义路径。
+    func detectGenshinInstallPath() {
+        if let path = findGenshinApplication() {
+            detectedGenshinInstallPath = path
+            genshinInstallMode = .automatic
+            saveGenshinInstallMode()
+            dismissToast()
+            status = "已检测到原神应用：\(URL(fileURLWithPath: path).lastPathComponent)"
+            return
+        }
+        detectedGenshinInstallPath = ""
+        showToast(Self.genshinDetectionWarningText)
+    }
+
+    /// 旧版曾直接保存自定义路径，升级时迁移为自定义模式以保留用户选择。
+    private func loadGenshinInstallSettings() {
+        let defaults = UserDefaults.standard
+        if let rawMode = defaults.string(forKey: Self.genshinInstallModeKey),
+           let mode = GenshinInstallMode(rawValue: rawMode) {
+            genshinInstallMode = mode
+            customGenshinInstallPath = defaults.string(forKey: Self.genshinCustomInstallPathKey) ?? ""
+        } else if let legacyPath = defaults.string(forKey: Self.legacyGenshinInstallPathKey), !legacyPath.isEmpty {
+            customGenshinInstallPath = legacyPath
+            genshinInstallMode = .custom
+            saveGenshinInstallMode()
+        }
+    }
+
+    private func saveGenshinInstallMode() {
+        let defaults = UserDefaults.standard
+        defaults.set(genshinInstallMode.rawValue, forKey: Self.genshinInstallModeKey)
+        defaults.set(customGenshinInstallPath, forKey: Self.genshinCustomInstallPathKey)
+    }
+
+    private func refreshDetectedGenshinInstallPath() {
+        detectedGenshinInstallPath = findGenshinApplication() ?? ""
+    }
+
+    /// 优先扫描 PlayCover 的应用目录，再检查用户应用目录和系统应用目录。
+    private func findGenshinApplication() -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let directories = [
+            home.appendingPathComponent("Applications/PlayCover", isDirectory: true),
+            home.appendingPathComponent("Applications", isDirectory: true),
+            URL(fileURLWithPath: "/Applications", isDirectory: true)
+        ]
+        for directory in directories {
+            guard let applications = try? FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for application in applications.sorted(by: {
+                $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+            }) where application.pathExtension.lowercased() == "app" {
+                guard let bundleIdentifier = Bundle(url: application)?.bundleIdentifier,
+                      PlayCoverGame.gameBundleIDs.contains(bundleIdentifier) else { continue }
+                return application.path
+            }
+        }
+        return nil
     }
 
     /// 连接原神前台后启动单曲演奏，与自动拾取共用任务互斥和停止入口。
@@ -315,11 +418,15 @@ final class GameProbeModel {
 
     /// 每次启动失败都重新开始 Toast 的显示时间。
     private func showCaptureStartWarning() {
-        status = Self.captureStartWarningText
-        captureStartWarningID = UUID()
+        showToast(Self.captureStartWarningText)
     }
 
-    func dismissCaptureStartWarning() { captureStartWarningID = nil }
+    private func showToast(_ message: String) {
+        status = message
+        toast = Toast(message: message)
+    }
+
+    func dismissToast() { toast = nil }
 
     /// 手动选窗按窗口 ID 验证并连接，即使自动找窗未通过尺寸或应用匹配也可使用。
     func startCapture(in target: PlayCoverGame.WindowTarget) async throws {
@@ -342,7 +449,7 @@ final class GameProbeModel {
             throw PlayCoverGame.failure("请先停止当前截图器或任务，再连接所选窗口。")
         }
         captureConnection = (source.target, app)
-        dismissCaptureStartWarning()
+        dismissToast()
         hasGame = true
         frame = image
         let name = source.target.title.isEmpty ? source.target.applicationName : source.target.title
@@ -352,7 +459,7 @@ final class GameProbeModel {
     /// 停止当前任务并解除截图器绑定。
     func stopCapture() {
         cancel()
-        dismissCaptureStartWarning()
+        dismissToast()
         captureConnection = nil
         hasGame = PlayCoverGame.running != nil
         status = "截图器已停止。"

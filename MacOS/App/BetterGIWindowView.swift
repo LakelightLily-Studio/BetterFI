@@ -9,8 +9,8 @@ struct BetterGIWindowView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
-    init(model: GameProbeModel) {
-        _session = State(initialValue: WindowsUISession(model: model))
+    init(model: GameProbeModel, openCapturePicker: @escaping (CaptureWindowPicker.Purpose) -> Void) {
+        _session = State(initialValue: WindowsUISession(model: model, openCapturePicker: openCapturePicker))
     }
 
     private var model: GameProbeModel { session.model }

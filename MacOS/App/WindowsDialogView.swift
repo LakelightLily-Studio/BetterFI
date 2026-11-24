@@ -20,12 +20,6 @@ struct WindowsDialogView: View {
                     .font(fluentFont())
                     .background(theme.mica)
             }
-        case .captureTest, .manualCapture:
-            chrome("选择捕获窗口") {
-                CaptureWindowDialog(isTest: dialog == .captureTest, theme: theme, model: session.model) {
-                    session.dialog = nil
-                }
-            }
         case .routes:
             chrome("开发者工具") {
                 MapTrackingView(model: session.model)

@@ -7,11 +7,12 @@ import SwiftUI
 @Observable
 final class WindowsUISession {
     enum Dialog: String, Identifiable {
-        case captureTest, manualCapture, blacklist, whitelist, routes, routeSettings, scripts, dispatcher
+        case blacklist, whitelist, routes, routeSettings, scripts, dispatcher
         var id: String { rawValue }
     }
 
     let model: GameProbeModel
+    private let openCapturePicker: (CaptureWindowPicker.Purpose) -> Void
     var dialog: Dialog?
     var banner: URL?
     var selectedGroupID: UUID?
@@ -31,7 +32,10 @@ final class WindowsUISession {
     private var tabChoices: [String: Int] = [:]
     private var pickDraft = PickDraft()
 
-    init(model: GameProbeModel) { self.model = model }
+    init(model: GameProbeModel, openCapturePicker: @escaping (CaptureWindowPicker.Purpose) -> Void) {
+        self.model = model
+        self.openCapturePicker = openCapturePicker
+    }
 
     func expanded(_ key: String, default initial: Bool) -> Binding<Bool> {
         Binding(get: { self.pageChoices[key] ?? initial }, set: { self.pageChoices[key] = $0 })
@@ -113,9 +117,9 @@ final class WindowsUISession {
         case "StopTriggerCommand":
             return model.stopCapture
         case "StartCaptureTestCommand":
-            return { self.dialog = .captureTest }
+            return { self.openCapturePicker(.test) }
         case "ManualPickWindowCommand":
-            return { self.dialog = .manualCapture }
+            return { self.openCapturePicker(.manual) }
         case "OpenBlacklistModeConfigCommand":
             return { self.openPickRules(.blacklist) }
         case "OpenWhitelistModeConfigCommand":

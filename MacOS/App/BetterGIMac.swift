@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct BetterGIMac: App {
     @State private var model = GameProbeModel()
+    @State private var capturePreview: (id: UUID, target: PlayCoverGame.WindowTarget)?
     @Environment(\.openWindow) private var openWindow
 
     init() { FluentTheme.registerFonts() }
@@ -11,8 +12,10 @@ struct BetterGIMac: App {
     var body: some Scene {
         let mainWindow = WindowsViews.document("View/MainWindow")
         Window(FluentTitleBar.applicationTitle, id: "game-probe") {
-            BetterGIWindowView(model: model)
-                .onDisappear(perform: model.stopCapture)
+            BetterGIWindowView(model: model) { purpose in
+                openWindow(id: CaptureWindowPicker.sceneID, value: purpose)
+            }
+            .onDisappear(perform: model.stopCapture)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: CGFloat(Double(mainWindow?["Width"] ?? "") ?? 1050),
@@ -31,6 +34,27 @@ struct BetterGIMac: App {
                 .font(fluentFont())
         }
         .windowResizability(.contentSize)
+
+        WindowGroup("选择捕获窗口", id: CaptureWindowPicker.sceneID, for: CaptureWindowPicker.Purpose.self) { $purpose in
+            if let purpose {
+                CaptureWindowPicker(purpose: purpose, model: model) { target in
+                    capturePreview = (UUID(), target)
+                    openWindow(id: CapturePreviewWindow.sceneID)
+                }
+            }
+        }
+        .defaultSize(width: 620, height: 410)
+        .commandsRemoved()
+
+        Window("测试图像捕获", id: CapturePreviewWindow.sceneID) {
+            if let capturePreview {
+                CapturePreviewWindow(target: capturePreview.target).id(capturePreview.id)
+            } else {
+                ContentUnavailableView("尚未选择窗口", systemImage: "macwindow")
+            }
+        }
+        .defaultSize(width: 700, height: 450)
+        .commandsRemoved()
 
         MenuBarExtra("BetterGI Mac", systemImage: model.isBusy ? "play.circle.fill" : "play.circle") {
             Button("显示 BetterGI") {

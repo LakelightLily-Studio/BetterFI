@@ -57,18 +57,19 @@ struct FluentTabBar: View {
                 Button {
                     select(index)
                 } label: {
-                    VStack(spacing: 6) {
-                        Text(title)
-                            .font(fluentFont())
-                            .fixedSize()
-                            .foregroundStyle(theme.text)
-                        RoundedRectangle(cornerRadius: 1.5)
-                            .fill(theme.accent)
-                            .frame(height: 3)
-                            .opacity(index == selectedIndex ? 1 : 0)
-                    }
-                    .padding(.horizontal, 6)
-                    .frame(minHeight: 38, alignment: .center)
+                    Text(title)
+                        .font(fluentFont())
+                        .fixedSize()
+                        .foregroundStyle(theme.text)
+                        .padding(.bottom, 9)
+                        .overlay(alignment: .bottom) {
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .fill(theme.accent)
+                                .frame(height: 3)
+                                .opacity(index == selectedIndex ? 1 : 0)
+                        }
+                        .padding(.horizontal, 6)
+                        .frame(minHeight: 38, alignment: .center)
                 }
                 .buttonStyle(.plain)
                 .background(index == selectedIndex ? theme.tabSelected : .clear,

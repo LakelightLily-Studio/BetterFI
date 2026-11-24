@@ -111,8 +111,16 @@ struct XamlControl: View {
             .disabled(rawEnabled?.lowercased() == "false")
             .allowsHitTesting(options["IsHitTestVisible"] != "False")
 
-        if let menu = node.property("ContextMenu")?.content.first(where: { $0.name == "ContextMenu" }) {
-            view.contextMenu { contextItems(menu.children) }
+        if let menu = node.property("ContextMenu")?.content.first(where: { $0.name == "ContextMenu" }),
+           options["IsHitTestVisible"] != "False", rawEnabled?.lowercased() != "false" {
+            let withMenu = view.background {
+                FluentContextMenuRegion { contextMenuEntries(menu.children) }
+            }
+            if let help = presentation.raw(options["ToolTip"]), !help.isEmpty {
+                withMenu.help(help)
+            } else {
+                withMenu
+            }
         } else if let help = presentation.raw(options["ToolTip"]), !help.isEmpty {
             view.help(help)
         } else {
@@ -365,19 +373,25 @@ struct XamlControl: View {
         return Bundle.main.resourceURL?.appendingPathComponent("WindowsUI/Images/\(name)")
     }
 
-    func contextItems(_ elements: [XamlElement]) -> AnyView {
-        AnyView(ForEach(elements.filter { presentation.shows($0) }, id: \.id) { item in
-            if item.name == "Separator" {
-                Divider()
-            } else if item.name == "MenuItem" {
-                let label = presentation.text(item)
-                let action = session.action(XamlElement.binding(item["Command"]), page: page)
-                if item.content.contains(where: { $0.name == "MenuItem" }) {
-                    Menu(label) { contextItems(item.content) }
-                } else {
-                    Button(label) { action?() }.disabled(action == nil)
-                }
-            }
-        })
+    func contextMenuEntries(_ elements: [XamlElement]) -> [FluentContextMenuEntry] {
+        elements.filter { presentation.shows($0) }.compactMap { item in
+            if item.name == "Separator" { return .separator() }
+            guard item.name == "MenuItem" else { return nil }
+
+            let action = session.action(XamlElement.binding(item["Command"]), page: page)
+            let icon = XamlElement.markup(item["Icon"])?.value ??
+                item.property("Icon")?.content.first?["Symbol"]
+            let enabledValue = presentation.raw(item["IsEnabled"])
+            let isEnabled = enabledValue.map { presentation.isTrue($0) } ?? true
+            return FluentContextMenuEntry(
+                title: presentation.text(item),
+                icon: icon,
+                isEnabled: isEnabled && action != nil,
+                isCheckable: presentation.isTrue(presentation.raw(item["IsCheckable"])),
+                isChecked: presentation.isTrue(presentation.raw(item["IsChecked"])),
+                shortcut: presentation.raw(item["InputGestureText"]),
+                action: action
+            )
+        }
     }
 }

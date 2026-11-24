@@ -43,7 +43,7 @@ struct FluentTheme {
     var keyboardFocus: Color { dark ? argb(0x87FFFFFF) : argb(0xBE000000) }
     var captionHover: Color { dark ? argb(0x17FFFFFF) : argb(0x1A000000) }
     var solidControl: Color { color(dark ? 0x454545 : 0xFFFFFF) }
-    var flyout: Color { color(dark ? 0x2C2C2C : 0xFCFCFC) }
+    var flyout: Color { color(dark ? 0x2C2C2C : 0xF9F9F9) }
     var flyoutStroke: Color { dark ? argb(0x33000000) : argb(0x0F000000) }
     var tabSelected: Color { color(dark ? 0x282828 : 0xF9F9F9) }
     var tabBorder: Color { dark ? argb(0x19000000) : argb(0x0F000000) }

@@ -60,6 +60,10 @@ struct BetterGIWindowView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 760, minHeight: 520)
+        .background {
+            FluentContextMenuRootProbe()
+                .allowsHitTesting(false)
+        }
         .overlay(alignment: .bottomTrailing) {
             if let toast = model.toast {
                 FluentToast(message: toast.message, theme: theme) {
@@ -70,6 +74,10 @@ struct BetterGIWindowView: View {
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.toast?.id)
+        .overlay(alignment: .topLeading) {
+            FluentContextMenuHost(theme: theme)
+                .zIndex(300)
+        }
         .task { model.refreshPermissions() }
         .task(id: model.toast?.id) { await dismissToastAfterDelay() }
         .sheet(item: $session.dialog, onDismiss: session.refreshRoutes) { dialog in

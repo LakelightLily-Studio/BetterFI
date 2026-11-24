@@ -60,9 +60,17 @@ extension XamlControl {
                             .lineLimit(1)
                     }
                 }
-                .contextMenu {
-                    Button("执行任务") { session.runRoute(file) }.disabled(session.model.isBusy)
-                    Button("刷新", action: session.refreshRoutes)
+                .background {
+                    FluentContextMenuRegion {
+                        [
+                            FluentContextMenuEntry(
+                                title: "执行任务",
+                                isEnabled: !session.model.isBusy,
+                                action: { session.runRoute(file) }
+                            ),
+                            FluentContextMenuEntry(title: "刷新", action: session.refreshRoutes)
+                        ]
+                    }
                 }
             }
         case "Runs":

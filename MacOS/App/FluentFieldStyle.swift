@@ -4,33 +4,42 @@ import SwiftUI
 struct FluentFieldStyle: ViewModifier {
     var multiline = false
     var minimumHeight: CGFloat = 32
+    var focus: FocusState<Bool>.Binding?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @FocusState private var focused: Bool
+    @FocusState private var internalFocus: Bool
+    @State private var hovered = false
 
     func body(content: Content) -> some View {
         let theme = FluentTheme(dark: colorScheme == .dark)
         let shape = RoundedRectangle(cornerRadius: 6)
+        let focused = focus?.wrappedValue ?? internalFocus
+        let fill = !isEnabled ? theme.controlDisabled
+            : focused ? theme.inputActive
+            : hovered ? theme.controlHover : theme.control
         content
             .textFieldStyle(.plain)
-            .focused($focused)
+            .focused(focus ?? $internalFocus)
             .focusEffectDisabled()
+            .foregroundStyle(isEnabled ? theme.text : theme.disabledText)
             .padding(.horizontal, 10)
-            .padding(.vertical, multiline ? 7 : 4)
+            .padding(.top, 8)
+            .padding(.bottom, 7)
             .frame(minHeight: minimumHeight)
-            .background(theme.control, in: shape)
-            .overlay { shape.strokeBorder(theme.strongStroke, lineWidth: 1).allowsHitTesting(false) }
+            .background(fill, in: shape)
+            .overlay {
+                if !isEnabled {
+                    shape.strokeBorder(theme.controlStroke, lineWidth: 1).allowsHitTesting(false)
+                } else {
+                    FluentElevationBorder(shape: shape, top: theme.elevationTop, bottom: theme.elevationBottom)
+                }
+            }
             .overlay(alignment: .bottom) {
-                UnevenRoundedRectangle(bottomLeadingRadius: 6, bottomTrailingRadius: 6)
-                    .fill(focused ? theme.accent : theme.secondary.opacity(0.42))
-                    .frame(height: focused ? 2 : 1)
-                    .padding(.horizontal, 2)
-                    .allowsHitTesting(false)
+                FluentBottomBorder(shape: shape, color: focused ? theme.accent : theme.controlStroke,
+                                   thickness: focused ? 2 : 1)
             }
             .clipShape(shape)
-            .opacity(isEnabled ? 1 : 0.50)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.083), value: focused)
+            .onHover { hovered = $0 }
     }
 }

@@ -10,21 +10,21 @@ struct FluentKeyPicker: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var open = false
-    @State private var hoveredKey: String?
     @State private var fieldFrame = CGRect.zero
     @State private var eventMonitor: Any?
     @State private var regionTracker = KeyPickerRegionTracker()
 
     private var theme: FluentTheme { FluentTheme(dark: colorScheme == .dark) }
-    private var menuHeight: CGFloat { CGFloat(keys.count) * 34 + 8 }
 
     var body: some View {
         Button(action: toggle) {
             HStack(spacing: 8) {
                 Text(selection)
                 Spacer(minLength: 8)
-                FluentIcon(symbol: "ChevronDown12", size: 12)
+                FluentIcon(symbol: "ChevronDown24", size: 11)
+                    .foregroundStyle(theme.secondary)
                     .rotationEffect(.degrees(open ? 180 : 0))
+                    .animation(reduceMotion ? nil : .linear(duration: 0.167), value: open)
             }
             .frame(minWidth: 62)
         }
@@ -60,66 +60,64 @@ struct FluentKeyPicker: View {
     }
 
     private var menu: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: 0) {
             ForEach(keys, id: \.self) { key in
                 Button {
                     choose(key)
                     close()
                 } label: {
                     HStack(spacing: 8) {
+                        if selection == key {
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(theme.accent)
+                                .frame(width: 3, height: 16)
+                        }
                         Text(key)
                         Spacer(minLength: 20)
-                        if selection == key {
-                            FluentIcon(symbol: "Checkmark16", size: 14)
-                                .foregroundStyle(theme.accent)
-                        }
                     }
                     .padding(.horizontal, 10)
-                    .frame(height: 32)
-                    .background(
-                        hoveredKey == key ? theme.hover : selection == key ? theme.accent.opacity(0.08) : .clear,
-                        in: RoundedRectangle(cornerRadius: 4)
-                    )
+                    .padding(.vertical, 8)
+                    .frame(height: 33)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .onHover { hovering in
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.083)) {
-                        hoveredKey = hovering ? key : nil
-                    }
-                }
+                .buttonStyle(FluentButtonStyle(appearance: .navigation))
+                .padding(.horizontal, 6)
+                .padding(.top, 4)
             }
         }
-        .padding(4)
-        .frame(width: max(80, fieldFrame.width), height: menuHeight)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
+        .frame(width: max(80, fieldFrame.width))
         .background(theme.flyout, in: RoundedRectangle(cornerRadius: 8))
         .background {
             KeyPickerRegionRepresentable(tracker: regionTracker, region: .menu)
         }
         .overlay {
             RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(theme.strongStroke, lineWidth: 1)
+                .strokeBorder(theme.flyoutStroke, lineWidth: 1)
                 .allowsHitTesting(false)
         }
-        .shadow(color: .black.opacity(theme.dark ? 0.32 : 0.17), radius: 12, y: 5)
+        .shadow(color: .black.opacity(0.135), radius: 10, y: 5)
     }
 
     private var menuTransition: AnyTransition {
-        if reduceMotion { return .opacity }
-        return .opacity.combined(with: .scale(scale: 0.96, anchor: .topLeading))
-            .combined(with: .offset(y: -4))
+        reduceMotion ? .identity : .asymmetric(insertion: .offset(y: -90), removal: .identity)
     }
 
     private func toggle() {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
-            open.toggle()
+        if open {
+            close()
+        } else if reduceMotion {
+            open = true
+        } else {
+            withAnimation(.timingCurve(0.075, 0.82, 0.165, 1, duration: 0.167)) {
+                open = true
+            }
         }
     }
 
     private func close() {
-        withAnimation(reduceMotion ? nil : .easeIn(duration: 0.10)) {
-            open = false
-        }
+        withAnimation(nil) { open = false }
     }
 
     /// 点击下拉框与菜单之外的区域时关闭菜单。

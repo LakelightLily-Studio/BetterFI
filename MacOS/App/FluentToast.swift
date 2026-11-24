@@ -26,7 +26,7 @@ struct FluentToast: View {
         .padding(.trailing, 8)
         .padding(.vertical, 8)
         .background(theme.cautionBackground, in: shape)
-        .overlay { shape.strokeBorder(theme.stroke, lineWidth: 1).allowsHitTesting(false) }
+        .overlay { shape.strokeBorder(theme.flyoutStroke, lineWidth: 1).allowsHitTesting(false) }
         .shadow(color: .black.opacity(theme.dark ? 0.32 : 0.17), radius: 9, y: 3)
     }
 }

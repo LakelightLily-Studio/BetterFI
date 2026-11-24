@@ -48,7 +48,7 @@ struct FluentNavigationPane: View {
                         row(item, group: nested)
                         if expanded.contains(item.id) {
                             ForEach(nested, id: \.id) { child in
-                                row(child, level: 1).transition(.opacity.combined(with: .offset(y: -4)))
+                        row(child, level: 1).transition(.opacity)
                             }
                         }
                     }
@@ -134,7 +134,7 @@ struct FluentNavigationPane: View {
             if let page = page(item) {
                 selection = page
             } else {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.167)) {
+                withAnimation(reduceMotion ? nil : .linear(duration: 0.167)) {
                     if expanded.remove(item.id) == nil { expanded.insert(item.id) }
                 }
             }
@@ -142,8 +142,8 @@ struct FluentNavigationPane: View {
             HStack(spacing: 0) {
                 if isOpen && level == 1 {
                     FluentIcon(symbol: symbol, size: 18, filled: isSelected)
-                        .padding(.leading, 39)
-                        .padding(.trailing, 13)
+                        .padding(.leading, 36)
+                        .padding(.trailing, 3)
                 } else {
                     FluentIcon(symbol: symbol, size: 16, filled: isSelected)
                         .frame(width: 40)
@@ -151,18 +151,20 @@ struct FluentNavigationPane: View {
                 }
                 if isOpen {
                     Text(label).font(fluentFont(14)).lineLimit(1)
+                        .padding(.leading, level == 1 ? 10 : 0)
                     Spacer(minLength: 0)
                     if !group.isEmpty {
-                        FluentIcon(symbol: "ChevronDown12", size: 12)
-                            .rotationEffect(.degrees(isExpanded ? 180 : 0))
-                            .padding(.horizontal, 8)
+                        FluentIcon(symbol: "ChevronDown24", size: 12)
+                            .rotationEffect(.degrees(isExpanded ? -180 : 0))
+                            .frame(width: 40)
                     }
                 }
             }
             .padding(.leading, isOpen ? 1 : 0)
             .frame(maxWidth: .infinity, minHeight: itemHeight, alignment: .leading)
         }
-        .buttonStyle(FluentButtonStyle(appearance: .navigation, selected: isSelected))
+        .buttonStyle(FluentButtonStyle(appearance: .navigation, selected: isSelected,
+                                       radius: level == 0 ? 6 : 4))
         .accessibilityLabel(label)
         .accessibilityValue(group.isEmpty ? "" : isExpanded ? "已展开" : "已折叠")
         .accessibilityAddTraits(isSelected ? .isSelected : [])

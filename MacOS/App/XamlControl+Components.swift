@@ -95,25 +95,59 @@ extension XamlControl {
         let cardIcon = node.property("Icon")
         let padding = options["ContentPadding"].map(resources.insets) ??
             EdgeInsets(top: 16, leading: 14, bottom: 16, trailing: 14)
+        let outerPadding = options["Padding"].map(resources.insets) ?? padding
         let expanded = expandable ? session.expanded(presentation.key(node),
             default: presentation.isTrue(presentation.raw(options["IsExpanded"]))) : nil
         let fill = resources.color(options["Background"] ?? "{DynamicResource CardBackground}") ?? theme.card
-        let hoverFill = resources.color("{DynamicResource CardBackgroundPointerOver}") ?? fill
         let outline = resources.color(options["BorderBrush"] ?? "{DynamicResource CardBorderBrush}") ?? theme.stroke
         let lineWidth = resources.number(options["BorderThickness"]) ?? 1
         let radius = resources.number(options["CornerRadius"] ?? "{DynamicResource ControlCornerRadius}") ?? 6
-        FluentCard(expanded: expanded, hasIcon: cardIcon != nil || options["Icon"] != nil,
-                   contentPadding: padding, fill: fill, hoverFill: hoverFill, outline: outline,
-                   lineWidth: lineWidth, cornerRadius: radius) {
-            icon(options["Icon"], property: cardIcon, size: 24)
-        } header: {
-            if header.isEmpty {
-                Text(presentation.raw(options["Header"] ?? options["Content"]) ?? "")
-            } else {
-                group(header)
+        let disabledFill = resources.color("{DynamicResource CardBackgroundDisabled}") ?? theme.controlDisabled
+        let disabledOutline = resources.color("{DynamicResource CardBorderBrushDisabled}") ?? theme.controlStroke
+
+        if node.name == "Card" || node.name == "GroupBox" {
+            FluentSimpleCard(padding: outerPadding, fill: fill, outline: outline, lineWidth: lineWidth,
+                             cornerRadius: radius, disabledFill: disabledFill, disabledOutline: disabledOutline) {
+                if header.isEmpty {
+                    group(children)
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        group(header)
+                        group(children)
+                    }
+                }
             }
-        } contents: {
-            group(children)
+        } else if node.name == "CardAction" {
+            FluentCardAction(insets: outerPadding,
+                             hasIcon: cardIcon != nil || options["Icon"] != nil,
+                             showsChevron: options["IsChevronVisible"] != "False",
+                             action: session.action(XamlElement.binding(options["Command"]), page: page)) {
+                icon(options["Icon"], property: cardIcon, size: 24)
+            } content: {
+                if children.isEmpty, let content = presentation.raw(options["Content"] ?? options["Header"]) {
+                    Text(content)
+                } else {
+                    if let content = presentation.raw(options["Content"] ?? options["Header"]) {
+                        Text(content)
+                    }
+                    group(children)
+                }
+            }
+        } else {
+            FluentCard(expanded: expanded, hasIcon: cardIcon != nil || options["Icon"] != nil,
+                       contentPadding: padding, fill: fill, outline: outline,
+                       lineWidth: lineWidth, cornerRadius: radius,
+                       disabledFill: disabledFill, disabledOutline: disabledOutline) {
+                icon(options["Icon"], property: cardIcon, size: 24)
+            } header: {
+                if header.isEmpty {
+                    Text(presentation.raw(options["Header"] ?? options["Content"]) ?? "")
+                } else {
+                    group(header)
+                }
+            } contents: {
+                group(children)
+            }
         }
     }
 
@@ -194,14 +228,14 @@ extension XamlControl {
             Button { session.selectPickMode(mode) } label: {
                 HStack(spacing: 14) {
                     group(children).frame(maxWidth: .infinity, alignment: .leading)
-                    Circle().strokeBorder(checked ? theme.accent : theme.strongStroke, lineWidth: 1.5)
+                    Circle().strokeBorder(checked || choiceHovered ? theme.accent : theme.controlStroke, lineWidth: 1.5)
                         .frame(width: 20, height: 20)
                         .overlay {
                             if checked { Circle().fill(theme.accent).frame(width: 10, height: 10) }
                         }
                         .accessibilityHidden(true)
                 }
-                .frame(minHeight: max(0, (resources.number(options["MinHeight"]) ?? 112) - 32))
+                .onHover { choiceHovered = $0 }
             }
             .buttonStyle(FluentButtonStyle(appearance: .choice, selected: checked,
                                            insets: resources.insets(options["Padding"])))
@@ -263,14 +297,17 @@ extension XamlControl {
             }
         } else {
             Button {} label: {
-                HStack(spacing: 8) {
+                HStack(spacing: 0) {
                     Text(label)
-                    Spacer(minLength: 8)
-                    FluentIcon(symbol: "ChevronDown12", size: 12)
+                    Spacer(minLength: 0)
+                    FluentIcon(symbol: "ChevronDown24", size: 11)
+                        .foregroundStyle(theme.secondary)
+                        .padding(.leading, 8)
                 }
-                .frame(minWidth: 62)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 32)
             }
-            .buttonStyle(buttonStyle(options))
+            .buttonStyle(FluentButtonStyle(insets: EdgeInsets()))
             .disabled(true)
             .help("未移植")
         }
@@ -285,7 +322,10 @@ extension XamlControl {
         } contents: {
             ForEach(entries, id: \.id) { entry in
                 if entry.name == "Separator" {
-                    Divider()
+                    Rectangle()
+                        .fill(theme.divider)
+                        .frame(height: 1)
+                        .padding(.vertical, 1)
                 } else {
                     XamlFlyoutEntry(element: entry, presentation: presentation)
                 }
@@ -300,70 +340,25 @@ extension XamlControl {
         let resolved = Double(presentation.raw(options["Value"]) ?? "") ?? Double(min)
         let fraction = max > min ? ((CGFloat(resolved) - min) / (max - min)).clamped(to: 0...1) : 0
         let isPlayback = XamlElement.markup(options["Style"])?.value == "PlaybackSliderStyle"
-        if isPlayback {
-            GeometryReader { geometry in
-                let width = geometry.size.width
-                let track = resources.color("{DynamicResource ScrollBarThumbFill}") ?? theme.secondary
-                Capsule().fill(track.opacity(0.38)).frame(height: 4)
-                    .overlay(alignment: .leading) {
-                        Capsule().fill(theme.accent).frame(width: width * fraction)
-                    }
-                    .overlay(alignment: .leading) {
-                        Circle().fill(theme.color(0x0067C0))
-                            .overlay { Circle().strokeBorder(theme.text, lineWidth: 1.5) }
-                            .frame(width: 12, height: 12)
-                            .offset(x: width * fraction - 6)
-                    }
-                    .frame(height: 26)
-            }
-            .frame(height: 26)
-            .accessibilityLabel("播放进度")
-            .accessibilityValue(String(resolved))
+        FluentSlider(fraction: fraction, playback: isPlayback, theme: theme, value: resolved)
+            .frame(minWidth: isPlayback ? 70 : 104, idealWidth: isPlayback ? nil : 140,
+                   maxWidth: isPlayback ? .infinity : 240,
+                   minHeight: isPlayback ? 26 : 21, maxHeight: isPlayback ? 26 : 21)
+            .accessibilityLabel(isPlayback ? "播放进度" : "滑块")
             .help("未移植")
-        } else {
-            GeometryReader { geometry in
-                let width = geometry.size.width
-                Capsule().fill(theme.strongStroke).frame(height: 4)
-                    .overlay(alignment: .leading) {
-                        Capsule().fill(theme.accent.opacity(0.55)).frame(width: width * fraction)
-                    }
-                    .overlay(alignment: .leading) {
-                        Circle().fill(theme.flyout)
-                            .overlay { Circle().strokeBorder(theme.strongStroke) }
-                            .frame(width: 18, height: 18)
-                            .overlay { Circle().fill(theme.accent.opacity(0.55)).frame(width: 9, height: 9) }
-                            .offset(x: Swift.max(0, width - 18) * fraction)
-                    }
-                    .frame(height: 20)
-            }
-            .frame(minWidth: 70, idealWidth: 140, maxWidth: 240, minHeight: 20, maxHeight: 20)
-            .accessibilityLabel("滑块")
-            .accessibilityValue(String(resolved))
-            .help("未移植")
-        }
     }
 
     @ViewBuilder func progress(_ options: [String: String]) -> some View {
         let value = Double(presentation.raw(options["Value"] ?? options["Progress"]) ?? "") ?? 0
         if node.name == "ProgressRing" {
-            if presentation.isTrue(presentation.raw(options["IsIndeterminate"])) {
-                ProgressView().controlSize(.small).tint(theme.accent)
-            } else {
-                Circle().trim(from: 0, to: value.clamped(to: 0...100) / 100)
-                    .stroke(theme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .frame(width: 22, height: 22)
-            }
-        } else if presentation.isTrue(presentation.raw(options["IsIndeterminate"])) {
-            ProgressView().tint(theme.accent)
+            let size = resources.number(options["Width"]) ?? resources.number(options["Height"]) ?? 60
+            FluentProgressRing(progress: value, indeterminate: presentation.isTrue(presentation.raw(options["IsIndeterminate"])),
+                               theme: theme)
+                .frame(width: size, height: size)
         } else {
-            GeometryReader { geometry in
-                Capsule().fill(theme.strongStroke)
-                    .overlay(alignment: .leading) {
-                        Capsule().fill(theme.accent).frame(width: geometry.size.width * value.clamped(to: 0...100) / 100)
-                    }
-            }
-            .frame(height: 4)
+            let height = resources.number(options["Height"]) ?? 4
+            FluentProgressBar(value: value, indeterminate: presentation.isTrue(presentation.raw(options["IsIndeterminate"])),
+                              height: height, theme: theme)
         }
     }
 
@@ -374,7 +369,8 @@ extension XamlControl {
             presentation.raw(item["Header"]) ?? item.property("Header").map(presentation.text) ?? ""
         }
         VStack(spacing: 0) {
-            FluentTabBar(titles: titles, selectedIndex: selected.wrappedValue, theme: theme) { index in
+            FluentTabBar(titles: titles, selectedIndex: selected.wrappedValue, theme: theme,
+                         style: page == "AccountRecordsPage" ? .underline : .standard) { index in
                 selected.wrappedValue = index
             }
             if items.indices.contains(selected.wrappedValue) {
@@ -402,7 +398,7 @@ private struct XamlFlyoutEntry: View {
             dismiss()
             action?()
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 if let icon = XamlElement.markup(element["Icon"]), icon.kind == "ui:SymbolIcon" {
                     FluentIcon(symbol: icon.value, size: 16)
                 }
@@ -410,9 +406,12 @@ private struct XamlFlyoutEntry: View {
                 Spacer(minLength: 8)
             }
             .padding(.horizontal, 8)
-            .frame(minWidth: 120, minHeight: 32, alignment: .leading)
+            .padding(.vertical, 6)
+            .frame(minWidth: 120, minHeight: 31, alignment: .leading)
         }
         .buttonStyle(FluentButtonStyle(appearance: .navigation))
+        .padding(.horizontal, 4)
+        .padding(.vertical, 1)
         .disabled(action == nil)
         .help(action == nil ? "未移植" : "")
     }

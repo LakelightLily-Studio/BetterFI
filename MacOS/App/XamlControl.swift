@@ -8,6 +8,7 @@ struct XamlControl: View {
     var ancestors: [String] = []
     @State private var horizontalSplits: [Int: CGFloat] = [:]
     @State private var verticalSplits: [Int: CGFloat] = [:]
+    @State var choiceHovered = false
 
     var theme: FluentTheme { presentation.theme }
     var resources: XamlResources { presentation.resources }
@@ -165,11 +166,11 @@ struct XamlControl: View {
         case "ProgressBar", "ProgressRing": progress(options)
         case "ListView", "TreeListView", "ListBox", "ItemsControl", "DataGrid", "TreeView": list(options)
         case "Separator":
-            Rectangle().fill(resources.color(options["Background"]) ?? theme.strongStroke)
+            Rectangle().fill(resources.color(options["Background"]) ?? theme.divider)
                 .frame(height: resources.number(options["Height"]) ?? 1)
                 .accessibilityHidden(true)
         case "GridSplitter":
-            Rectangle().fill(resources.color(options["Background"]) ?? theme.strongStroke)
+            Rectangle().fill(resources.color(options["Background"]) ?? theme.divider)
         case "Ellipse", "Rectangle", "InfoBadge":
             if node.name == "Ellipse" {
                 Ellipse().fill(resources.color(options["Fill"]) ?? theme.accent)

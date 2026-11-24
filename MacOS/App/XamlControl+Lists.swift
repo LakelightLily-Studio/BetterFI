@@ -11,7 +11,7 @@ extension XamlControl {
                 collectionHeader(columns, source: source)
             }
             FluentScrollView {
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 0) {
                     collectionRows(source, columns: columns)
                     group(children)
                 }
@@ -89,15 +89,16 @@ extension XamlControl {
                                               @ViewBuilder content: () -> Content) -> some View {
         Button(action: action) {
             content()
-                .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-                .padding(.horizontal, 8)
-                .overlay(alignment: .leading) {
-                    if selected {
-                        RoundedRectangle(cornerRadius: 2).fill(theme.accent).frame(width: 3, height: 16)
-                    }
-                }
+                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                .padding(.horizontal, 4)
         }
-        .buttonStyle(FluentButtonStyle(appearance: .navigation, selected: selected))
+        .buttonStyle(FluentButtonStyle(appearance: .navigation, selected: selected, radius: 6))
+        .overlay(alignment: .leading) {
+            if selected {
+                RoundedRectangle(cornerRadius: 2).fill(theme.accent).frame(width: 3, height: 18)
+            }
+        }
+        .padding(.bottom, 2)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -115,7 +116,7 @@ extension XamlControl {
         }
         .background(theme.card)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(theme.strongStroke).frame(height: 1)
+            Rectangle().fill(theme.divider).frame(height: 1)
         }
     }
 

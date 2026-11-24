@@ -8,31 +8,35 @@ struct FluentMultilineTextField: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var focused = false
+    @State private var hovered = false
 
     private var theme: FluentTheme { FluentTheme(dark: colorScheme == .dark) }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 6)
+        let fill = !isEnabled ? theme.controlDisabled
+            : focused ? theme.inputActive
+            : hovered ? theme.controlHover : theme.control
         FluentTextEditor(text: $text, placeholder: placeholder, theme: theme, focused: $focused)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+            .padding(.bottom, 7)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(theme.control, in: shape)
+            .background(fill, in: shape)
             .overlay {
-                shape.strokeBorder(theme.strongStroke, lineWidth: 1).allowsHitTesting(false)
+                if isEnabled {
+                    FluentElevationBorder(shape: shape, top: theme.elevationTop, bottom: theme.elevationBottom)
+                } else {
+                    shape.strokeBorder(theme.controlStroke, lineWidth: 1).allowsHitTesting(false)
+                }
             }
             .overlay(alignment: .bottom) {
-                UnevenRoundedRectangle(bottomLeadingRadius: 6, bottomTrailingRadius: 6)
-                    .fill(focused ? theme.accent : theme.secondary.opacity(0.42))
-                    .frame(height: focused ? 2 : 1)
-                    .padding(.horizontal, 2)
-                    .allowsHitTesting(false)
+                FluentBottomBorder(shape: shape, color: focused ? theme.accent : theme.controlStroke,
+                                   thickness: focused ? 2 : 1)
             }
             .clipShape(shape)
-            .opacity(isEnabled ? 1 : 0.50)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.083), value: focused)
+            .onHover { hovered = $0 }
     }
 }
 
@@ -68,7 +72,8 @@ private struct FluentTextEditor: NSViewRepresentable {
         textView.minSize = .zero
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
                                   height: CGFloat.greatestFiniteMagnitude)
-        textView.textContainerInset = NSSize(width: 2, height: 4)
+        textView.textContainerInset = .zero
+        textView.textContainer?.lineFragmentPadding = 0
         textView.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
                                                        height: CGFloat.greatestFiniteMagnitude)
         textView.textContainer?.widthTracksTextView = false
@@ -153,9 +158,8 @@ private final class PlaceholderTextView: NSTextView {
         ]
         let lineHeight = (font ?? NSFont.systemFont(ofSize: 14)).ascender -
             (font ?? NSFont.systemFont(ofSize: 14)).descender
-        let origin = NSPoint(x: textContainerInset.width + 2,
-                             y: textContainerInset.height + 2)
-        placeholder.draw(in: NSRect(origin: origin, size: NSSize(width: bounds.width - 10, height: lineHeight)),
+        let origin = NSPoint(x: textContainerInset.width, y: textContainerInset.height)
+        placeholder.draw(in: NSRect(origin: origin, size: NSSize(width: bounds.width - 4, height: lineHeight)),
                          withAttributes: attributes)
     }
 }

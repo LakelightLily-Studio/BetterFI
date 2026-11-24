@@ -10,6 +10,7 @@ struct FluentTitleBar: View {
 
     let source: XamlElement?
     let bridge: FluentWindowBridge
+    var displayTitle: String? = nil
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -19,7 +20,7 @@ struct FluentTitleBar: View {
                     Image(nsImage: image).resizable().scaledToFit().frame(width: 16, height: 16)
                         .accessibilityHidden(true)
                 }
-                Text(Self.applicationTitle).font(fluentFont(12)).lineLimit(1)
+                Text(displayTitle ?? Self.applicationTitle).font(fluentFont(12)).lineLimit(1)
                 Spacer(minLength: 8)
             }
             .padding(.horizontal, 16)

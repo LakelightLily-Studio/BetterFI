@@ -13,6 +13,7 @@ struct CaptureWindowPicker: View {
 
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.colorScheme) private var colorScheme
+    @State private var window = FluentWindowBridge()
     @State private var windows: [PlayCoverGame.WindowTarget] = []
     @State private var selection: CGWindowID?
     @State private var target: PlayCoverGame.WindowTarget?
@@ -29,15 +30,24 @@ struct CaptureWindowPicker: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            windowPicker
+        VStack(spacing: 0) {
+            FluentTitleBar(source: nil, bridge: window, displayTitle: "选择捕获窗口")
+            VStack(alignment: .leading, spacing: 12) {
+                windowPicker
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(16)
         .frame(minWidth: 460, minHeight: 340)
         .font(fluentFont())
         .foregroundStyle(theme.text)
         .buttonStyle(FluentButtonStyle())
-        .background(theme.mica)
+        .background {
+            FluentWindowMaterial()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .ignoresSafeArea(.container, edges: .top)
         .task(id: refreshCount) { await loadWindows() }
         .task(id: target?.id) {
             guard let target else { return }

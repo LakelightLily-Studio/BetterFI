@@ -43,6 +43,7 @@ struct BetterGIMac: App {
                 }
             }
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 620, height: 410)
         .commandsRemoved()
 
@@ -53,6 +54,7 @@ struct BetterGIMac: App {
                 ContentUnavailableView("尚未选择窗口", systemImage: "macwindow")
             }
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 700, height: 450)
         .commandsRemoved()
 

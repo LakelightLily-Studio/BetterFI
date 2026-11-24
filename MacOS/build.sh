@@ -60,7 +60,9 @@ cp "$fish_templates/"{switch_bait,wait_bite,lift_rod,exit_fishing}.png "$content
 cp "$element_templates/btn_white_confirm.png" "$contents/Resources/Teleport/"
 cp "$repo_dir/BetterGenshinImpact/GameTask/AutoPick/Assets/1920x1080/icon_settings.png" "$contents/Resources/icon_settings.png"
 cp "$repo_dir/BetterGenshinImpact/GameTask/AutoSkip/Assets/1920x1080/icon_option.png" "$contents/Resources/icon_option.png"
-"$contents/Resources/Recognition/BetterGI.Mac.Recognition" --self-test "$contents/Resources/F.png"
+for key in F E G; do
+    "$contents/Resources/Recognition/BetterGI.Mac.Recognition" --self-test "$contents/Resources/$key.png"
+done
 "$contents/Resources/Recognition/BetterGI.Mac.Recognition" --map-self-test "$contents/Resources/Recognition/MapAssets"
 for list in black white fuzzy_white; do
     test -s "$contents/Resources/Recognition/PickRules/default_pick_${list}_lists.json"

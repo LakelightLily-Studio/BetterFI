@@ -140,6 +140,8 @@ extension XamlControl {
         .disabled(action == nil)
         .help(action == nil ? "未移植" : presentation.raw(options["ToolTip"]) ?? "")
         .accessibilityLabel(config.label ?? presentation.text(node))
+        .keyboardShortcut(options["IsDefault"] == "True" ? .defaultAction
+            : options["IsCancel"] == "True" ? .cancelAction : nil)
     }
 
     private func buttonStyle(_ options: [String: String], prominent: Bool = false) -> FluentButtonStyle {
@@ -237,10 +239,7 @@ extension XamlControl {
             } else if multiline {
                 TextEditor(text: value)
                     .scrollContentBackground(.hidden)
-                    .padding(6)
-                    .frame(minHeight: 70)
-                    .background(theme.control, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(theme.strongStroke, lineWidth: 1) }
+                    .modifier(FluentFieldStyle(multiline: true, minimumHeight: 70))
             } else {
                 TextField(placeholder, text: value)
                     .multilineTextAlignment(options["HorizontalContentAlignment"] == "Center" ? .center : .leading)
@@ -263,20 +262,9 @@ extension XamlControl {
                 Text(session.model.autoPickKey)
             } contents: {
                 ForEach(GameProbeModel.autoPickKeys, id: \.self) { key in
-                    Button {
+                    PickKeyMenuItem(key: key, selected: session.model.autoPickKey) {
                         session.model.setAutoPickKey(key)
-                    } label: {
-                        HStack {
-                            Text(key)
-                            Spacer(minLength: 24)
-                            if session.model.autoPickKey == key {
-                                FluentIcon(symbol: "Checkmark16", size: 14)
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .frame(minWidth: 76, minHeight: 32)
                     }
-                    .buttonStyle(FluentButtonStyle(appearance: .navigation))
                 }
             }
         } else {
@@ -388,30 +376,45 @@ extension XamlControl {
     @ViewBuilder func tabs(_ options: [String: String]) -> some View {
         let items = children.filter { $0.name == "TabItem" }
         let selected = session.tab(presentation.key(node), default: Int(presentation.raw(options["SelectedIndex"]) ?? "") ?? 0)
+        let titles = items.map { item in
+            presentation.raw(item["Header"]) ?? item.property("Header").map(presentation.text) ?? ""
+        }
         VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    let name = presentation.raw(item["Header"]) ?? item.property("Header").map(presentation.text) ?? ""
-                    Button { selected.wrappedValue = index } label: {
-                        Text(name)
-                            .padding(.horizontal, 12)
-                            .frame(height: 36)
-                            .overlay(alignment: .bottom) {
-                                if selected.wrappedValue == index {
-                                    Capsule().fill(theme.accent).frame(width: 18, height: 3)
-                                }
-                            }
-                    }
-                    .buttonStyle(FluentButtonStyle(appearance: .navigation))
-                    .accessibilityAddTraits(selected.wrappedValue == index ? .isSelected : [])
-                }
-                Spacer(minLength: 0)
+            FluentTabBar(titles: titles, selectedIndex: selected.wrappedValue, theme: theme) { index in
+                selected.wrappedValue = index
             }
             if items.indices.contains(selected.wrappedValue) {
                 group(items[selected.wrappedValue].content)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
+    }
+}
+
+/// 拾取按键下拉项，选择后关闭 Fluent 浮层。
+private struct PickKeyMenuItem: View {
+    let key: String
+    let selected: String
+    let choose: () -> Void
+
+    @Environment(\.dismissFluentFlyout) private var dismiss
+
+    var body: some View {
+        Button {
+            choose()
+            dismiss()
+        } label: {
+            HStack {
+                Text(key)
+                Spacer(minLength: 24)
+                if selected == key {
+                    FluentIcon(symbol: "Checkmark16", size: 14)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(minWidth: 76, minHeight: 32)
+        }
+        .buttonStyle(FluentButtonStyle(appearance: .navigation))
     }
 }
 

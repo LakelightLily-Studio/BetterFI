@@ -13,6 +13,7 @@ struct MapDispatcherGroupEditor: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 12) {
                 TextField("配置组名称", text: $group.name)
+                    .modifier(FluentFieldStyle())
                 ForEach($group.entries) { $entry in
                     HStack {
                         Toggle(isOn: $entry.enabled) {

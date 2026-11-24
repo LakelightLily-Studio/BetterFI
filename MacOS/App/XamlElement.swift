@@ -5,7 +5,7 @@ final class XamlElement {
     let id: Int
     let name: String
     let qualifiedName: String
-    let attributes: [String: String]
+    fileprivate(set) var attributes: [String: String]
     fileprivate(set) var children: [XamlElement] = []
     fileprivate(set) var text = ""
 
@@ -130,6 +130,10 @@ enum WindowsViews {
         if path == "View/Pages/HomePage" {
             adaptHomeCaptureSettings(in: document)
             adaptHomeStartSettings(in: document)
+        } else if path == "View/Pages/TriggerSettingsPage" {
+            adaptTriggerSettings(in: document)
+        } else if path.hasPrefix("View/Windows/AutoPick") && path.hasSuffix("ConfigWindow") {
+            adaptPickRuleWindow(in: document)
         }
         documents[path] = document
         return document
@@ -137,11 +141,35 @@ enum WindowsViews {
 
     /// 启动卡片沿用原版布局，只替换平台相关的捕获设置。
     private static func adaptHomeCaptureSettings(in document: XamlElement) {
+        let captureCard = document.first(where: { element in
+            element.name == "CardExpander" && element.first(where: {
+                XamlElement.binding($0["SelectedValue"]) == "Config.CaptureMode"
+            }) != nil
+        })
         guard let settings = document.first(where: { panel in
             panel.name == "StackPanel" && panel.content.contains { row in
                 row.name == "Grid" && row.content.contains { XamlElement.binding($0["SelectedValue"]) == "Config.CaptureMode" }
             }
         }) else { return }
+
+        if let header = captureCard?.property("Header")?.first("Grid"),
+           let buttonStack = header.first(where: { element in
+               element.name == "StackPanel" && element.first(where: {
+                   XamlElement.binding($0["EnableCommand"]) == "StartTriggerCommand"
+               }) != nil
+           }) {
+            buttonStack.attributes["Grid.RowSpan"] = "1"
+            header.children.append(XamlElement(id: -102, name: "ui:TextBlock", attributes: [
+                "Grid.Row": "1",
+                "Grid.Column": "1",
+                "Margin": "0,0,24,0",
+                "HorizontalAlignment": "Right",
+                "VerticalAlignment": "Center",
+                "FontSize": "11",
+                "Foreground": "{ui:ThemeResource TextFillColorTertiaryBrush}",
+                "Text": "{Binding GameAvailabilityText, Mode=OneWay}"
+            ]))
+        }
 
         if let index = settings.children.firstIndex(where: { row in
             row.content.contains { XamlElement.binding($0["IsChecked"]) == "Config.AutoFixWin11BitBlt" }
@@ -250,5 +278,64 @@ enum WindowsViews {
             "Visibility": "{Binding ShowGenshinDetectButton, Converter={StaticResource BooleanToVisibilityConverter}}"
         ])
         row.children.insert(detect, at: browseIndex)
+    }
+
+    /// macOS 使用系统 Vision OCR，页面上只保留引擎名称和平台说明。
+    private static func adaptTriggerSettings(in document: XamlElement) {
+        updateDescendants(in: document) { element in
+            if element.name == "ComboBox",
+               XamlElement.binding(element["SelectedItem"]) == "Config.AutoPickConfig.OcrEngine" {
+                return XamlElement(id: element.id, name: "ui:TextBlock", attributes: [
+                    "Grid.Row": "0",
+                    "Grid.RowSpan": "2",
+                    "Grid.Column": "1",
+                    "Width": "100",
+                    "Margin": "0,0,8,0",
+                    "VerticalAlignment": "Center",
+                    "TextWrapping": "Wrap",
+                    "Text": "{i18n:T Apple Vision}"
+                ])
+            }
+            if let text = XamlElement.display(element["Text"]),
+               text == "Paddle可识别所有文字，速度慢，消耗少；Yap可识别部分文字，快且准，消耗大" {
+                return element.updating([
+                    "Text": "{i18n:T Apple Vision 使用 macOS 系统内置文字识别，无需下载模型，识别中文物品名称稳定且资源占用低。}"
+                ])
+            }
+            return nil
+        }
+    }
+
+    /// 独立规则窗口使用自绘标题栏，并把底部按钮固定为原版尺寸。
+    private static func adaptPickRuleWindow(in document: XamlElement) {
+        document.attributes.removeValue(forKey: "Width")
+        document.attributes.removeValue(forKey: "Height")
+        updateDescendants(in: document) { element in
+            if element.name == "TitleBar" {
+                return element.updating(["Visibility": "Collapsed"])
+            }
+            guard element.name == "Button",
+                  ["SaveCommand", "CancelCommand"].contains(XamlElement.binding(element["Command"])) else {
+                return nil
+            }
+            return element.updating([
+                "MinWidth": "88",
+                "MinHeight": "32",
+                "Height": "32",
+                "VerticalAlignment": "Center"
+            ])
+        }
+    }
+
+    /// 原地替换符合条件的后代；返回 nil 时继续向下查找。
+    private static func updateDescendants(in node: XamlElement,
+                                          transform: (XamlElement) -> XamlElement?) {
+        for index in node.children.indices {
+            if let replacement = transform(node.children[index]) {
+                node.children[index] = replacement
+            } else {
+                updateDescendants(in: node.children[index], transform: transform)
+            }
+        }
     }
 }

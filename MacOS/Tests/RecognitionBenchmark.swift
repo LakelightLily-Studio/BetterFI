@@ -231,6 +231,8 @@ struct RecognitionBenchmark {
 
         let fakeResources = temporary.appending(path: "fake")
         try FileManager.default.createDirectory(at: fakeResources.appending(path: "Recognition"), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: resources.appending(path: "F.png"),
+                                         to: fakeResources.appending(path: "F.png"))
         let executable = fakeResources.appending(path: "Recognition/BetterGI.Mac.Recognition")
         try Data("#!/bin/sh\nexec /bin/sleep 30\n".utf8).write(to: executable)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)

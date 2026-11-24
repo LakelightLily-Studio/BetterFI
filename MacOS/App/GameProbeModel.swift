@@ -156,9 +156,9 @@ final class GameProbeModel {
 
     var gameAvailabilityText: String {
         switch gameAvailability {
-        case .notRunning: return "未检测到原神进程"
-        case .windowUnavailable: return "原神已启动，等待游戏窗口"
-        case .ready: return "已检测到原神和可捕获游戏窗口"
+        case .notRunning: return "原神未启动"
+        case .windowUnavailable: return "等待可捕获窗口"
+        case .ready: return "原神窗口正常"
         }
     }
 
@@ -316,8 +316,8 @@ final class GameProbeModel {
         }
     }
 
-    func startAutoPick() {
-        run { app in
+    private func startAutoPick(in app: NSRunningApplication) {
+        run(in: app) { app in
             try self.requireScreenAccess()
             try self.requireInputAccess()
             self.isAutoPicking = true
@@ -409,15 +409,16 @@ final class GameProbeModel {
     }
 
     private func refreshGameAvailability() async {
-        guard let app = gameApplication else {
+        guard let app = PlayCoverGame.running else {
             hasGame = false
             gameAvailability = .notRunning
             return
         }
         hasGame = true
         do {
+            let connectedWindowID = captureConnection?.window.isGame == true ? captureConnection?.window.id : nil
             let source = try await PlayCoverGame.findWindow(processID: app.processIdentifier,
-                                                            windowID: captureConnection?.window.id)
+                                                            windowID: connectedWindowID)
             gameAvailability = source == nil ? .windowUnavailable : .ready
         } catch {
             gameAvailability = .windowUnavailable
@@ -427,9 +428,10 @@ final class GameProbeModel {
 
     private func resumePersistedAutoPickIfReady() {
         guard autoPickEnabled, autoPickRestorePending,
-              gameAvailability == .ready, !isAutoPicking, operation == nil else { return }
+              gameAvailability == .ready, !isAutoPicking, operation == nil,
+              let app = PlayCoverGame.running else { return }
         autoPickRestorePending = false
-        startAutoPick()
+        startAutoPick(in: app)
     }
 
     /// 自动查找并连接原神主窗口。
@@ -582,13 +584,13 @@ final class GameProbeModel {
             if let decision = self.nameFilter.decisionWithoutName(isExcludedIcon: match.isExcludedIcon), !decision.shouldPick {
                 self.lastItemName = ""
                 self.lastPickDecision = decision.reason
-                self.status = "识别到 F（匹配度 \(score)）。\(decision.reason)"
+                self.status = "识别到 \(self.autoPickKey)（匹配度 \(score)）。\(decision.reason)"
                 return
             }
             let name = try await self.readItemName(match: match)
             let decision = self.nameFilter.decide(name, isExcludedIcon: match.isExcludedIcon)
             self.lastPickDecision = decision.reason
-            self.status = "识别到 F（匹配度 \(score)），物品名称：\(name ?? "未识别")。\(decision.reason)"
+            self.status = "识别到 \(self.autoPickKey)（匹配度 \(score)），物品名称：\(name ?? "未识别")。\(decision.reason)"
         }
     }
 

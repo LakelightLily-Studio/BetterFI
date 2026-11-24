@@ -2,6 +2,9 @@ import SwiftUI
 
 /// 输入文本保留系统的编辑、键盘和输入法能力，边框由 Fluent 样式绘制。
 struct FluentFieldStyle: ViewModifier {
+    var multiline = false
+    var minimumHeight: CGFloat = 32
+
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -13,9 +16,10 @@ struct FluentFieldStyle: ViewModifier {
         content
             .textFieldStyle(.plain)
             .focused($focused)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 5)
-            .frame(minHeight: 32)
+            .focusEffectDisabled()
+            .padding(.horizontal, 10)
+            .padding(.vertical, multiline ? 7 : 4)
+            .frame(minHeight: minimumHeight)
             .background(theme.control, in: shape)
             .overlay { shape.strokeBorder(theme.strongStroke, lineWidth: 1).allowsHitTesting(false) }
             .overlay(alignment: .bottom) {
@@ -25,6 +29,7 @@ struct FluentFieldStyle: ViewModifier {
                     .padding(.horizontal, 2)
                     .allowsHitTesting(false)
             }
+            .clipShape(shape)
             .opacity(isEnabled ? 1 : 0.50)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.083), value: focused)
     }

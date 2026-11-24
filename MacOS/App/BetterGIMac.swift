@@ -7,14 +7,24 @@ struct BetterGIMac: App {
     @State private var capturePreview: (id: UUID, target: PlayCoverGame.WindowTarget)?
     @Environment(\.openWindow) private var openWindow
 
-    init() { FluentTheme.registerFonts() }
+    init() {
+        FluentTheme.registerFonts()
+        FluentFocusMonitor.install()
+    }
 
     var body: some Scene {
         let mainWindow = WindowsViews.document("View/MainWindow")
         Window(FluentTitleBar.applicationTitle, id: "game-probe") {
-            BetterGIWindowView(model: model) { purpose in
-                openWindow(id: CaptureWindowPicker.sceneID, value: purpose)
-            }
+            BetterGIWindowView(
+                model: model,
+                openCapturePicker: { purpose in
+                    openWindow(id: CaptureWindowPicker.sceneID, value: purpose)
+                },
+                openPickRules: { mode in
+                    let purpose: PickRuleWindow.Purpose = mode == .blacklist ? .blacklist : .whitelist
+                    openWindow(id: PickRuleWindow.sceneID, value: purpose)
+                }
+            )
             .onDisappear(perform: model.stopCapture)
         }
         .windowStyle(.hiddenTitleBar)
@@ -45,6 +55,16 @@ struct BetterGIMac: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 620, height: 410)
+        .commandsRemoved()
+
+        WindowGroup("配置规则", id: PickRuleWindow.sceneID, for: PickRuleWindow.Purpose.self) { $purpose in
+            if let purpose {
+                PickRuleWindow(purpose: purpose, model: model)
+            }
+        }
+        .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentSize)
+        .defaultSize(width: 820, height: 640)
         .commandsRemoved()
 
         Window("测试图像捕获", id: CapturePreviewWindow.sceneID) {

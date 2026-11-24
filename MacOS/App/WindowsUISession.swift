@@ -7,12 +7,14 @@ import SwiftUI
 @Observable
 final class WindowsUISession {
     enum Dialog: String, Identifiable {
-        case blacklist, whitelist, routes, routeSettings, scripts, dispatcher
+        case routes, routeSettings, scripts, dispatcher
         var id: String { rawValue }
     }
 
     let model: GameProbeModel
     private let openCapturePicker: (CaptureWindowPicker.Purpose) -> Void
+    private let openPickRules: (PickNameFilter.Mode) -> Void
+    var closePickRules: (() -> Void)?
     var dialog: Dialog?
     var banner: URL?
     var selectedGroupID: UUID?
@@ -31,10 +33,13 @@ final class WindowsUISession {
     private var pageChoices: [String: Bool] = [:]
     private var tabChoices: [String: Int] = [:]
     private var pickDraft = PickDraft()
+    private var pickRuleMode: PickNameFilter.Mode?
 
-    init(model: GameProbeModel, openCapturePicker: @escaping (CaptureWindowPicker.Purpose) -> Void) {
+    init(model: GameProbeModel, openCapturePicker: @escaping (CaptureWindowPicker.Purpose) -> Void,
+         openPickRules: @escaping (PickNameFilter.Mode) -> Void = { _ in }) {
         self.model = model
         self.openCapturePicker = openCapturePicker
+        self.openPickRules = openPickRules
     }
 
     func expanded(_ key: String, default initial: Bool) -> Binding<Bool> {
@@ -104,7 +109,7 @@ final class WindowsUISession {
         case "Config.GenshinStartConfig.LinkedStartEnabled":
             return Binding(get: { self.model.linkedStartEnabled }, set: { self.model.linkedStartEnabled = $0 })
         case "Config.AutoPickConfig.Enabled":
-            return Binding(get: { self.model.autoPickEnabled }, set: self.model.setAutoPickEnabled)
+            return Binding(get: { self.model.autoPickEnabled }, set: { self.model.setAutoPickEnabled($0) })
         case "PickEnabled": return Binding(get: { self.pickDraft.pickEnabled }, set: { self.pickDraft.pickEnabled = $0 })
         case "DoNotPickEnabled": return Binding(get: { self.pickDraft.excludeEnabled }, set: { self.pickDraft.excludeEnabled = $0 })
         default: return nil
@@ -134,7 +139,7 @@ final class WindowsUISession {
         case "SaveCommand" where page.hasPrefix("AutoPick"):
             return savePickRules
         case "CancelCommand" where page.hasPrefix("AutoPick"):
-            return { self.dialog = nil }
+            return { self.closePickRules?() }
         case "OpenDevToolsCommand" where page == "MapPathingPage":
             return { self.dialog = .routes }
         case "OpenSettingsCommand" where page == "MapPathingPage":
@@ -212,21 +217,20 @@ final class WindowsUISession {
         model.nameFilterEnabled = true
     }
 
-    private func openPickRules(_ mode: PickNameFilter.Mode) {
+    func preparePickRules(_ mode: PickNameFilter.Mode) {
+        pickRuleMode = mode
         switch mode {
         case .blacklist:
             pickDraft = PickDraft(pick: model.blacklistAllowedNames, exclude: model.blacklistExcludedNames,
                                   fuzzy: model.blacklistFuzzyNames, pickEnabled: model.blacklistAllowedEnabled)
-            dialog = .blacklist
         case .whitelist:
             pickDraft = PickDraft(pick: model.whitelistAllowedNames, exclude: model.whitelistExcludedNames,
                                   excludeEnabled: model.whitelistExcludedEnabled)
-            dialog = .whitelist
         }
     }
 
     private func savePickRules() {
-        switch dialog {
+        switch pickRuleMode {
         case .blacklist:
             model.blacklistAllowedNames = pickDraft.pick
             model.blacklistExcludedNames = pickDraft.exclude
@@ -238,7 +242,7 @@ final class WindowsUISession {
             model.whitelistExcludedEnabled = pickDraft.excludeEnabled
         default: return
         }
-        dialog = nil
+        closePickRules?()
     }
 
     private func openRoutesFolder() {

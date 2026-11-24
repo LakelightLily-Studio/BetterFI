@@ -11,8 +11,13 @@ struct BetterGIWindowView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
 
-    init(model: GameProbeModel, openCapturePicker: @escaping (CaptureWindowPicker.Purpose) -> Void) {
-        _session = State(initialValue: WindowsUISession(model: model, openCapturePicker: openCapturePicker))
+    init(model: GameProbeModel, openCapturePicker: @escaping (CaptureWindowPicker.Purpose) -> Void,
+         openPickRules: @escaping (PickNameFilter.Mode) -> Void) {
+        _session = State(initialValue: WindowsUISession(
+            model: model,
+            openCapturePicker: openCapturePicker,
+            openPickRules: openPickRules
+        ))
     }
 
     private var model: GameProbeModel { session.model }

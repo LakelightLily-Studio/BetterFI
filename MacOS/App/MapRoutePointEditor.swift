@@ -12,7 +12,9 @@ struct MapRoutePointEditor: View {
         Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
             GridRow {
                 TextField("X 坐标", value: $point.x, format: .number.precision(.fractionLength(0...6)))
+                    .modifier(FluentFieldStyle())
                 TextField("Y 坐标", value: $point.y, format: .number.precision(.fractionLength(0...6)))
+                    .modifier(FluentFieldStyle())
             }
             GridRow {
                 Picker("点位类型", selection: $point.type) {
@@ -30,6 +32,7 @@ struct MapRoutePointEditor: View {
                     ForEach(MapRouteActions.supported, id: \.code) { entry in Text(entry.title).tag(entry.code) }
                 }
                 TextField("动作参数", text: $point.actionParameters)
+                    .modifier(FluentFieldStyle())
             }
         }
     }

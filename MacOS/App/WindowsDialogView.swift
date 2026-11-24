@@ -8,18 +8,6 @@ struct WindowsDialogView: View {
 
     var body: some View {
         switch dialog {
-        case .blacklist, .whitelist:
-            let mode = dialog == .blacklist ? "Blacklist" : "Whitelist"
-            let name = "AutoPick\(mode)ConfigWindow"
-            if let document = WindowsViews.document("View/Windows/\(name)") {
-                let resources = XamlResources(document: document, theme: theme)
-                XamlControl(node: document, presentation: XamlPresentation(page: name, resources: resources,
-                                                                          theme: theme, session: session))
-                    .frame(width: resources.number(document["Width"]) ?? 700,
-                           height: resources.number(document["Height"]) ?? 520)
-                    .font(fluentFont())
-                    .background(theme.mica)
-            }
         case .routes:
             chrome("开发者工具") {
                 MapTrackingView(model: session.model)

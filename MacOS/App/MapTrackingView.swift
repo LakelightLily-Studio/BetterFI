@@ -22,6 +22,7 @@ struct MapTrackingView: View {
             .disabled(model.isBusy || maps.isRecording)
             HStack(spacing: 12) {
                 TextField("路线名称", text: $maps.route.name)
+                    .modifier(FluentFieldStyle())
                 Picker("地图", selection: $maps.route.mapName) {
                     if MapRouteScene(rawValue: maps.route.mapName) == nil { Text(maps.route.mapName).tag(maps.route.mapName) }
                     ForEach(MapRouteScene.allCases) { scene in Text(scene.title).tag(scene.rawValue) }

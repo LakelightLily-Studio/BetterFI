@@ -13,8 +13,10 @@ struct MapRouteSettingsView: View {
                 Toggle("执行中自动拾取", isOn: $options.autoPick)
                 Stepper("失败后重试 \(options.retryCount) 次", value: $options.retryCount, in: 0...5)
                 TextField("账号标记", text: $options.account, prompt: Text("用于区分各账号的路线冷却"))
+                    .modifier(FluentFieldStyle())
                 Stepper("路线冷却 \(options.cooldownHours) 小时", value: $options.cooldownHours, in: 0...168)
                 TextField("队伍名称", text: $options.partyName)
+                    .modifier(FluentFieldStyle())
                 slot("行走位", selection: $options.walkingSlot)
                 slot("生存位", selection: $options.guardianSlot)
                 Stepper("生存位战技间隔 \(options.guardianIntervalSeconds) 秒", value: $options.guardianIntervalSeconds, in: 0...120)
@@ -31,6 +33,7 @@ struct MapRouteSettingsView: View {
                 slot("聚集材料", selection: $options.lootSlot)
                 TextField("自动战斗策略", text: $options.fightStrategy, axis: .vertical)
                     .lineLimit(2...5)
+                    .modifier(FluentFieldStyle(multiline: true, minimumHeight: 70))
             }
             HStack {
                 Spacer()

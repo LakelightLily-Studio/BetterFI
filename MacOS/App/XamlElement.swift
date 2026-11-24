@@ -127,7 +127,10 @@ enum WindowsViews {
         if let document = documents[path] { return document }
         guard let directory = Bundle.main.resourceURL?.appendingPathComponent("WindowsUI"),
               let document = XamlDocumentParser.read(directory.appendingPathComponent(path + ".xaml")) else { return nil }
-        if path == "View/Pages/HomePage" { adaptHomeCaptureSettings(in: document) }
+        if path == "View/Pages/HomePage" {
+            adaptHomeCaptureSettings(in: document)
+            adaptHomeStartSettings(in: document)
+        }
         documents[path] = document
         return document
     }
@@ -170,6 +173,48 @@ enum WindowsViews {
                         break
                     }
                 }
+            }
+        }
+    }
+
+    /// 启动卡片保留 macOS 可使用的同时启动、应用选择、启动参数和自动进入游戏。
+    private static func adaptHomeStartSettings(in document: XamlElement) {
+        guard let card = document.first(where: { element in
+            element.name == "CardExpander" && element.first(where: {
+                XamlElement.binding($0["IsChecked"]) == "Config.GenshinStartConfig.LinkedStartEnabled"
+            }) != nil
+        }), let settings = card.content.first(where: { $0.name == "StackPanel" }) else { return }
+
+        for row in settings.content {
+            for (index, control) in row.children.enumerated() {
+                if XamlElement.display(control["Text"]) == "原神安装位置（不支持云原神的联动启动）" {
+                    row.children[index] = control.updating(["Text": "{i18n:T 原神安装位置}"])
+                } else if XamlElement.binding(control["Text"]) == "Config.GenshinStartConfig.InstallPath" {
+                    row.children[index] = control.updating([
+                        "Text": "{Binding Config.GenshinStartConfig.InstallPath, Mode=OneWay}"
+                    ])
+                }
+            }
+        }
+
+        removeStartRows(in: settings, matching: [
+            "Config.GenshinStartConfig.AutoDisableGenshinHdrEnabled",
+            "Config.GenshinStartConfig.StartGameWithCmd",
+            "Config.GenshinStartConfig.RecordGameTimeEnabled"
+        ])
+    }
+
+    /// 删除整行时同步移除其前置分隔线，避免卡片末尾残留空行。
+    private static func removeStartRows(in settings: XamlElement, matching bindings: Set<String>) {
+        let rows = settings.children.indices.filter { index in
+            settings.children[index].content.contains { control in
+                XamlElement.binding(control["IsChecked"]).map(bindings.contains) == true
+            }
+        }
+        for index in rows.reversed() {
+            settings.children.remove(at: index)
+            if index > 0, settings.children[index - 1].name == "Separator" {
+                settings.children.remove(at: index - 1)
             }
         }
     }

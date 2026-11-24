@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import Observation
+import UniformTypeIdentifiers
 
 /// 管理截图、单次操作和前台自动拾取，保证同一时间只有一个任务运行。
 @MainActor
@@ -17,6 +18,16 @@ final class GameProbeModel {
     /// 实时触发在等待识别时使用的轮询间隔，单位为毫秒。
     private(set) var triggerInterval = 50
     private static let triggerIntervalKey = "RealtimeTriggerIntervalMilliseconds"
+    private static let linkedStartEnabledKey = "LinkedStartGenshinEnabled"
+    private static let genshinInstallPathKey = "GenshinInstallationPath"
+    /// 启动截图器时是否在原神未运行时自动启动所选应用。
+    var linkedStartEnabled = false {
+        didSet { UserDefaults.standard.set(linkedStartEnabled, forKey: Self.linkedStartEnabledKey) }
+    }
+    /// 用户通过系统文件选择器指定的原神应用包路径。
+    private(set) var genshinInstallPath = "" {
+        didSet { UserDefaults.standard.set(genshinInstallPath, forKey: Self.genshinInstallPathKey) }
+    }
     private(set) var isAutoPicking = false
     /// 千音雅集占用当前任务槽时，页面可以直接停止演奏。
     private(set) var isMusicPlaying = false
@@ -74,6 +85,8 @@ final class GameProbeModel {
     init() {
         let savedInterval = UserDefaults.standard.integer(forKey: Self.triggerIntervalKey)
         if (1...Int(Int32.max)).contains(savedInterval) { triggerInterval = savedInterval }
+        linkedStartEnabled = UserDefaults.standard.bool(forKey: Self.linkedStartEnabledKey)
+        genshinInstallPath = UserDefaults.standard.string(forKey: Self.genshinInstallPathKey) ?? ""
         if let settings = PickFilterSettings.load() {
             nameFilterEnabled = settings.nameFilterEnabled
             pickFilterMode = settings.mode
@@ -107,6 +120,29 @@ final class GameProbeModel {
     func setTriggerInterval(_ milliseconds: Int) {
         triggerInterval = min(max(1, milliseconds), Int(Int32.max))
         UserDefaults.standard.set(triggerInterval, forKey: Self.triggerIntervalKey)
+    }
+
+    /// 使用系统模态文件选择器限定选择应用包，并保留到下次启动。
+    func selectGenshinInstallPath() {
+        let panel = NSOpenPanel()
+        panel.title = "选择原神应用"
+        panel.message = "请选择原神 .app 文件"
+        panel.prompt = "选择"
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.resolvesAliases = true
+        if !genshinInstallPath.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: genshinInstallPath).deletingLastPathComponent()
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard url.pathExtension.lowercased() == "app" else {
+            status = "请选择原神 .app 文件。"
+            return
+        }
+        genshinInstallPath = url.path
+        status = "已选择原神应用：\(url.lastPathComponent)"
     }
 
     /// 连接原神前台后启动单曲演奏，与自动拾取共用任务互斥和停止入口。
@@ -200,11 +236,20 @@ final class GameProbeModel {
     /// 自动查找并连接原神主窗口。
     func startCapture() {
         guard !captureStarted, !isBusy else { return }
-        guard let app = PlayCoverGame.running else {
+        if let app = PlayCoverGame.running {
+            connectCapture(in: app)
+            return
+        }
+        guard linkedStartEnabled,
+              let applicationURL = selectedGenshinApplicationURL else {
             hasGame = false
             showCaptureStartWarning()
             return
         }
+        launchGenshinAndStartCapture(at: applicationURL)
+    }
+
+    private func connectCapture(in app: NSRunningApplication) {
         run(in: app) { app in
             try self.requireScreenAccess()
             let source = try await PlayCoverGame.findWindow(processID: app.processIdentifier)
@@ -216,6 +261,56 @@ final class GameProbeModel {
             }
             try await self.connectCapture(to: source, app: app)
         }
+    }
+
+    /// 启动所选应用后等待进程和可捕获窗口，再完成截图器连接。
+    private func launchGenshinAndStartCapture(at applicationURL: URL) {
+        guard operation == nil else { return }
+        hasGame = false
+        status = "正在启动原神…"
+        operation = Task {
+            do {
+                try await PlayCoverGame.launch(at: applicationURL)
+                let app = try await PlayCoverGame.waitForRunning()
+                self.hasGame = true
+                self.status = "原神已启动，正在等待游戏窗口…"
+                try self.requireScreenAccess()
+                let source = try await self.waitForCaptureWindow(processID: app.processIdentifier)
+                try await self.connectCapture(to: source, app: app)
+            } catch is CancellationError {
+                status = "操作已取消。"
+            } catch {
+                status = error.localizedDescription
+            }
+            await recognizer.close()
+            operation = nil
+        }
+    }
+
+    private var selectedGenshinApplicationURL: URL? {
+        guard !genshinInstallPath.isEmpty else { return nil }
+        let url = URL(fileURLWithPath: genshinInstallPath)
+        guard url.pathExtension.lowercased() == "app",
+              FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return url
+    }
+
+    /// 启动后游戏窗口可能比进程更晚出现，最多等待 30 秒。
+    private func waitForCaptureWindow(processID: pid_t) async throws -> PlayCoverGame.WindowSource {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(30)
+        var lastError: (any Error)?
+        while clock.now < deadline {
+            try Task.checkCancellation()
+            do {
+                if let source = try await PlayCoverGame.findWindow(processID: processID) { return source }
+            } catch {
+                lastError = error
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        if let lastError { throw lastError }
+        throw PlayCoverGame.failure("已启动原神，但未检测到可捕获的游戏窗口。请还原游戏窗口后重试。")
     }
 
     /// 每次启动失败都重新开始 Toast 的显示时间。

@@ -67,6 +67,34 @@ enum PlayCoverGame {
         return nil
     }
 
+    /// 通过 Launch Services 启动用户选择的 .app，并等待应用完成注册。
+    static func launch(at url: URL) async throws {
+        guard url.pathExtension.lowercased() == "app",
+              FileManager.default.fileExists(atPath: url.path) else {
+            throw failure("所选原神应用已不可用，请重新选择 .app 文件。")
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
+            }
+        }
+    }
+
+    /// 应用启动后由 Launch Services 异步注册进程，因此轮询等待原神可用。
+    static func waitForRunning(timeout: Duration = .seconds(30)) async throws -> NSRunningApplication {
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        while clock.now < deadline {
+            try Task.checkCancellation()
+            if let app = running { return app }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw failure("启动原神失败或等待超时。请确认所选 .app 能够正常启动。")
+    }
+
     /// 在用户发起交互时请求一次前台切换，失焦恢复由用户切回游戏。
     static func requestForeground(_ app: NSRunningApplication) {
         guard NSApp.isActive, !app.isTerminated, !isForeground(app) else { return }

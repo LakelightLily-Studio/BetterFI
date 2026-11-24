@@ -55,6 +55,9 @@ final class WindowsUISession {
         case "Config.CaptureMode", "Config.GameCaptureConfig.CaptureMode": return "ScreenCaptureKit"
         case "Config.AutoPickConfig.PickKey": return "F"
         case "Config.TriggerInterval": return String(model.triggerInterval)
+        case "Config.GenshinStartConfig.LinkedStartEnabled": return String(model.linkedStartEnabled)
+        case "Config.GenshinStartConfig.InstallPath":
+            return model.genshinInstallPath.isEmpty ? "尚未选择原神 .app 文件" : model.genshinInstallPath
         case "IsBlacklistAutoPickMode": return String(model.pickFilterMode == .blacklist)
         case "IsWhitelistAutoPickMode": return String(model.pickFilterMode == .whitelist)
         case "IsChildSessionEntryVisible", "IsPrimary", "IsRoot": return "true"
@@ -97,6 +100,8 @@ final class WindowsUISession {
 
     func toggleBinding(_ path: String?) -> Binding<Bool>? {
         switch path {
+        case "Config.GenshinStartConfig.LinkedStartEnabled":
+            return Binding(get: { self.model.linkedStartEnabled }, set: { self.model.linkedStartEnabled = $0 })
         case "Config.AutoPickConfig.Enabled":
             return Binding(get: { self.model.isAutoPicking }, set: { enabled in
                 if enabled, !self.model.isBusy { self.model.startAutoPick() }
@@ -120,6 +125,8 @@ final class WindowsUISession {
             return { self.openCapturePicker(.test) }
         case "ManualPickWindowCommand":
             return { self.openCapturePicker(.manual) }
+        case "SelectInstallPathCommand":
+            return model.selectGenshinInstallPath
         case "OpenBlacklistModeConfigCommand":
             return { self.openPickRules(.blacklist) }
         case "OpenWhitelistModeConfigCommand":

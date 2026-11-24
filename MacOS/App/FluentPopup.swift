@@ -1,0 +1,195 @@
+import AppKit
+import SwiftUI
+
+/// 下拉菜单的窗口级承载器，避免被卡片圆角、裁剪和滚动容器截断。
+@MainActor
+final class FluentPopupCenter: ObservableObject {
+    static let shared = FluentPopupCenter()
+
+    struct Presentation: Identifiable {
+        let id = UUID()
+        let anchor: CGPoint
+        let sourceRect: CGRect?
+        let width: CGFloat?
+        let estimatedWidth: CGFloat
+        let estimatedHeight: CGFloat
+        let content: AnyView
+        let onClose: () -> Void
+    }
+
+    @Published private(set) var presentation: Presentation?
+    private var bounds: CGRect?
+    private var monitor: Any?
+    private var installed = false
+
+    private init() {}
+
+    func present<Content: View>(anchor: CGPoint, sourceRect: CGRect?, width: CGFloat?,
+                                estimatedWidth: CGFloat, estimatedHeight: CGFloat,
+                                onClose: @escaping () -> Void,
+                                @ViewBuilder content: () -> Content) {
+        FluentContextMenuCenter.shared.close()
+        if presentation != nil { close() }
+        let value = Presentation(
+            anchor: anchor,
+            sourceRect: sourceRect,
+            width: width,
+            estimatedWidth: estimatedWidth,
+            estimatedHeight: estimatedHeight,
+            content: AnyView(content()),
+            onClose: onClose
+        )
+        bounds = nil
+        installMonitor()
+        withAnimation(.timingCurve(0.075, 0.82, 0.165, 1, duration: 0.167)) {
+            presentation = value
+        }
+    }
+
+    func close() {
+        guard let value = presentation else {
+            bounds = nil
+            return
+        }
+        withAnimation(nil) { presentation = nil }
+        bounds = nil
+        value.onClose()
+    }
+
+    func updateBounds(_ rect: CGRect) {
+        bounds = rect
+    }
+
+    private func installMonitor() {
+        guard !installed else { return }
+        installed = true
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { event in
+            let type = event.type
+            let location = event.locationInWindow
+            let keyCode = event.keyCode
+            let handled = MainActor.assumeIsolated {
+                FluentPopupCenter.shared.handle(type: type, location: location, keyCode: keyCode)
+            }
+            return handled ? nil : event
+        }
+    }
+
+    private func handle(type: NSEvent.EventType, location: CGPoint, keyCode: UInt16) -> Bool {
+        guard let presentation else { return false }
+        switch type {
+        case .leftMouseDown:
+            if presentation.sourceRect?.contains(location) == true {
+                return false
+            }
+            if bounds?.contains(location) == true {
+                return false
+            }
+            close()
+            return true
+        case .rightMouseDown:
+            close()
+            return false
+        case .keyDown:
+            if keyCode == 53 {
+                close()
+                return true
+            }
+            return false
+        default:
+            return false
+        }
+    }
+}
+
+/// 记录下拉按钮在窗口中的区域，用于弹出定位和点击回传。
+@MainActor
+final class FluentPopupSource {
+    weak var view: NSView?
+
+    var frame: CGRect? {
+        guard let view, view.window != nil else { return nil }
+        return view.convert(view.bounds, to: nil)
+    }
+}
+
+struct FluentPopupSourceProbe: NSViewRepresentable {
+    let source: FluentPopupSource
+
+    func makeNSView(context: Context) -> SourceView {
+        let view = SourceView()
+        view.source = source
+        source.view = view
+        return view
+    }
+
+    func updateNSView(_ view: SourceView, context: Context) {
+        view.source = source
+        source.view = view
+    }
+
+    final class SourceView: NSView {
+        weak var source: FluentPopupSource?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { source?.view = self }
+        }
+    }
+}
+
+/// 主窗口顶层的下拉菜单层。
+struct FluentPopupHost: View {
+    @ObservedObject private var center = FluentPopupCenter.shared
+
+    var body: some View {
+        GeometryReader { proxy in
+            if let presentation = center.presentation {
+                let root = FluentContextMenuCenter.shared.rootFrame
+                let frame = root.width > 0 ? root : CGRect(origin: .zero, size: proxy.size)
+                let localX = presentation.anchor.x - frame.minX
+                let localY = frame.maxY - presentation.anchor.y
+                let width = presentation.width ?? presentation.estimatedWidth
+                let x = localX + width > proxy.size.width
+                    ? max(0, localX - width)
+                    : max(0, localX)
+                let y = localY + presentation.estimatedHeight > proxy.size.height
+                    ? max(0, localY - presentation.estimatedHeight)
+                    : max(0, localY)
+                presentation.content
+                    .frame(width: presentation.width, alignment: .leading)
+                    .background { FluentPopupBoundsProbe() }
+                    .offset(x: x, y: y)
+                    .transition(.asymmetric(insertion: .offset(y: -90), removal: .identity))
+                    .id(presentation.id)
+            }
+        }
+        .allowsHitTesting(center.presentation != nil)
+    }
+}
+
+private struct FluentPopupBoundsProbe: NSViewRepresentable {
+    func makeNSView(context: Context) -> ProbeView { ProbeView() }
+
+    func updateNSView(_ view: ProbeView, context: Context) {}
+
+    final class ProbeView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            report()
+        }
+
+        override func layout() {
+            super.layout()
+            report()
+        }
+
+        func report() {
+            guard window != nil else { return }
+            FluentPopupCenter.shared.updateBounds(convert(bounds, to: nil))
+        }
+    }
+}

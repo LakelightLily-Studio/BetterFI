@@ -75,6 +75,10 @@ struct BetterGIWindowView: View {
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.toast?.id)
         .overlay(alignment: .topLeading) {
+            FluentPopupHost()
+                .zIndex(290)
+        }
+        .overlay(alignment: .topLeading) {
             FluentContextMenuHost(theme: theme)
                 .zIndex(300)
         }

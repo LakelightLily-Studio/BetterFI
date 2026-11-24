@@ -1,17 +1,13 @@
-import AppKit
 import SwiftUI
 
-/// Fluent 下拉框和菜单共用的弹出列表，菜单项沿用其原版标签和命令。
+/// Fluent 下拉框和菜单共用的弹出列表，菜单在窗口级弹出层中显示。
 struct FluentFlyout<Label: View, Contents: View>: View {
     let action: String
     @ViewBuilder var label: Label
     @ViewBuilder var contents: Contents
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var open = false
-    @State private var fieldFrame = CGRect.zero
-    @State private var eventMonitor: Any?
-    @State private var regionTracker = FlyoutRegionTracker()
+    @State private var source = FluentPopupSource()
 
     private var theme: FluentTheme { FluentTheme(dark: colorScheme == .dark) }
 
@@ -26,30 +22,11 @@ struct FluentFlyout<Label: View, Contents: View>: View {
         .accessibilityLabel(action)
         .accessibilityValue(open ? "已展开" : "已折叠")
         .background {
-            ZStack {
-                GeometryReader { proxy in
-                    Color.clear.preference(key: FlyoutFrameKey.self, value: proxy.frame(in: .global))
-                }
-                FlyoutRegionRepresentable(tracker: regionTracker, region: .field)
-            }
+            FluentPopupSourceProbe(source: source)
         }
-        .overlay(alignment: .topLeading) {
-            if open {
-                menu
-                    .offset(y: fieldFrame.height + 1)
-                    .transition(.asymmetric(insertion: .offset(y: -90), removal: .identity))
-                    .zIndex(100)
-            }
-        }
-        .onPreferenceChange(FlyoutFrameKey.self) { frame in
-            Task { @MainActor in fieldFrame = frame }
-        }
-        .onChange(of: open) { _, value in updateDismissMonitor(value) }
-        .onExitCommand { close() }
         .onDisappear {
-            if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
+            if open { FluentPopupCenter.shared.close() }
         }
-        .zIndex(open ? 100 : 0)
     }
 
     private var menu: some View {
@@ -57,7 +34,7 @@ struct FluentFlyout<Label: View, Contents: View>: View {
             contents
         }
         .padding(.vertical, 3)
-        .frame(minWidth: max(140, fieldFrame.width))
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(theme.flyout, in: RoundedRectangle(cornerRadius: 8))
         .overlay {
             RoundedRectangle(cornerRadius: 8)
@@ -65,90 +42,26 @@ struct FluentFlyout<Label: View, Contents: View>: View {
                 .allowsHitTesting(false)
         }
         .shadow(color: .black.opacity(0.135), radius: 10, y: 5)
-        .background {
-            FlyoutRegionRepresentable(tracker: regionTracker, region: .menu)
-        }
-        .environment(\.dismissFluentFlyout, { close() })
+        .environment(\.dismissFluentFlyout, { FluentPopupCenter.shared.close() })
     }
 
     private func toggle() {
         if open {
-            close()
-        } else {
-            if !reduceMotion {
-                withAnimation(.timingCurve(0.075, 0.82, 0.165, 1, duration: 0.167)) { open = true }
-            } else {
-                open = true
-            }
+            FluentPopupCenter.shared.close()
+            return
         }
-    }
-
-    private func close() {
-        withAnimation(nil) { open = false }
-    }
-
-    /// 点击下拉框和菜单之外的区域时关闭菜单。
-    private func updateDismissMonitor(_ shouldInstall: Bool) {
-        if let eventMonitor {
-            NSEvent.removeMonitor(eventMonitor)
-            self.eventMonitor = nil
+        guard let frame = source.frame else { return }
+        open = true
+        FluentPopupCenter.shared.present(
+            anchor: CGPoint(x: frame.minX, y: frame.minY - 1),
+            sourceRect: frame,
+            width: 196,
+            estimatedWidth: 196,
+            estimatedHeight: 280,
+            onClose: { open = false }
+        ) {
+            menu
         }
-        guard shouldInstall else { return }
-        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
-            guard let window = event.window else { return event }
-            let point = event.locationInWindow
-            if !regionTracker.contains(window: window, point: point) {
-                Task { @MainActor in close() }
-            }
-            return event
-        }
-    }
-}
-
-/// 记录触发按钮与菜单的真实 AppKit 区域，用于判断点击是否落在菜单外。
-@MainActor
-private final class FlyoutRegionTracker {
-    weak var fieldView: NSView?
-    weak var menuView: NSView?
-
-    func contains(window: NSWindow, point: NSPoint) -> Bool {
-        [fieldView, menuView].contains { view in
-            guard let view, view.window === window else { return false }
-            return view.bounds.contains(view.convert(point, from: nil))
-        }
-    }
-}
-
-private struct FlyoutRegionRepresentable: NSViewRepresentable {
-    let tracker: FlyoutRegionTracker
-    let region: Region
-
-    enum Region { case field, menu }
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        update(tracker: tracker, region: region, view: view)
-        return view
-    }
-
-    func updateNSView(_ view: NSView, context: Context) {
-        update(tracker: tracker, region: region, view: view)
-    }
-
-    private func update(tracker: FlyoutRegionTracker, region: Region, view: NSView) {
-        switch region {
-        case .field: tracker.fieldView = view
-        case .menu: tracker.menuView = view
-        }
-    }
-}
-
-/// 把菜单本身和触发按钮都登记为可点击区域，避免刚打开就被关闭。
-private struct FlyoutFrameKey: PreferenceKey {
-    static let defaultValue = CGRect.zero
-
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
-        value = nextValue()
     }
 }
 

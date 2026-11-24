@@ -71,6 +71,7 @@ final class FluentContextMenuCenter: ObservableObject {
     }
 
     private func present(_ entries: [FluentContextMenuEntry], at point: CGPoint) {
+        FluentPopupCenter.shared.close()
         let width = menuWidth(entries)
         let height = entries.reduce(CGFloat(6)) { partial, entry in
             partial + (entry.isSeparator ? 3 : 33)
@@ -115,6 +116,7 @@ final class FluentContextMenuCenter: ObservableObject {
         let window = NSApp.window(withWindowNumber: windowNumber)
         switch type {
         case .rightMouseDown:
+            FluentPopupCenter.shared.close()
             if presentation != nil, let menuBounds, menuBounds.contains(location) {
                 return true
             }

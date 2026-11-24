@@ -108,44 +108,31 @@ final class FluentContextMenuCenter: ObservableObject {
     func installMonitor() {
         guard !installed else { return }
         installed = true
+        log("monitor installed")
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown, .keyDown]) { event in
             let type = event.type
             let location = event.locationInWindow
             let keyCode = event.keyCode
+            let modifiers = event.modifierFlags.rawValue
             let windowNumber = event.windowNumber
             let handled = MainActor.assumeIsolated {
                 FluentContextMenuCenter.shared.handle(
-                    type: type, location: location, keyCode: keyCode, windowNumber: windowNumber)
+                    type: type, location: location, keyCode: keyCode,
+                    modifiers: modifiers, windowNumber: windowNumber)
             }
             return handled ? nil : event
         }
     }
 
     private func handle(type: NSEvent.EventType, location: CGPoint,
-                        keyCode: UInt16, windowNumber: Int) -> Bool {
-        let window = NSApp.window(withWindowNumber: windowNumber)
+                        keyCode: UInt16, modifiers: UInt, windowNumber: Int) -> Bool {
         switch type {
         case .rightMouseDown:
-            FluentPopupCenter.shared.close()
-            if presentation != nil, let menuBounds, menuBounds.contains(location) {
-                return true
-            }
-            close()
-            let entries: [FluentContextMenuEntry]
-            if let region = region(at: location, window: window), let value = region.entries?() {
-                entries = value
-            } else if windowNumber == rootWindowNumber {
-                entries = globalEntries()
-            } else {
-                return false
-            }
-            var visible = entries
-            while visible.first?.isSeparator == true { visible.removeFirst() }
-            while visible.last?.isSeparator == true { visible.removeLast() }
-            guard visible.contains(where: { !$0.isSeparator }) else { return false }
-            present(visible, at: location)
-            return true
+            return openContextMenu(at: location, windowNumber: windowNumber)
         case .leftMouseDown:
+            if NSEvent.ModifierFlags(rawValue: modifiers).contains(.control) {
+                return openContextMenu(at: location, windowNumber: windowNumber)
+            }
             guard presentation != nil else { return false }
             if let menuBounds, menuBounds.contains(location) {
                 return false
@@ -161,6 +148,46 @@ final class FluentContextMenuCenter: ObservableObject {
             return false
         default:
             return false
+        }
+    }
+
+    private func openContextMenu(at location: CGPoint, windowNumber: Int) -> Bool {
+        log("right-down window=\(windowNumber) root=\(rootWindowNumber) regions=\(regions.count)")
+        FluentPopupCenter.shared.close()
+        if presentation != nil, let menuBounds, menuBounds.contains(location) {
+            return true
+        }
+        close()
+        let window = NSApp.window(withWindowNumber: windowNumber)
+        let entries: [FluentContextMenuEntry]
+        if let region = region(at: location, window: window), let value = region.entries?() {
+            entries = value
+            log("hit region")
+        } else if windowNumber == rootWindowNumber {
+            entries = globalEntries()
+            log("global fallback")
+        } else {
+            log("window mismatch")
+            return false
+        }
+        var visible = entries
+        while visible.first?.isSeparator == true { visible.removeFirst() }
+        while visible.last?.isSeparator == true { visible.removeLast() }
+        guard visible.contains(where: { !$0.isSeparator }) else { return false }
+        present(visible, at: location)
+        return true
+    }
+
+    private func log(_ message: String) {
+        let line = "\(Date().timeIntervalSince1970) \(message)\n"
+        let url = URL(fileURLWithPath: "/tmp/bettergi-contextmenu.log")
+        guard let data = line.data(using: .utf8) else { return }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+            try? handle.close()
+        } else {
+            try? data.write(to: url)
         }
     }
 

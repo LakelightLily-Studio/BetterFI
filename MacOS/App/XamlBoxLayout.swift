@@ -38,6 +38,10 @@ struct XamlBoxLayout: Layout {
 
     /// WPF 的 Center、Right、Bottom 先算元素所需尺寸，再放进父级给的空间。
     private func measure(_ child: LayoutSubview, _ available: ProposedViewSize) -> CGSize {
+        let fillsWidth = width != nil || (horizontal == "Stretch" && available.width != nil)
+        let fillsHeight = height != nil || (vertical == "Stretch" && available.height != nil)
+        if fillsWidth && fillsHeight { return .zero }
+
         let intrinsicWidth = width == nil && (horizontal == "Center" || horizontal == "Right")
         let intrinsicHeight = height == nil && vertical != "Stretch"
         let measurement = ProposedViewSize(width: intrinsicWidth ? nil : available.width,

@@ -27,30 +27,42 @@ private struct FluentScrollerAttachment: NSViewRepresentable {
     func makeNSView(context: Context) -> AttachmentView { AttachmentView() }
 
     func updateNSView(_ view: AttachmentView, context: Context) {
-        view.axes = axes
-        view.dark = dark
-        view.attachScrollbars()
+        view.update(axes: axes, dark: dark)
     }
 
     final class AttachmentView: NSView {
-        var axes: Axis.Set = []
-        var dark = true
+        private var axes: Axis.Set = []
+        private var dark = true
+        private weak var scrollView: NSScrollView?
         private var attaching = false
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            scrollView = nil
+            guard window != nil else { return }
             Task { [weak self] in self?.attachScrollbars() }
         }
 
         override func layout() {
             super.layout()
+            if scrollView == nil ||
+                (axes.contains(.vertical) && !(scrollView?.verticalScroller is FluentScroller)) ||
+                (axes.contains(.horizontal) && !(scrollView?.horizontalScroller is FluentScroller)) {
+                attachScrollbars()
+            }
+        }
+
+        func update(axes: Axis.Set, dark: Bool) {
+            self.axes = axes
+            self.dark = dark
             attachScrollbars()
         }
 
-        func attachScrollbars() {
+        private func attachScrollbars() {
             guard !attaching, let scrollView = enclosingScrollView else { return }
+            self.scrollView = scrollView
             attaching = true
             defer { attaching = false }
 

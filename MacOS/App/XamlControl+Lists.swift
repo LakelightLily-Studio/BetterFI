@@ -11,7 +11,7 @@ extension XamlControl {
                 collectionHeader(columns, source: source)
             }
             FluentScrollView {
-                VStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     collectionRows(source, columns: columns)
                     group(children)
                 }

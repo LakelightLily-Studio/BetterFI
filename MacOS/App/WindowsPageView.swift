@@ -15,7 +15,7 @@ struct WindowsPageView: View {
             Group {
                 if document.name == "Page" {
                     FluentScrollView {
-                        XamlControl(node: document, presentation: presentation)
+                        pageContent(document, presentation: presentation)
                             .frame(maxWidth: .infinity, alignment: .topLeading)
                     }
                 } else {
@@ -38,6 +38,24 @@ struct WindowsPageView: View {
             }
         } else {
             ContentUnavailableView("无法读取界面", systemImage: "exclamationmark.triangle")
+        }
+    }
+
+    /// 长设置页的根 StackPanel 直接交给滚动容器按需创建子控件。
+    @ViewBuilder private func pageContent(_ document: XamlElement, presentation: XamlPresentation) -> some View {
+        if document.content.count == 1, let panel = document.content.first,
+           panel.name == "StackPanel", panel.attributes.keys.allSatisfy({ $0 == "Margin" || $0 == "x:Name" }),
+           panel.property("Style") == nil, panel.property("Background") == nil {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(panel.content.filter { presentation.shows($0) }, id: \.id) { element in
+                    XamlControl(node: element, presentation: presentation)
+                }
+            }
+            .padding(presentation.resources.insets(panel["Margin"]))
+            .padding(presentation.resources.insets(document["Padding"]))
+            .foregroundStyle(presentation.resources.color(document["Foreground"]) ?? theme.text)
+        } else {
+            XamlControl(node: document, presentation: presentation)
         }
     }
 }

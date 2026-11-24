@@ -4,13 +4,12 @@ set -eu
 project_dir=${0:A:h}
 repo_dir=${project_dir:h}
 build_dir="$project_dir/bin"
-bundle="$build_dir/BetterGI Mac.app"
+bundle="$build_dir/BetterFI.app"
 mkdir -p "$build_dir"
 staging=$(mktemp -d "$build_dir/.stage.XXXXXXXX")
 trap 'rm -rf -- "$staging"' EXIT
 
 dotnet_path=${BETTERGI_DOTNET:-dotnet}
-template="$repo_dir/BetterGenshinImpact/GameTask/AutoPick/Assets/1920x1080/F.png"
 windows_project="$repo_dir/BetterGenshinImpact/BetterGenshinImpact.csproj"
 windows_version=$(xmllint --xpath 'string(/Project/PropertyGroup/Version)' "$windows_project")
 pick_assets_version=$(xmllint --xpath 'string(/Project/ItemGroup/PackageReference[@Include="BetterGI.Assets.Other"]/@Version)' "$windows_project")
@@ -20,7 +19,7 @@ if [[ -z "$pick_assets_version" || -z "$map_assets_version" || -z "$model_assets
     printf '无法从 Windows 项目读取 BetterGI 资源包版本。\n' >&2
     exit 1
 fi
-contents="$staging/BetterGI Mac.app/Contents"
+contents="$staging/BetterFI.app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 
 # 直接打包 Windows 源文件，macOS 与同次构建的原版页面使用同一份 XAML。
@@ -34,12 +33,23 @@ while IFS= read -r -d '' source; do
     cp "$source" "$ui_resources/$relative"
 done < <(find "$ui_source/View" -type f -name '*.xaml' -print0)
 cp "$ui_source/Resources/Fonts/"{MiSans-Regular,Fgi-Regular}.ttf "$ui_resources/Fonts/"
-cp "$ui_source/Resources/Images/"{logo.png,banner.jpg,account-records-watermark.png} "$ui_resources/Images/"
+cp "$ui_source/Resources/Images/"{banner.jpg,account-records-watermark.png} "$ui_resources/Images/"
 cp "$project_dir/Fluent/"{FluentSystemIcons-Regular.ttf,FluentSystemIcons-Filled.ttf,Symbols.json,LICENSE,FluentSystemIcons.LICENSE} "$ui_resources/Fonts/"
 cp "$project_dir/Fluent/"{Dark,Light,MainNavigation}.xaml "$ui_resources/"
 
+# 标题栏和 XAML 共用新徽章，Finder 和 Dock 使用从同一张图生成的多尺寸图标。
+logo="$project_dir/Branding/logo.png"
+sips -z 128 128 "$logo" --out "$ui_resources/Images/logo.png" >/dev/null
+iconset="$staging/BetterFI.iconset"
+mkdir -p "$iconset"
+for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$logo" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    doubled=$((size * 2))
+    sips -z "$doubled" "$doubled" "$logo" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$contents/Resources/BetterFI.icns"
 
-"$dotnet_path" publish "$project_dir/Recognition/BetterGI.Mac.Recognition.csproj" \
+"$dotnet_path" publish "$project_dir/Recognition/BetterFI.Mac.Recognition.csproj" \
     --configuration Release --runtime osx-arm64 --self-contained true --nologo \
     "-p:BetterGIPickAssetsVersion=$pick_assets_version" "-p:BetterGIMapAssetsVersion=$map_assets_version" \
     "-p:BetterGIModelAssetsVersion=$model_assets_version" \
@@ -61,33 +71,33 @@ cp "$element_templates/btn_white_confirm.png" "$contents/Resources/Teleport/"
 cp "$repo_dir/BetterGenshinImpact/GameTask/AutoPick/Assets/1920x1080/icon_settings.png" "$contents/Resources/icon_settings.png"
 cp "$repo_dir/BetterGenshinImpact/GameTask/AutoSkip/Assets/1920x1080/icon_option.png" "$contents/Resources/icon_option.png"
 for key in F E G; do
-    "$contents/Resources/Recognition/BetterGI.Mac.Recognition" --self-test "$contents/Resources/$key.png"
+    "$contents/Resources/Recognition/BetterFI.Mac.Recognition" --self-test "$contents/Resources/$key.png"
 done
-"$contents/Resources/Recognition/BetterGI.Mac.Recognition" --map-self-test "$contents/Resources/Recognition/MapAssets"
+"$contents/Resources/Recognition/BetterFI.Mac.Recognition" --map-self-test "$contents/Resources/Recognition/MapAssets"
 for list in black white fuzzy_white; do
     test -s "$contents/Resources/Recognition/PickRules/default_pick_${list}_lists.json"
 done
 
 xcrun swiftc -parse-as-library -swift-version 6 -O -target arm64-apple-macosx14.0 \
-    "$project_dir"/App/*.swift -o "$contents/MacOS/BetterGI Mac"
+    "$project_dir"/App/*.swift -o "$contents/MacOS/BetterFI"
 xcrun swiftc -parse-as-library -swift-version 6 -O -target arm64-apple-macosx14.0 \
-    "$project_dir/Tools/MapScriptWorker.swift" -o "$contents/Resources/BetterGI.MapScript"
+    "$project_dir/Tools/MapScriptWorker.swift" -o "$contents/Resources/BetterFI.MapScript"
 cp "$project_dir/App/Info.plist" "$contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Add :BetterGIWindowsVersion string $windows_version" "$contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :BetterFIWindowsVersion string $windows_version" "$contents/Info.plist"
 
 identity="BetterGI Local Development"
 keychain="$HOME/Library/Keychains/BetterGI-Mac-Signing.keychain-db"
 password_file="$HOME/Library/Application Support/BetterGI Mac Signing/keychain-password"
 if [[ -f "$keychain" && -f "$password_file" ]]; then
     security unlock-keychain -p "$(<"$password_file")" "$keychain"
-    codesign --force --sign "$identity" "$staging/BetterGI Mac.app"
+    codesign --force --sign "$identity" "$staging/BetterFI.app"
 else
     printf '提示：未找到固定签名身份，本次使用临时签名。运行 zsh MacOS/setup-signing.sh 可避免重复授权。\n' >&2
-    codesign --force --sign - "$staging/BetterGI Mac.app"
+    codesign --force --sign - "$staging/BetterFI.app"
 fi
-codesign --verify --strict "$staging/BetterGI Mac.app"
+codesign --verify --strict "$staging/BetterFI.app"
 if [[ -d "$bundle" ]]; then
     rm -r -- "$bundle"
 fi
-mv "$staging/BetterGI Mac.app" "$bundle"
+mv "$staging/BetterFI.app" "$bundle"
 printf '%s\n' "$bundle"

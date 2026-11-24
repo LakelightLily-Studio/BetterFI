@@ -127,7 +127,7 @@ enum PlayCoverGame {
     /// 选窗时主动申请屏幕录制权限，与启动截图器使用相同的权限提示。
     static func requireScreenAccess() throws {
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
-            throw failure("请在「隐私与安全性 → 屏幕录制」授权 BetterGI Mac，重新打开后再试。")
+            throw failure("请在「隐私与安全性 → 屏幕录制」授权 BetterFI，重新打开后再试。")
         }
     }
 

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 @main
-struct BetterGIMac: App {
+struct BetterFI: App {
     @State private var model = GameProbeModel()
     @State private var capturePreview: (id: UUID, target: PlayCoverGame.WindowTarget)?
     @Environment(\.openWindow) private var openWindow
@@ -16,7 +16,7 @@ struct BetterGIMac: App {
     var body: some Scene {
         let mainWindow = WindowsViews.document("View/MainWindow")
         Window(FluentTitleBar.applicationTitle, id: "game-probe") {
-            BetterGIWindowView(
+            BetterFIWindowView(
                 model: model,
                 openCapturePicker: { purpose in
                     openWindow(id: CaptureWindowPicker.sceneID, value: purpose)
@@ -76,8 +76,8 @@ struct BetterGIMac: App {
         .defaultSize(width: 700, height: 450)
         .commandsRemoved()
 
-        MenuBarExtra("BetterGI Mac", systemImage: model.isBusy ? "play.circle.fill" : "play.circle") {
-            Button("显示 BetterGI") {
+        MenuBarExtra("BetterFI", systemImage: model.isBusy ? "play.circle.fill" : "play.circle") {
+            Button("显示 BetterFI") {
                 openWindow(id: "game-probe")
                 NSApp.activate()
             }

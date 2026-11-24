@@ -23,7 +23,7 @@ struct WindowsPageView: View {
                 }
             }
             .environment(\.openURL, OpenURLAction { url in
-                guard url.scheme == "bettergi-ui" else { return .systemAction }
+                guard url.scheme == "betterfi-ui" else { return .systemAction }
                 guard let command = session.action(url.lastPathComponent, page: name) else { return .discarded }
                 command()
                 return .handled

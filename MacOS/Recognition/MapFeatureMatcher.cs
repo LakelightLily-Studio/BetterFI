@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 using OpenCvSharp;
 using OpenCvSharp.Features2D;
 
-namespace BetterGI.Mac.Recognition;
+namespace BetterFI.Mac.Recognition;
 
 /// <summary>按原版的 SIFT 特征定位地图中心，近距离跟踪时只匹配附近的特征块。</summary>
 internal sealed class MapFeatureMatcher : IDisposable

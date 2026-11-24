@@ -10,7 +10,7 @@ struct MapTrackingView: View {
 
     var body: some View {
         @Bindable var maps = model.maps
-        BetterGIPageLayout(title: "地图追踪") {
+        BetterFIPageLayout(title: "地图追踪") {
             HStack {
                 Button("新建路线", systemImage: "plus", action: maps.newRoute)
                 Button("导入 JSON", systemImage: "square.and.arrow.down") { isImporting = true }

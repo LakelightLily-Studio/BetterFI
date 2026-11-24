@@ -9,7 +9,7 @@ struct MapDispatcherView: View {
 
     var body: some View {
         @Bindable var maps = model.maps
-        BetterGIPageLayout(title: "调度器") {
+        BetterFIPageLayout(title: "调度器") {
             HStack {
                 Picker("配置组", selection: $groupID) {
                     if maps.groups.isEmpty { Text("尚无配置组").tag(nil as UUID?) }

@@ -36,7 +36,7 @@ enum MapScriptProcess {
             folder = selected.deletingLastPathComponent()
         }
 
-        guard let executable = Bundle.main.resourceURL?.appending(path: "BetterGI.MapScript") else {
+        guard let executable = Bundle.main.resourceURL?.appending(path: "BetterFI.MapScript") else {
             throw MapRouteError("找不到地图脚本运行器。")
         }
         let worker = Process()

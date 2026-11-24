@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// 延续原版页面标题与纵向卡片列表，卡片随窗口宽度伸展。
-struct BetterGIPageLayout<Content: View>: View {
+struct BetterFIPageLayout<Content: View>: View {
     let title: String
     @ViewBuilder let content: Content
 

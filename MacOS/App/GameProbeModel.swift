@@ -950,7 +950,7 @@ final class GameProbeModel {
 
     private func requireInputAccess() throws {
         guard CGPreflightPostEventAccess() || CGRequestPostEventAccess() else {
-            throw PlayCoverGame.failure("请在「隐私与安全性 → 辅助功能」授权 BetterGI Mac，再试一次。")
+            throw PlayCoverGame.failure("请在「隐私与安全性 → 辅助功能」授权 BetterFI，再试一次。")
         }
     }
 }

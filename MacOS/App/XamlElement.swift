@@ -135,8 +135,27 @@ enum WindowsViews {
         } else if path.hasPrefix("View/Windows/AutoPick") && path.hasSuffix("ConfigWindow") {
             adaptPickRuleWindow(in: document)
         }
+        applyProductName(to: document)
         documents[path] = document
         return document
+    }
+
+    /// 界面资源仍来自上游 XAML，只替换 macOS 展示给用户的品牌文本。
+    private static func applyProductName(to node: XamlElement) {
+        let keys = ["Text", "Title", "Header", "Content", "ToolTip"]
+        for key in keys {
+            guard let value = node[key], XamlElement.display(value) != nil else { continue }
+            node.attributes[key] = productText(value)
+        }
+        if node.children.isEmpty { node.text = productText(node.text) }
+        for child in node.children { applyProductName(to: child) }
+    }
+
+    private static func productText(_ value: String) -> String {
+        value.replacingOccurrences(of: "BetterGI 更好的原神", with: "BetterFI")
+            .replacingOccurrences(of: "更好的原神，免费且开源", with: "原神工具 · macOS 版")
+            .replacingOccurrences(of: #"(?<![A-Za-z0-9_])BetterGI(?![A-Za-z0-9_])"#,
+                                  with: "BetterFI", options: .regularExpression)
     }
 
     /// 启动卡片沿用原版布局，只替换平台相关的捕获设置。

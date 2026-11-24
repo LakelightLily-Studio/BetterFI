@@ -2,7 +2,7 @@ import Accessibility
 import SwiftUI
 
 /// macOS 窗口由原版主窗口的导航结构驱动。
-struct BetterGIWindowView: View {
+struct BetterFIWindowView: View {
     @State private var session: WindowsUISession
     @State private var selection = "HomePage"
     @State private var window = FluentWindowBridge()

@@ -1,13 +1,14 @@
 <div align="center">
   <h1 align="center">
-    <a href="https://www.bettergi.com/"><img src="https://img.alicdn.com/imgextra/i4/2042484851/O1CN016PuRSW1lhoOl4tcHS_!!2042484851.png" width="190"></a>
+    <img src="MacOS/Branding/logo.png" alt="BetterFI" width="190">
     <br/>
-    <a href="https://www.bettergi.com/">BetterGI</a>
+    BetterFI
   </h1>
-  <a href="https://trendshift.io/repositories/5269" target="_blank"><img src="https://trendshift.io/api/badge/repositories/5269" alt="babalae%2Fbetter-genshin-impact | Trendshift" style="width: 200px; height: 46px;" width="250" height="46"/></a>
+  <p>BetterGI 的 Apple Silicon / macOS 移植项目</p>
+  <a href="MacOS/README.md">macOS 构建、功能与使用说明</a>
 </div>
 
-<br/>
+## 上游 BetterGI（Windows）
 
 <div align="center">
   <a href="https://dotnet.microsoft.com/zh-cn/download/dotnet/latest/runtime"><img alt="Windows" src="https://img.shields.io/badge/platform-Windows-blue?logo=windowsxp&style=flat-square&color=1E9BFA" /></a>

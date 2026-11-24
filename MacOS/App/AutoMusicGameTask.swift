@@ -35,7 +35,7 @@ enum AutoMusicGameTask {
         configuration.ignoreShadowsSingleWindow = true
         let output = MusicFrameOutput()
         let stream = SCStream(filter: window.filter, configuration: configuration, delegate: output)
-        try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: DispatchQueue(label: "BetterGI.MusicCapture", qos: .userInteractive))
+        try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: DispatchQueue(label: "BetterFI.MusicCapture", qos: .userInteractive))
         try await setCapture(stream, running: true)
         logger.notice("千音雅集已启动画面捕获，游戏窗口 \(size, privacy: .public)。")
         do {

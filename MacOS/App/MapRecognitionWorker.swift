@@ -101,7 +101,7 @@ actor MapRecognitionWorker {
         guard let resources = Bundle.main.resourceURL else { throw MapRouteError("找不到应用资源目录。") }
         let recognition = resources.appending(path: "Recognition", directoryHint: .isDirectory)
         let worker = Process()
-        worker.executableURL = recognition.appending(path: "BetterGI.Mac.Recognition")
+        worker.executableURL = recognition.appending(path: "BetterFI.Mac.Recognition")
         worker.arguments = ["--map-stream", recognition.appending(path: "MapAssets").path,
                             resources.appending(path: "Teleport").path, scene.rawValue, method]
         let request = Pipe()

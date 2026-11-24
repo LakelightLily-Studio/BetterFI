@@ -1,5 +1,5 @@
 using System.Text.Json;
-using BetterGI.Mac.Recognition;
+using BetterFI.Mac.Recognition;
 using System.Buffers.Binary;
 using BetterGenshinImpact.Core.Recognition.OpenCv.TemplateMatch;
 using OpenCvSharp;
@@ -140,7 +140,7 @@ try
     }
 
     if (args is not [var framePath, var templatePath])
-        throw new ArgumentException("用法：BetterGI.Mac.Recognition <截图 PNG> <F 键模板 PNG>");
+        throw new ArgumentException("用法：BetterFI.Mac.Recognition <截图 PNG> <F 键模板 PNG>");
 
     using var screenshot = LoadGrayImage(framePath);
     using var template = LoadGrayImage(templatePath);

@@ -152,7 +152,7 @@ struct RecognitionBenchmark {
             CGImageDestinationAddImage(destination, image, nil)
             guard CGImageDestinationFinalize(destination) else { fatalError("PNG 编码失败") }
             let worker = Process()
-            worker.executableURL = resources.appending(path: "Recognition/BetterGI.Mac.Recognition")
+            worker.executableURL = resources.appending(path: "Recognition/BetterFI.Mac.Recognition")
             worker.arguments = [png.path, resources.appending(path: "F.png").path]
             let output = Pipe()
             worker.standardOutput = output
@@ -233,7 +233,7 @@ struct RecognitionBenchmark {
         try FileManager.default.createDirectory(at: fakeResources.appending(path: "Recognition"), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: resources.appending(path: "F.png"),
                                          to: fakeResources.appending(path: "F.png"))
-        let executable = fakeResources.appending(path: "Recognition/BetterGI.Mac.Recognition")
+        let executable = fakeResources.appending(path: "Recognition/BetterFI.Mac.Recognition")
         try Data("#!/bin/sh\nexec /bin/sleep 30\n".utf8).write(to: executable)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
         let stalled = PickPromptRecognizer(resources: fakeResources)

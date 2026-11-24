@@ -4,7 +4,7 @@ using BetterGenshinImpact.Core.Recognition.OpenCv.TemplateMatch;
 using BetterGenshinImpact.GameTask.Common.Map.MiniMap;
 using OpenCvSharp;
 
-namespace BetterGI.Mac.Recognition;
+namespace BetterFI.Mac.Recognition;
 
 /// <summary>为 macOS 路线执行提供小地图定位、镜头朝向、大地图范围和传送界面识别。</summary>
 internal sealed class MapRecognitionStream : IDisposable

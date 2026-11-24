@@ -180,7 +180,7 @@ final class FluentContextMenuCenter: ObservableObject {
 
     private func log(_ message: String) {
         let line = "\(Date().timeIntervalSince1970) \(message)\n"
-        let url = URL(fileURLWithPath: "/tmp/bettergi-contextmenu.log")
+        let url = URL(fileURLWithPath: "/tmp/betterfi-contextmenu.log")
         guard let data = line.data(using: .utf8) else { return }
         if let handle = try? FileHandle(forWritingTo: url) {
             _ = try? handle.seekToEnd()

@@ -8,7 +8,7 @@ MainActor.assumeIsolated {
         print("进入千音雅集演奏界面后运行脚本，在 20 秒内手动切回原神。")
         print("提示框选时先点游戏画面的左上角和右下角，再按 A → S → D → J → K → L 取点。")
         print("传入 --manual 可直接使用手动框选。")
-        print("按 Esc 取消。完成后坐标会写入 /tmp/bettergi-music-points.json。")
+        print("按 Esc 取消。完成后坐标会写入 /tmp/betterfi-music-points.json。")
     } else {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
@@ -119,8 +119,8 @@ final class CalibratorDelegate: NSObject, NSApplicationDelegate {
         ]
         do {
             let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
-            try data.write(to: URL(fileURLWithPath: "/tmp/bettergi-music-points.json"), options: .atomic)
-            print("JSON 已写入 /tmp/bettergi-music-points.json")
+            try data.write(to: URL(fileURLWithPath: "/tmp/betterfi-music-points.json"), options: .atomic)
+            print("JSON 已写入 /tmp/betterfi-music-points.json")
         } catch {
             print("写入取点文件失败：\(error.localizedDescription)")
         }

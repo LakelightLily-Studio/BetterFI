@@ -103,7 +103,7 @@ actor PickPromptRecognizer {
         let worker = Process()
         let input = Pipe()
         let output = Pipe()
-        worker.executableURL = resources.appending(path: "Recognition/BetterGI.Mac.Recognition")
+        worker.executableURL = resources.appending(path: "Recognition/BetterFI.Mac.Recognition")
         worker.arguments = ["--region-stream", template.path]
         worker.standardInput = input
         worker.standardOutput = output

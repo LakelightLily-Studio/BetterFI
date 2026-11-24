@@ -2,7 +2,7 @@ using System.Text.Json;
 using BetterGenshinImpact.Core.Recognition.OpenCv.TemplateMatch;
 using OpenCvSharp;
 
-namespace BetterGI.Mac.Recognition;
+namespace BetterFI.Mac.Recognition;
 
 /// <summary>使用原版分层地图的色彩图粗定位，再用灰度图精定位。</summary>
 internal sealed class MapTemplateMatcher : IDisposable

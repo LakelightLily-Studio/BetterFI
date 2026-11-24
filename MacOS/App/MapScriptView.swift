@@ -8,7 +8,7 @@ struct MapScriptView: View {
     @State private var script: URL?
 
     var body: some View {
-        BetterGIPageLayout(title: "JS 脚本") {
+        BetterFIPageLayout(title: "JS 脚本") {
             GroupBox {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("选择调用 pathingScript 的 JavaScript 文件，或包含 manifest.json 的脚本目录。")

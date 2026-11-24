@@ -4,7 +4,7 @@ using BetterGenshinImpact.GameTask.AutoFishing.Model;
 using OpenCvSharp;
 using OpenCvSharp.Dnn;
 
-namespace BetterGI.Mac.Recognition;
+namespace BetterFI.Mac.Recognition;
 
 /// <summary>使用现有原版 ONNX 鱼类模型、RodNet 和鱼条识别规则定位鱼群与抛竿落点。</summary>
 internal sealed class MapFishingVision : IDisposable

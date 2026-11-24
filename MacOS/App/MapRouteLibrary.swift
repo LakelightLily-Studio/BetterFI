@@ -3,7 +3,7 @@ import Foundation
 
 /// 路线库和调度器共同使用的本地目录。脚本按原版相对路径访问导入的路线。
 enum MapRouteLibrary {
-    static let root = URL.applicationSupportDirectory.appending(path: "BetterGI Mac", directoryHint: .isDirectory)
+    static let root = BetterFIPaths.applicationSupport
     static let routes = root.appending(path: "AutoPathing", directoryHint: .isDirectory)
 
     static func read(_ url: URL) throws -> MapRoute {

@@ -51,7 +51,7 @@ extension XamlControl {
                     run.link = url
                 } else if let command = XamlElement.binding(options["Command"]),
                           session.action(command, page: page) != nil {
-                    run.link = URL(string: "bettergi-ui://command/\(command)")
+                    run.link = URL(string: "betterfi-ui://command/\(command)")
                 }
                 if options["TextDecorations"] != "None" { run.underlineStyle = .single }
             }

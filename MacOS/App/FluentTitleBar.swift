@@ -4,9 +4,13 @@ import SwiftUI
 /// 将原版 TitleBar 的操作顺序、按钮尺寸和标题字体绘制到 macOS 窗口。
 struct FluentTitleBar: View {
     static var applicationTitle: String {
-        let version = Bundle.main.object(forInfoDictionaryKey: "BetterGIWindowsVersion") as? String
-        return ["BetterGI", "更好的原神", version].compactMap { $0 }.joined(separator: " · ")
+        let version = Bundle.main.object(forInfoDictionaryKey: "BetterFIWindowsVersion") as? String
+        return ["BetterFI", version].compactMap { $0 }.joined(separator: " · ")
     }
+
+    private static let applicationIcon = Bundle.main
+        .url(forResource: "logo", withExtension: "png", subdirectory: "WindowsUI/Images")
+        .flatMap { NSImage(contentsOf: $0) }
 
     let source: XamlElement?
     let bridge: FluentWindowBridge
@@ -15,8 +19,7 @@ struct FluentTitleBar: View {
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             HStack(spacing: 8) {
-                if let icon = Bundle.main.url(forResource: "logo", withExtension: "png", subdirectory: "WindowsUI/Images"),
-                   let image = NSImage(contentsOf: icon) {
+                if let image = Self.applicationIcon {
                     Image(nsImage: image).resizable().scaledToFit().frame(width: 16, height: 16)
                         .accessibilityHidden(true)
                 }

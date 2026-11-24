@@ -171,8 +171,9 @@ enum PlayCoverGame {
         }
     }
 
-    /// 明确指定窗口时按 ID 查找；自动查找时优先使用当前桌面的游戏主窗口。
-    static func findWindow(processID: pid_t, windowID: CGWindowID? = nil) async throws -> WindowSource? {
+    /// 严格按 ID 选窗时允许任意尺寸；优先 ID 仅在它符合游戏尺寸时采用。
+    static func findWindow(processID: pid_t, windowID: CGWindowID? = nil,
+                           preferredGameWindowID: CGWindowID? = nil) async throws -> WindowSource? {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let sources = content.windows.compactMap { window -> WindowSource? in
             guard let owner = window.owningApplication, owner.processID == processID,
@@ -187,6 +188,9 @@ enum PlayCoverGame {
             return source
         }
         if windowID != nil { return sources.first }
+        if let preferredGameWindowID, let selected = sources.first(where: { $0.windowID == preferredGameWindowID }) {
+            return selected
+        }
         return sources.max {
             let lhsTitle = isGameTitle($0.target.title)
             let rhsTitle = isGameTitle($1.target.title)

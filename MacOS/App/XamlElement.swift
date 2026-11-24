@@ -299,7 +299,7 @@ enum WindowsViews {
         row.children.insert(detect, at: browseIndex)
     }
 
-    /// macOS 使用系统 Vision OCR，页面上只保留引擎名称和平台说明。
+    /// 显示拾取使用的文字识别引擎和备用方式。
     private static func adaptTriggerSettings(in document: XamlElement) {
         updateDescendants(in: document) { element in
             if element.name == "ComboBox",
@@ -312,13 +312,13 @@ enum WindowsViews {
                     "Margin": "0,0,8,0",
                     "VerticalAlignment": "Center",
                     "TextWrapping": "Wrap",
-                    "Text": "{i18n:T Apple Vision}"
+                    "Text": "{i18n:T PaddleOCR}"
                 ])
             }
             if let text = XamlElement.display(element["Text"]),
                text == "Paddle可识别所有文字，速度慢，消耗少；Yap可识别部分文字，快且准，消耗大" {
                 return element.updating([
-                    "Text": "{i18n:T Apple Vision 使用 macOS 系统内置文字识别，无需下载模型，识别中文物品名称稳定且资源占用低。}"
+                    "Text": "{i18n:T 拾取名称优先使用原版 PaddleOCR 单行识别，结果不确定时使用 Apple Vision。}"
                 ])
             }
             return nil

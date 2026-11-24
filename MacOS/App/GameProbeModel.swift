@@ -30,7 +30,8 @@ final class GameProbeModel {
     /// 菜单栏诊断入口：在主窗口显示 Fluent 右键菜单测试面板。
     var showsFluentMenuTester = false
     private var captureConnection: (window: PlayCoverGame.WindowTarget, app: NSRunningApplication)?
-    private var gameCaptureSource: PlayCoverGame.WindowSource?
+    /// 按用户的选窗偏好缓存拾取源，包括自动回退到主窗口的情况。
+    private var gameCaptureSource: (window: PlayCoverGame.WindowSource, preferredID: CGWindowID?)?
     var captureStarted: Bool { captureConnection != nil }
     /// 实时触发在等待识别时使用的轮询间隔，单位为毫秒。
     private(set) var triggerInterval = 50
@@ -332,7 +333,7 @@ final class GameProbeModel {
                 try Task.checkCancellation()
                 guard PlayCoverGame.isForeground(app) else {
                     self.status = "自动拾取已暂停，切回原神后继续。"
-                    try await Task.sleep(for: .milliseconds(250))
+                    try await Task.sleep(for: .milliseconds(50))
                     continue
                 }
 
@@ -340,6 +341,10 @@ final class GameProbeModel {
                 let match: PickPrompt
                 do {
                     match = try await self.capturePrompt(in: app)
+                } catch let error as PickPromptRecognizer.UnsupportedFrameSize {
+                    self.status = "\(error.localizedDescription) 正在重新查找原神窗口。"
+                    try await Task.sleep(for: .milliseconds(100))
+                    continue
                 } catch is PlayCoverGame.CaptureUnavailable {
                     self.status = "正在等待游戏画面。请还原原神窗口。"
                     try await Task.sleep(for: .milliseconds(250))
@@ -421,16 +426,12 @@ final class GameProbeModel {
             return
         }
         hasGame = true
-        if isAutoPicking, let gameCaptureSource,
-           gameCaptureSource.target.processID == app.processIdentifier {
+        if isAutoPicking, cachedGameCaptureSource(in: app) != nil {
             gameAvailability = .ready
             return
         }
         do {
-            let connectedWindowID = captureConnection?.window.isGame == true ? captureConnection?.window.id : nil
-            let source = try await PlayCoverGame.findWindow(processID: app.processIdentifier,
-                                                            windowID: connectedWindowID)
-            gameCaptureSource = source
+            let source = try await refreshGameCaptureSource(in: app)
             gameAvailability = source == nil ? .windowUnavailable : .ready
         } catch {
             gameCaptureSource = nil
@@ -852,7 +853,8 @@ final class GameProbeModel {
     private func readItemName(match: PickPrompt) async throws -> String? {
         guard let frame else { return nil }
         let started = ContinuousClock.now
-        let result = try await itemNameRecognizer.recognize(in: frame, prompt: match)
+        let result = try await itemNameRecognizer.recognize(in: frame, prompt: match,
+                                                            paddle: recognizer, pickKey: autoPickKey)
         try Task.checkCancellation()
         let elapsed = ContinuousClock.now - started
         itemNameMilliseconds = Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
@@ -881,7 +883,13 @@ final class GameProbeModel {
         let image = try await captureGameFrame(in: app)
         try Task.checkCancellation()
         frame = image
-        let match = try await recognizer.detect(in: image, pickKey: autoPickKey)
+        let match: PickPrompt
+        do {
+            match = try await recognizer.detect(in: image, pickKey: autoPickKey)
+        } catch let error as PickPromptRecognizer.UnsupportedFrameSize {
+            gameCaptureSource = nil
+            throw error
+        }
         try Task.checkCancellation()
         let elapsed = clock.now - started
         recognitionMilliseconds = Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
@@ -890,10 +898,7 @@ final class GameProbeModel {
 
     /// 优先复用监控缓存，截图失败时只重新解析一次窗口。
     private func captureGameFrame(in app: NSRunningApplication) async throws -> CGImage {
-        let requestedWindowID = captureConnection?.window.isGame == true ? captureConnection?.window.id : nil
-        if let source = gameCaptureSource,
-           source.target.processID == app.processIdentifier,
-           requestedWindowID == nil || source.target.id == requestedWindowID {
+        if let source = cachedGameCaptureSource(in: app) {
             do {
                 return try await PlayCoverGame.capture(source: source)
             } catch is CancellationError {
@@ -902,12 +907,32 @@ final class GameProbeModel {
                 gameCaptureSource = nil
             }
         }
-        guard let source = try await PlayCoverGame.findWindow(processID: app.processIdentifier,
-                                                              windowID: requestedWindowID) else {
+        guard let source = try await refreshGameCaptureSource(in: app) else {
             throw PlayCoverGame.CaptureUnavailable()
         }
-        gameCaptureSource = source
         return try await PlayCoverGame.capture(source: source)
+    }
+
+    /// 普通窗口仍可手动连接。拾取只参考同一原神进程的窗口。
+    private var preferredGameWindowID: CGWindowID? {
+        guard let window = captureConnection?.window, window.isGame else { return nil }
+        return window.id
+    }
+
+    /// 窗口偏好和所属进程未变化时，回退到的主窗口也可以复用。
+    private func cachedGameCaptureSource(in app: NSRunningApplication) -> PlayCoverGame.WindowSource? {
+        guard let cached = gameCaptureSource, cached.preferredID == preferredGameWindowID,
+              cached.window.target.processID == app.processIdentifier else { return nil }
+        return cached.window
+    }
+
+    /// 用户选中的窗口暂时缩小或不可见时，在同一进程查找可识别的主窗口。
+    private func refreshGameCaptureSource(in app: NSRunningApplication) async throws -> PlayCoverGame.WindowSource? {
+        let preferredID = preferredGameWindowID
+        let source = try await PlayCoverGame.findWindow(processID: app.processIdentifier, preferredGameWindowID: preferredID)
+        guard preferredID == preferredGameWindowID else { return nil }
+        gameCaptureSource = source.map { (window: $0, preferredID: preferredID) }
+        return source
     }
 
     /// 已连接时使用所选应用；连接的应用退出后由用户停止并重新选窗。

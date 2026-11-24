@@ -4,6 +4,16 @@ import Foundation
 
 /// 在一次任务内复用识别进程，通过管道传输缩小后的灰度像素。
 actor PickPromptRecognizer {
+    /// 选窗变化时可能暂时收到小图，调用方可以清除捕获缓存并重试。
+    struct UnsupportedFrameSize: LocalizedError {
+        let width: Int
+        let height: Int
+
+        var errorDescription: String? {
+            "游戏画面 \(width) × \(height) 超出拾取识别范围。"
+        }
+    }
+
     private let resources: URL?
     private var process: Process?
     private var input: Pipe?
@@ -29,15 +39,15 @@ actor PickPromptRecognizer {
 
     func detect(in image: CGImage, pickKey: String = "F") async throws -> PickPrompt {
         try Task.checkCancellation()
+        let scale = min(1080 / Double(image.height), 1)
+        let width = Int((Double(image.width) * scale).rounded())
+        let height = Int((Double(image.height) * scale).rounded())
+        guard width >= 800, width <= 3888, height >= 450, height <= 1080,
+              (1.25...3.6).contains(Double(image.width) / Double(image.height)) else {
+            throw UnsupportedFrameSize(width: image.width, height: image.height)
+        }
         do {
             try startIfNeeded(templateName: pickKey)
-            let scale = min(1080 / Double(image.height), 1)
-            let width = Int((Double(image.width) * scale).rounded())
-            let height = Int((Double(image.height) * scale).rounded())
-            guard width >= 800, width <= 3888, height >= 450, height <= 1080,
-                  (1.25...3.6).contains(Double(image.width) / Double(image.height)) else {
-                throw failure("游戏画面尺寸超出识别范围。")
-            }
             // 与识别进程约定只传画面中右部，覆盖提示、保护图标和动画采样区域。
             let left = width / 2
             let top = height / 4
@@ -58,31 +68,7 @@ actor PickPromptRecognizer {
                 let bottom = height - top - cropHeight
                 context.draw(image, in: CGRect(x: -left, y: -bottom, width: width, height: height))
             }
-            let clock = ContinuousClock()
-            let deadline = clock.now + .seconds(3)
-            guard let input, let output else { throw failure("识别进程未启动。") }
-            var sent = 0
-            while sent < request.count {
-                try check(deadline: deadline)
-                let count = request.withUnsafeBytes { buffer in
-                    Darwin.write(input.fileHandleForWriting.fileDescriptor, buffer.baseAddress!.advanced(by: sent), request.count - sent)
-                }
-                if count > 0 { sent += count }
-                else if count < 0 && errno != EAGAIN && errno != EINTR { throw failure("识别进程已断开。") }
-                else { try await Task.sleep(for: .microseconds(100)) }
-            }
-
-            var response = Data()
-            var buffer = [UInt8](repeating: 0, count: 4096)
-            while !response.contains(10) {
-                try check(deadline: deadline)
-                let count = Darwin.read(output.fileHandleForReading.fileDescriptor, &buffer, buffer.count)
-                if count > 0 { response.append(contentsOf: buffer.prefix(count)) }
-                else if count == 0 { throw failure("识别进程已退出。") }
-                else if errno != EAGAIN && errno != EINTR { throw failure("读取识别结果失败。") }
-                else { try await Task.sleep(for: .milliseconds(1)) }
-                guard response.count <= 4096 else { throw failure("识别结果格式异常。") }
-            }
+            let response = try await exchange(request)
             let prompt = try JSONDecoder().decode(PickPrompt.self, from: response)
             return prompt.scaled(xScale: Double(image.width) / Double(width),
                                  yScale: Double(image.height) / Double(height))
@@ -90,6 +76,69 @@ actor PickPromptRecognizer {
             close()
             throw error
         }
+    }
+
+    /// 通过同一个工作进程，用原版 Paddle 模型识别已经裁剪好的物品名称。
+    func recognizeName(in image: CGImage, pickKey: String) async throws -> ItemNameResult {
+        try Task.checkCancellation()
+        do {
+            try startIfNeeded(templateName: pickKey)
+            let width = image.width
+            let height = image.height
+            guard (3...4096).contains(width), (3...512).contains(height) else {
+                throw failure("拾取文字区域尺寸超出允许范围。")
+            }
+            let headerSize = 4 * MemoryLayout<UInt32>.size
+            // 零帧宽标记名称识别请求，随后传入原图文字区域的宽、高。
+            var request = Data(count: headerSize + width * height * 4)
+            try request.withUnsafeMutableBytes { buffer in
+                buffer.storeBytes(of: UInt32(width).littleEndian, toByteOffset: 2 * MemoryLayout<UInt32>.size, as: UInt32.self)
+                buffer.storeBytes(of: UInt32(height).littleEndian, toByteOffset: 3 * MemoryLayout<UInt32>.size, as: UInt32.self)
+                let format = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+                guard let context = CGContext(data: buffer.baseAddress?.advanced(by: headerSize), width: width, height: height,
+                                              bitsPerComponent: 8, bytesPerRow: width * 4,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: format) else {
+                    throw failure("无法转换拾取文字区域。")
+                }
+                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            }
+
+            let response = try await exchange(request)
+            return try JSONDecoder().decode(ItemNameResult.self, from: response)
+        } catch {
+            close()
+            throw error
+        }
+    }
+
+    /// 与识别进程交换一次请求，复用现有的取消和超时检查。
+    private func exchange(_ request: Data) async throws -> Data {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(3)
+        guard let input, let output else { throw failure("识别进程未启动。") }
+        var sent = 0
+        while sent < request.count {
+            try check(deadline: deadline)
+            let count = request.withUnsafeBytes { buffer in
+                Darwin.write(input.fileHandleForWriting.fileDescriptor, buffer.baseAddress!.advanced(by: sent), request.count - sent)
+            }
+            if count > 0 { sent += count }
+            else if count < 0 && errno != EAGAIN && errno != EINTR { throw failure("识别进程已断开。") }
+            else { try await Task.sleep(for: .microseconds(100)) }
+        }
+
+        var response = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while !response.contains(10) {
+            try check(deadline: deadline)
+            let count = Darwin.read(output.fileHandleForReading.fileDescriptor, &buffer, buffer.count)
+            if count > 0 { response.append(contentsOf: buffer.prefix(count)) }
+            else if count == 0 { throw failure("识别进程已退出。") }
+            else if errno != EAGAIN && errno != EINTR { throw failure("读取识别结果失败。") }
+            else { try await Task.sleep(for: .milliseconds(1)) }
+            guard response.count <= 4096 else { throw failure("识别结果格式异常。") }
+        }
+        return response
     }
 
     private func startIfNeeded(templateName: String) throws {

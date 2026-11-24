@@ -5,7 +5,9 @@ using System.Linq;
 using System.Text;
 using BetterGenshinImpact.Core.Recognition.OCR.Engine;
 using BetterGenshinImpact.Core.Recognition.OCR.Engine.data;
+#if !MACOS_RECOGNITION
 using BetterGenshinImpact.Core.Recognition.ONNX;
+#endif
 using Microsoft.ML.OnnxRuntime.Tensors;
 using OpenCvSharp;
 
@@ -13,6 +15,7 @@ namespace BetterGenshinImpact.Core.Recognition.OCR.Paddle;
 
 public class Rec : IOcrRecognizer
 {
+#if !MACOS_RECOGNITION
     public Rec(
         BgiOnnxModel model,
         IReadOnlyList<string> labels,
@@ -21,6 +24,7 @@ public class Rec : IOcrRecognizer
         : this(labels, config, new OrtOcrInferenceSession(bgiOnnxFactory.CreateInferenceSession(model, true)))
     {
     }
+#endif
 
     /// <summary>注入任意推理会话（任意后端）的构造入口，预处理与解码完全共用。</summary>
     internal Rec(

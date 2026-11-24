@@ -26,6 +26,7 @@ try
         var header = new byte[8];
         var pixels = Array.Empty<byte>();
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        using var itemOcr = cropped ? new PickItemOcr(Path.Combine(AppContext.BaseDirectory, "PickOcr")) : null;
         while (true)
         {
             var firstByte = input.ReadByte();
@@ -36,6 +37,21 @@ try
             input.ReadExactly(header.AsSpan(1));
             var width = BinaryPrimitives.ReadInt32LittleEndian(header);
             var height = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(4));
+            // 区域协议用零尺寸标记名称识别，再读取实际文字区域的宽高。
+            if (width == 0 && height == 0 && itemOcr is not null)
+            {
+                input.ReadExactly(header);
+                var textWidth = BinaryPrimitives.ReadInt32LittleEndian(header);
+                var textHeight = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(4));
+                var result = itemOcr.Read(input, textWidth, textHeight);
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    text = result?.Text ?? "",
+                    confidence = result?.Score ?? 0
+                }, options));
+                Console.Out.Flush();
+                continue;
+            }
             if (width is < 800 or > 3888 || height is < 450 or > 1080)
                 throw new ArgumentException("识别帧尺寸超出允许范围。");
 

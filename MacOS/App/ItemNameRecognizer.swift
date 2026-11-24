@@ -4,12 +4,12 @@ import Foundation
 import Vision
 
 /// 识别结果同时保留文本和置信度，便于界面判断识别质量。
-struct ItemNameResult: Sendable {
+struct ItemNameResult: Decodable, Sendable {
     let text: String
     let confidence: Float
 }
 
-/// 使用 macOS 原生 Vision 识别 F 提示右侧的物品名称。
+/// 优先用 Paddle 识别 F 提示右侧的名称，低置信度时交给 Vision。
 actor ItemNameRecognizer {
     /// 缓存同一画面区域的 OCR 结果，避免 F 提示停留时每帧重复识别。
     private struct CacheEntry {
@@ -40,7 +40,8 @@ actor ItemNameRecognizer {
         }
     }
 
-    func recognize(in image: CGImage, prompt: PickPrompt) async throws -> ItemNameResult {
+    func recognize(in image: CGImage, prompt: PickPrompt,
+                   paddle: PickPromptRecognizer? = nil, pickKey: String = "F") async throws -> ItemNameResult {
         try Task.checkCancellation()
         guard image.width > 0, image.height > 0 else { return ItemNameResult(text: "", confidence: 0) }
         let minX = max(0, prompt.textX)
@@ -60,10 +61,19 @@ actor ItemNameRecognizer {
             return cache.result
         }
 
-        // 只把名称区域交给 Vision，避免每帧处理整张游戏截图。
-        let result = try performRecognition(on: cropped)
+        // 一次识别恢复后再缓存成功名称，避免首帧读空影响后续帧。
+        let paddleResult = try? await paddle?.recognizeName(in: cropped, pickKey: pickKey)
         try Task.checkCancellation()
-        cache = CacheEntry(key: key, result: result)
+        let result: ItemNameResult
+        if let paddleResult, paddleResult.confidence >= 0.8, !paddleResult.text.isEmpty {
+            result = paddleResult
+        } else {
+            result = try performRecognition(on: cropped)
+        }
+        try Task.checkCancellation()
+        if !result.text.isEmpty {
+            cache = CacheEntry(key: key, result: result)
+        }
         return result
     }
 

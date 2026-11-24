@@ -56,7 +56,8 @@ final class WindowsUISession {
         case "IsTriggerButtonChecked", "TaskDispatcherEnabled": return String(model.captureStarted)
         case "CanManuallyAttachCapture": return String(!model.captureStarted && !model.isBusy)
         case "Config.AutoPickConfig.Enabled": return String(model.autoPickEnabled)
-        case "Config.AutoPickConfig.OcrEngine", "InferenceRuntimeStatusText": return "Apple Vision"
+        case "Config.AutoPickConfig.OcrEngine": return "PaddleOCR"
+        case "InferenceRuntimeStatusText": return "Apple Vision"
         case "Config.CaptureMode", "Config.GameCaptureConfig.CaptureMode": return "ScreenCaptureKit"
         case "Config.AutoPickConfig.PickKey": return model.autoPickKey
         case "GameAvailabilityText": return model.gameAvailabilityText

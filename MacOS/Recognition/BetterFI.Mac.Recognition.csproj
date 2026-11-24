@@ -10,6 +10,8 @@
   <ItemGroup>
     <PackageReference Include="OpenCvSharp4" Version="4.13.0.20261107" />
     <PackageReference Include="OpenCvSharp4.runtime.osx.arm64" Version="4.13.0.20261107" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.21.0" />
+    <PackageReference Include="YamlDotNet" Version="16.3.0" />
     <PackageReference Include="BetterGI.Assets.Other" Version="[$(BetterGIPickAssetsVersion)]" ExcludeAssets="all"
                       GeneratePathProperty="true" Condition="'$(BetterGIPickAssetsVersion)' != ''" />
     <PackageReference Include="BetterGI.Assets.Map" Version="[$(BetterGIMapAssetsVersion)]" ExcludeAssets="all"
@@ -24,6 +26,11 @@
     <Compile Include="../../BetterGenshinImpact/Core/Recognition/OpenCv/TemplateMatch/TemplateMatchHelper.cs" Link="Shared/TemplateMatchHelper.cs" />
     <Compile Include="../../BetterGenshinImpact/Core/Recognition/OpenCv/TemplateMatch/TemplateMatchNormalizer.cs" Link="Shared/TemplateMatchNormalizer.cs" />
     <Compile Include="../../BetterGenshinImpact/Core/Recognition/OpenCv/TemplateMatch/SubPixMatch.cs" Link="Shared/SubPixMatch.cs" />
+    <Compile Include="../../BetterGenshinImpact/Core/Recognition/OpenCv/ResizeHelper.cs" Link="Shared/ResizeHelper.cs" />
+    <Compile Include="../../BetterGenshinImpact/Core/Recognition/OCR/OcrResult.cs" Link="Shared/Ocr/OcrResult.cs" />
+    <Compile Include="../../BetterGenshinImpact/Core/Recognition/OCR/Engine/**/*.cs" Link="Shared/Ocr/Engine/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="../../BetterGenshinImpact/Core/Recognition/OCR/Paddle/Rec.cs;../../BetterGenshinImpact/Core/Recognition/OCR/Paddle/IOcrBackend.cs;../../BetterGenshinImpact/Core/Recognition/OCR/Paddle/IOcrInferenceSession.cs" Link="Shared/Ocr/Paddle/%(Filename)%(Extension)" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoPick/TextRectExtractor.cs" Link="Shared/TextRectExtractor.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(PkgBetterGI_Assets_Other)' != ''">
     <None Include="$(PkgBetterGI_Assets_Other)/contentFiles/any/any/Assets/Config/Pick/default_pick_*_lists.json"
@@ -36,5 +43,7 @@
   <ItemGroup Condition="'$(PkgBetterGI_Assets_Model)' != ''">
     <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Fish/bgi_fish.onnx"
           TargetPath="MapModels/bgi_fish.onnx" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/PaddleOCR/Rec/V6/PP-OCRv6_small_rec_infer/slim.onnx;$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/PaddleOCR/Rec/V6/PP-OCRv6_small_rec_infer/inference.yml"
+          TargetPath="PickOcr/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

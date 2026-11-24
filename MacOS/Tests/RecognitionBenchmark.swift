@@ -121,6 +121,32 @@ struct RecognitionBenchmark {
         }
         print("中文物品名称 OCR 检查通过，首次 \(milliseconds(ocrElapsed)) ms，同画面缓存 \(milliseconds(cachedElapsed)) ms")
 
+        // 走打包后的进程协议，确认原版模型在独立测试里实际返回中文。
+        let nameRegion = CGRect(x: ocrPrompt.textX, y: ocrPrompt.textY,
+                                width: ocrPrompt.textWidth, height: ocrPrompt.textHeight)
+        guard let lineImage = ocrImage.cropping(to: nameRegion) else {
+            fatalError("无法裁剪单行 OCR 测试文字")
+        }
+        let paddle = PickPromptRecognizer(resources: resources)
+        let paddleDeadline = ContinuousClock.now + .seconds(3)
+        var paddleResult = try await paddle.recognizeName(in: lineImage, pickKey: "F")
+        while paddleResult.text.isEmpty && ContinuousClock.now < paddleDeadline {
+            try await Task.sleep(for: .milliseconds(60))
+            paddleResult = try await paddle.recognizeName(in: lineImage, pickKey: "F")
+        }
+        guard paddleResult.text == "薄荷", paddleResult.confidence >= 0.8 else {
+            fatalError("Paddle 单行中文识别失败：\(paddleResult.text) · \(paddleResult.confidence)")
+        }
+        var paddleTimes: [Double] = []
+        for _ in 0..<12 {
+            let started = ContinuousClock.now
+            let result = try await paddle.recognizeName(in: lineImage, pickKey: "F")
+            guard result.text == "薄荷" else { fatalError("Paddle 持续识别结果变化") }
+            paddleTimes.append(milliseconds(ContinuousClock.now - started))
+        }
+        print("Paddle 单行中文识别检查通过，稳态中位数 \(paddleTimes.sorted()[paddleTimes.count / 2]) ms")
+        await paddle.close()
+
         let template = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithURL(resources.appending(path: "F.png") as CFURL, nil)!, 0, nil)!
         var templatePixels = [UInt8](repeating: 0, count: template.width * template.height)
         templatePixels.withUnsafeMutableBytes { buffer in
@@ -177,6 +203,30 @@ struct RecognitionBenchmark {
             else { samples.append(ms) }
         }
         print("后续帧平均 ms: \(samples.reduce(0, +) / Double(samples.count))")
+        // 通过 Swift 裁剪和流协议验证搜索区的上下边缘，避免改变提示坐标。
+        for y in [315, 775 - template.height] {
+            let edgeContext = CGContext(data: nil, width: 1920, height: 1080, bitsPerComponent: 8,
+                                        bytesPerRow: 1920, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+            edgeContext.draw(template, in: CGRect(x: 1100, y: 1080 - y - template.height,
+                                                   width: template.width, height: template.height))
+            let edge = try await recognizer.detect(in: edgeContext.makeImage()!)
+            guard edge.detected, edge.x == 1100, edge.y == y else {
+                fatalError("识别区域上下边缘或原图坐标异常：\(edge)")
+            }
+        }
+        print("流式裁剪的搜索区域边缘与原图坐标检查通过")
+
+        // 手动连接可能先收到窗口缩略状态的截图，恢复尺寸后应继续识别。
+        let thumbnail = CGContext(data: nil, width: 288, height: 300, bitsPerComponent: 8, bytesPerRow: 288,
+                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!.makeImage()!
+        do {
+            _ = try await recognizer.detect(in: thumbnail)
+            fatalError("窗口缩略图进入了拾取识别")
+        } catch let error as PickPromptRecognizer.UnsupportedFrameSize {
+            guard error.width == 288, error.height == 300 else { fatalError("未保留异常截图的实际尺寸") }
+        }
+        guard try await recognizer.detect(in: image).detected else { fatalError("窗口恢复后未能继续识别") }
+        print("缩略画面跳过与恢复识别检查通过")
         await recognizer.close()
         let resized = CGContext(data: nil, width: 2880, height: 1620, bitsPerComponent: 8, bytesPerRow: 2880,
                                 space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
@@ -194,7 +244,7 @@ struct RecognitionBenchmark {
               abs(scaledMatch.x - 1650) <= 2, abs(scaledMatch.y - 600) <= 2 else {
             fatalError("缩放后的 F 提示未命中原始截图坐标：\(scaledMatch)")
         }
-        let scaledName = try await ItemNameRecognizer().recognize(in: scaledImage, prompt: scaledMatch)
+        let scaledName = try await ItemNameRecognizer().recognize(in: scaledImage, prompt: scaledMatch, paddle: recognizer)
         guard scaledName.text == "风车菊", !flowerFilter.decide(scaledName.text).shouldPick else {
             fatalError("高分辨率拾取名称首字识别或过滤失败：\(scaledName.text)")
         }

@@ -64,10 +64,27 @@ internal sealed class AutoStoryVision(string directory) : IDisposable
         Place("icon_option", 1100, 520);
         Place("icon_daily_reward", 1100, 565);
         Place("icon_explore", 1100, 632);
+        var dailyLabel = new Rect(1150, 583, 90, 10);
+        var expeditionLabel = new Rect(1150, 647, 90, 10);
+        var inactive = new Scalar(235, 235, 235, 255);
+        var active = new Scalar(51, 198, 247, 255);
+        Cv2.Rectangle(frame, dailyLabel, inactive, -1);
+        Cv2.Rectangle(frame, expeditionLabel, inactive, -1);
         var services = vision.Recognize(frame, 0, 'F').Options.OrderBy(option => option.Y).ToArray();
         if (services.Length != 3 || services[0].Service != null || services[1].Service != "daily" ||
             services[2].Service != "expedition" || services[1].Orange || services[2].Orange)
-            throw new InvalidOperationException("凯瑟琳服务图标未与普通对话选项区分。");
+            throw new InvalidOperationException("凯瑟琳服务图标未与普通对话选项区分，或将白字误判为高亮。");
+
+        Cv2.Rectangle(frame, dailyLabel, active, -1);
+        var available = vision.Recognize(frame, 0, 'F').Options.SingleOrDefault(option => option.Service == "daily" && option.Orange);
+        if (available is null)
+            throw new InvalidOperationException("凯瑟琳委托的橙色高亮未识别。");
+
+        Cv2.Rectangle(frame, dailyLabel, inactive, -1);
+        Cv2.Rectangle(frame, expeditionLabel, active, -1);
+        var highlighted = vision.Recognize(frame, 0, 'F').Options.Where(option => option.Orange).ToArray();
+        if (highlighted.Length != 1 || highlighted[0].Service != "expedition")
+            throw new InvalidOperationException("凯瑟琳派遣应独立于白字委托识别高亮。");
 
         frame.SetTo(new Scalar(62, 56, 53, 255));
         Place("disabled_ui", 100, 46);

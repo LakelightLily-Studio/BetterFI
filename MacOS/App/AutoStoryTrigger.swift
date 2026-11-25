@@ -230,8 +230,12 @@ final class AutoStoryTrigger {
                 let options = try await vision.options(in: frame, hangout: false)
                 guard valid() else { return true }
                 let option = chooseOption(from: options)
-                let service = option?.service.flatMap { settings.enabled($0.setting) ? $0 : nil }
-                if let exclamation = observation.exclamation, service == nil, settings.choice != .manual {
+                let service = option?.service
+                if let exclamation = observation.exclamation, service == nil, settings.choice != .manual,
+                   !options.contains(where: { row in
+                       row.service != nil && !isSelectable(row)
+                           && abs(row.box.rect.midY - exclamation.rect.midY) <= row.box.rect.height / 2
+                   }) {
                     let target = Target(box: exclamation, text: "任务选项")
                     if canChoose(target, now: now), try await click(frame.point(exclamation), target.text) { clearOption() }
                     return true
@@ -342,24 +346,27 @@ final class AutoStoryTrigger {
 
     private var pendingHangout: (target: Target, since: ContinuousClock.Instant)?
 
+    /// 图标和文字只识别服务类型，橙色高亮才表示凯瑟琳的对应服务可领取。
+    private func isSelectable(_ option: AutoStoryVision.Option) -> Bool {
+        guard let service = option.service else { return true }
+        return option.orange && settings.enabled(service.setting)
+    }
+
     /// 自定义命中优先，然后按原版的关键词、特殊选项和默认顺序选择。
     private func chooseOption(from options: [AutoStoryVision.Option]) -> AutoStoryVision.Option? {
+        let candidates = options.filter { isSelectable($0) }
         let custom = settings.customRules
-        if let match = options.first(where: { option in custom.contains(where: { option.text.contains($0) }) }) {
+        if let match = candidates.first(where: { option in custom.contains(where: { option.text.contains($0) }) }) {
             return match
         }
         guard settings.choice != .manual else { return nil }
         let rules = settings.catalog
         for option in options {
-            if rules.select.contains(where: { option.text.contains($0) }) { return option }
+            if isSelectable(option), rules.select.contains(where: { option.text.contains($0) }) { return option }
             if rules.pause.contains(where: { option.text.contains($0) }) { return nil }
         }
-        if let service = options.first(where: { option in
-            option.service.map { settings.enabled($0.setting) } == true
-        }) {
-            return service
-        }
-        let replies = options.filter { $0.service == nil }
+        if let service = candidates.first(where: { $0.service != nil }) { return service }
+        let replies = candidates
         if let highlighted = replies.first(where: \.orange) { return highlighted }
         if options.contains(where: { option in rules.defaultPause.contains(where: { option.text.contains($0) }) }) {
             return nil

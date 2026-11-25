@@ -55,8 +55,9 @@ internal sealed class AutoStoryVision(string directory) : IDisposable
         Place("icon_option", 1100, 520);
         Place("icon_option", 1100, 580);
         Cv2.Rectangle(frame, new Rect(1145, 575, 105, 10), new Scalar(51, 198, 247, 255), -1);
-        var dialogue = vision.Recognize(frame, 0, 'F');
-        if (!dialogue.Talk || dialogue.Options.Count != 2 || dialogue.Options.Count(option => option.Orange) != 1)
+        var dialogue = vision.Recognize(frame, Checks.Hangout, 'F');
+        if (!dialogue.Talk || dialogue.Options.Count != 2 || dialogue.Options.Count(option => option.Orange) != 1 ||
+            dialogue.Hangout.Count != 0)
             throw new InvalidOperationException("自动剧情未识别 16:10 窗口的两个对话选项。");
 
         frame.SetTo(new Scalar(62, 56, 53, 255));
@@ -88,11 +89,12 @@ internal sealed class AutoStoryVision(string directory) : IDisposable
 
         frame.SetTo(new Scalar(62, 56, 53, 255));
         Place("disabled_ui", 100, 46);
+        Place("icon_option", 1320, 560);
         Place("hangout_unselected", 650, 540);
         Place("hangout_selected", 1100, 460);
         var hangout = vision.Recognize(frame, Checks.Hangout, 'F');
-        if (hangout.Hangout.Count != 2 || hangout.Hangout.Count(option => option.Selected) != 1)
-            throw new InvalidOperationException("自动邀约未区分已选和未选分支。");
+        if (hangout.Options.Count == 0 || hangout.Hangout.Count != 2 || hangout.Hangout.Count(option => option.Selected) != 1)
+            throw new InvalidOperationException("普通选项候选不应屏蔽自动邀约分支识别。");
 
         Console.WriteLine("自动剧情 16:10 缩放、凯瑟琳选项识别和邀约分支检查通过。");
         return;
@@ -228,12 +230,13 @@ internal sealed class AutoStoryVision(string directory) : IDisposable
                 result.Exclamation = ToBox(Find("icon_exclamation", choiceArea, atScale: layoutScale));
                 ReadOptions(choiceArea);
 
+                if (checks.HasFlag(Checks.Hangout))
+                    ReadHangout();
+
                 if (result.Options.Count == 0 && result.Exclamation is null)
                 {
                     var interaction = new Rect(w / 2 + (int)(100 * layoutScale), h / 4, (int)(275 * layoutScale), h * 3 / 5);
                     result.Interaction = Find(key is 'E' or 'G' ? key.ToString() : "F", interaction, atScale: layoutScale) is not null;
-                    if (!result.Interaction && checks.HasFlag(Checks.Hangout))
-                        ReadHangout();
                 }
                 return result;
             }
@@ -374,7 +377,9 @@ internal sealed class AutoStoryVision(string directory) : IDisposable
                     var area = new Rect(coarse.X * 2 - 5, coarse.Y * 2 - 5, template.Width + 10, template.Height + 10);
                     foreach (var (icon, score) in Match(name, area, 0.84, layoutScale, masked: true))
                     {
-                        if (icon.Right >= w / 2 && icon.X <= w / 2)
+                        var textWidth = icon.Right < w / 2 ? icon.Left - (w * 0.02)
+                            : icon.Left >= w / 2 ? (w * 0.98) - icon.Right : 0;
+                        if (textWidth < w / 8d)
                             continue;
                         candidates.Add((icon, score, selected));
                     }

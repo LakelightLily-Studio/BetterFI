@@ -37,7 +37,6 @@ final class AutoStoryTrigger {
     private var lastInputKind: String?
     private var prepared = false
     private var nextCheck = ContinuousClock.now
-    private var nextHangout = ContinuousClock.now
     private var hangoutCoolingUntil = ContinuousClock.now
     private var nextBlack = ContinuousClock.now
     private var nextDialog = ContinuousClock.now
@@ -83,9 +82,7 @@ final class AutoStoryTrigger {
         let sinceTalk = lastTalk.map { now - $0 }
         if settings.enabled(.closePopups), sinceTalk.map({ $0 < .seconds(10) }) == true { checks.insert(.popups) }
         if settings.enabled(.submit), sinceTalk.map({ $0 < .seconds(3) }) == true { checks.insert(.goods) }
-        if settings.enabled(.hangout), (now >= nextHangout || pendingHangout != nil) {
-            checks.insert(.hangout)
-        }
+        if settings.enabled(.hangout) { checks.insert(.hangout) }
         switch followUp {
         case .daily: checks.insert(.daily)
         case .collect: checks.insert(.expedition)
@@ -113,9 +110,6 @@ final class AutoStoryTrigger {
         if lastTalkRecognition != observation.talk {
             lastTalkRecognition = observation.talk
             logger.notice("剧情画面 \(image.width) × \(image.height)，对话标识 \(observation.talk)，普通选项 \(observation.options.count)。")
-        }
-        if checks.contains(.hangout), observation.options.isEmpty, !observation.interaction, observation.exclamation == nil {
-            nextHangout = now + .milliseconds(1200)
         }
         let canSkipHangout = settings.enabled(.hangout) && settings.enabled(.hangoutSkip)
             && (observation.talk || sinceTalk.map { $0 < .seconds(10) } == true)
@@ -229,6 +223,49 @@ final class AutoStoryTrigger {
         case nil: break
         }
 
+        if settings.enabled(.hangout) {
+            if observation.talk, !observation.hangout.isEmpty {
+                pendingAdvance = nil
+                guard now >= hangoutCoolingUntil else { return true }
+                let options = try await vision.options(in: frame, hangout: true)
+                guard valid(), settings.enabled(.hangout) else { return true }
+                let competingPrompt = !observation.options.isEmpty || observation.exclamation != nil || observation.interaction
+                let replies = competingPrompt ? options.filter { !Self.normalize($0.text).isEmpty } : options
+                if let chosen = chooseHangout(from: replies) {
+                    handlesScreen = true
+                    lastTalk = now
+                    closePageSince = nil
+                    if let pending = pendingHangout,
+                       pending.target.box.rect.insetBy(dx: -2, dy: -2).contains(
+                           CGPoint(x: chosen.box.rect.midX, y: chosen.box.rect.midY)) {
+                        pendingHangout?.lastSeen = now
+                    } else {
+                        pendingHangout = (Target(box: chosen.box, text: chosen.text), now, now)
+                    }
+                    guard let pendingHangout else { return true }
+                    let voiceReady = canChoose(pendingHangout.target, now: now, fallbackDelay: .zero)
+                    guard voiceReady, now - pendingHangout.since >= settings.duration(.hangoutDelay) else { return true }
+                    if try await click(frame.point(chosen.box), "邀约 · \(chosen.text.isEmpty ? "选择分支" : chosen.text)") {
+                        self.pendingHangout = nil
+                        clearOption()
+                        hangoutCoolingUntil = .now + .milliseconds(1200)
+                    }
+                    return true
+                }
+                if !competingPrompt { return true }
+            }
+            // 等待过程中偶尔漏识别一帧时，保留计时并暂缓默认回复。
+            if let pendingHangout, now - pendingHangout.lastSeen < .milliseconds(700) {
+                handlesScreen = true
+                pendingAdvance = nil
+                return true
+            }
+        }
+        if pendingHangout != nil {
+            pendingHangout = nil
+            clearOption()
+        }
+
         let voiceMaximum = voiceWaitMaximum
         let showsChoice = observation.talk && (
             !observation.options.isEmpty || observation.exclamation != nil || observation.interaction
@@ -247,7 +284,6 @@ final class AutoStoryTrigger {
             closePageSince = nil
             if !observation.options.isEmpty || observation.exclamation != nil {
                 pendingAdvance = nil
-                pendingHangout = nil
                 guard now >= nextDialog else { return true }
                 let options = try await vision.options(in: frame, hangout: false)
                 guard valid() else { return true }
@@ -285,7 +321,6 @@ final class AutoStoryTrigger {
             }
             if observation.interaction {
                 pendingAdvance = nil
-                pendingHangout = nil
                 guard settings.choice != .manual else { clearOption(); return true }
                 let prompt = AutoStoryBox(x: 0, y: 0, width: 0, height: 0, selected: false, orange: false)
                 if canChoose(Target(box: prompt, text: key), now: now),
@@ -293,26 +328,6 @@ final class AutoStoryTrigger {
                 return true
             }
 
-            if settings.enabled(.hangout), !observation.hangout.isEmpty {
-                pendingAdvance = nil
-                guard now >= hangoutCoolingUntil else { return true }
-                let options = try await vision.options(in: frame, hangout: true)
-                guard valid(), settings.enabled(.hangout), let chosen = chooseHangout(from: options) else { return true }
-                let delay = settings.duration(.hangoutDelay)
-                let target = Target(box: chosen.box, text: chosen.text)
-                let voiceReady = canChoose(target, now: now, fallbackDelay: .zero)
-                // 即使固定延迟为零，等待语音期间也要逐帧复查同一个分支。
-                if pendingHangout?.target != target { pendingHangout = (target, now) }
-                guard let pendingHangout, now - pendingHangout.since >= delay, voiceReady else { return true }
-                if try await click(frame.point(chosen.box), "邀约 · \(chosen.text.isEmpty ? "选择分支" : chosen.text)") {
-                    self.pendingHangout = nil
-                    clearOption()
-                    logger.notice("自动邀约已选择分支，关键词匹配角色：\(self.settings[.character], privacy: .public)。")
-                    hangoutCoolingUntil = .now + .milliseconds(1200)
-                }
-                return true
-            }
-            pendingHangout = nil
             clearOption()
             if let skip = observation.skip, canSkipHangout, now >= hangoutCoolingUntil,
                try await click(frame.point(skip), "跳过邀约已读剧情") {
@@ -334,7 +349,6 @@ final class AutoStoryTrigger {
 
         clearOption()
         pendingAdvance = nil
-        pendingHangout = nil
         if let skip = observation.skip, canSkipHangout, now >= hangoutCoolingUntil,
            try await click(frame.point(skip), "跳过邀约已读剧情") {
             hangoutCoolingUntil = .now + .milliseconds(1200)
@@ -369,7 +383,8 @@ final class AutoStoryTrigger {
         return handlesScreen
     }
 
-    private var pendingHangout: (target: Target, since: ContinuousClock.Instant)?
+    /// 等待同一行邀约回复时保持稳定的起始时间，并记录最后一次识别到该行的时间。
+    private var pendingHangout: (target: Target, since: ContinuousClock.Instant, lastSeen: ContinuousClock.Instant)?
 
     /// 图标和文字只识别服务类型，橙色高亮才表示凯瑟琳的对应服务可领取。
     private func isSelectable(_ option: AutoStoryVision.Option) -> Bool {
@@ -479,7 +494,6 @@ final class AutoStoryTrigger {
         nextCheck = .now
         nextDialog = .now
         nextBlack = .now
-        nextHangout = .now
         hangoutCoolingUntil = .now
     }
 

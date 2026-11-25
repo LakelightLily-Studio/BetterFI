@@ -71,7 +71,7 @@ final class AutoStoryTrigger {
         let now = ContinuousClock.now
         guard now >= nextCheck else { return handlesScreen }
         guard isCurrent(), now - displayedAt <= maxAge,
-              let bounds = Self.windowBounds(source.windowID, app: app),
+              let bounds = PlayCoverGame.windowBounds(source.windowID, processID: app.processIdentifier),
               bounds.size == windowSize else { return true }
         nextCheck = now + .milliseconds(200)
         if followUp != nil, now >= followUpExpires || followUpBounds != bounds { followUp = nil }
@@ -118,7 +118,7 @@ final class AutoStoryTrigger {
         func valid() -> Bool {
             !Task.isCancelled && isCurrent() && settings.enabled(.enabled)
                 && ContinuousClock.now - displayedAt <= maxAge
-                && Self.windowBounds(source.windowID, app: app) == bounds
+                && PlayCoverGame.windowBounds(source.windowID, processID: app.processIdentifier) == bounds
         }
 
         func logInput() {
@@ -436,18 +436,4 @@ final class AutoStoryTrigger {
     private static func dailyOption(_ text: String) -> Bool { text.contains("每日") || text.contains("委托") }
     private static func expeditionOption(_ text: String) -> Bool { text.contains("探索") || text.contains("派遣") }
     private nonisolated static func normalize(_ text: String) -> String { text.filter { !$0.isWhitespace && !$0.isPunctuation } }
-
-    private static func windowBounds(_ id: CGWindowID, app: NSRunningApplication) -> CGRect? {
-        guard PlayCoverGame.isForeground(app),
-              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-                as? [[String: Any]],
-              let window = windows.first(where: {
-                  $0[kCGWindowLayer as String] as? Int == 0 &&
-                    $0[kCGWindowOwnerPID as String] as? pid_t == app.processIdentifier
-              }),
-              window[kCGWindowNumber as String] as? CGWindowID == id,
-              let raw = window[kCGWindowBounds as String] as? NSDictionary,
-              let bounds = CGRect(dictionaryRepresentation: raw as CFDictionary), !bounds.isEmpty else { return nil }
-        return bounds
-    }
 }

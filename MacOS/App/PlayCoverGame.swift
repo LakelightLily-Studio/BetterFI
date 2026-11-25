@@ -200,15 +200,20 @@ enum PlayCoverGame {
         }
     }
 
-    /// 读取指定窗口当前的逻辑尺寸。台前调度缩放窗口时，旧捕获过滤器仍可能保留原来的尺寸。
-    static func windowSize(_ id: CGWindowID, processID: pid_t) -> CGSize? {
+    /// 按捕获窗口 ID 读取实际边界。全屏标题栏等同进程辅助窗口也可能排在游戏画面前面。
+    static func windowBounds(_ id: CGWindowID, processID: pid_t) -> CGRect? {
         guard let windows = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
               let info = windows.first(where: { $0[kCGWindowNumber as String] as? CGWindowID == id }),
               info[kCGWindowOwnerPID as String] as? pid_t == processID,
               let raw = info[kCGWindowBounds as String] as? NSDictionary,
               let bounds = CGRect(dictionaryRepresentation: raw as CFDictionary),
               !bounds.isEmpty else { return nil }
-        return bounds.size
+        return bounds
+    }
+
+    /// 台前调度缩放时，旧过滤器可能保留先前的尺寸。
+    static func windowSize(_ id: CGWindowID, processID: pid_t) -> CGSize? {
+        windowBounds(id, processID: processID)?.size
     }
 
     private static func isGameTitle(_ title: String) -> Bool {

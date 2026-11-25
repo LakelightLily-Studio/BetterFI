@@ -62,6 +62,7 @@ enum MusicAlbumTask {
         var skipped = 0
         var (screen, title) = try await waitForAlbum(game, vision)
         let firstSong = title
+        let entryReader = MapTextReader()
         for level in difficulty.tracks {
             guard let scoreIndex = level.scoreIndex else { continue }
             var visited: Set<String> = []
@@ -77,7 +78,13 @@ enum MusicAlbumTask {
                     report("\(label)，已完成，跳过。")
                 } else {
                     report("\(label)，正在选择难度…")
-                    guard let button = screen.confirm else {
+                    let button: MapScreenPoint?
+                    if let template = MusicAlbumEntry.acceptTemplate(screen.confirm) {
+                        button = template
+                    } else {
+                        button = try await waitForAlbumEntry(game, vision, reader: entryReader, title: title)
+                    }
+                    guard let button else {
                         throw PlayCoverGame.failure("未识别到\(label)的前往演奏按钮。")
                     }
                     try await game.click(button.location)
@@ -110,6 +117,26 @@ enum MusicAlbumTask {
         }
         report("千音雅集专辑结束，演奏 \(played) 首，跳过 \(skipped) 首。")
         logger.notice("千音雅集专辑结束，演奏 \(played) 首，跳过 \(skipped) 首。")
+    }
+
+    /// 过场或模板漏识时检查后续帧，图标或按钮文字命中后再核对当前曲名。
+    private static func waitForAlbumEntry(_ game: MapGameSession, _ vision: MusicGameVision,
+                                          reader: MapTextReader, title: String) async throws -> MapScreenPoint? {
+        let deadline = ContinuousClock.now + .seconds(4)
+        repeat {
+            let image = try await game.capture()
+            let screen = try await vision.inspect(image)
+            if screen.album != nil {
+                let button = if let template = MusicAlbumEntry.acceptTemplate(screen.confirm) {
+                    Optional(template)
+                } else {
+                    try await MusicAlbumEntry.findText(in: image, using: reader)
+                }
+                if let button, try await vision.albumTitle(in: image) == title { return button }
+            }
+            try await Task.sleep(for: .milliseconds(180))
+        } while ContinuousClock.now < deadline
+        return nil
     }
 
     /// 核对曲名，适配曲目数不同的专辑并避免重复播放。

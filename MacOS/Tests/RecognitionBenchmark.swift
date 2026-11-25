@@ -11,6 +11,7 @@ struct RecognitionBenchmark {
     @MainActor static func main() async throws {
         checkMusicNotes()
         try await checkAlbumTitleBounds()
+        try await checkAlbumPlayEntry()
         var presses = 0
         let ready = PickPrompt(detected: true, score: 1, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1, isTransitioning: false, isExcludedIcon: false)
         let sent = try await PickFrameRunner.run(prompt: ready, isForeground: { true }) {
@@ -320,6 +321,33 @@ struct RecognitionBenchmark {
                                             region: CGRect(x: 0.04, y: 1.05, width: 0.32, height: 0.13))
         guard clipped != nil, outside == nil else { fatalError("专辑标题 OCR 边界裁剪错误") }
         print("千音雅集专辑标题 OCR 越界回归通过")
+    }
+
+    /// 同时复现图标缺失、同页其他按钮和右下角演奏按钮的文字回退。
+    private static func checkAlbumPlayEntry() async throws {
+        let context = CGContext(data: nil, width: 1200, height: 750, bitsPerComponent: 8, bytesPerRow: 1200,
+                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        context.setFillColor(gray: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 1200, height: 750))
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: CTFontCreateWithName("PingFang SC" as CFString, 32, nil), .foregroundColor: NSColor.white
+        ]
+        context.textPosition = CGPoint(x: 615, y: 54)
+        CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: "创作曲谱", attributes: attributes)), context)
+        context.textPosition = CGPoint(x: 900, y: 570)
+        let play = CTLineCreateWithAttributedString(NSAttributedString(string: "前往演奏", attributes: attributes))
+        CTLineDraw(play, context)
+        let reader = MapTextReader()
+        let outside = try await MusicAlbumEntry.findText(in: context.makeImage()!, using: reader)
+        context.textPosition = CGPoint(x: 955, y: 54)
+        CTLineDraw(play, context)
+        let entry = try await MusicAlbumEntry.findText(in: context.makeImage()!, using: reader)
+        guard outside == nil, let entry, (0.79...0.92).contains(entry.x), (0.85...0.96).contains(entry.y),
+              MusicAlbumEntry.acceptTemplate(MapScreenPoint(x: 0.59, y: 0.93)) == nil,
+              MusicAlbumEntry.acceptTemplate(MapScreenPoint(x: 0.83, y: 0.93)) != nil else {
+            fatalError("千音雅集专辑未定位右下角的前往演奏按钮")
+        }
+        print("千音雅集专辑前往演奏按钮的模板范围和文字回退检查通过")
     }
 
     /// 用合成 BGRA 帧验证坐标、通道、和弦和长按，不捕获游戏也不发送按键。

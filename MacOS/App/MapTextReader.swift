@@ -18,7 +18,9 @@ actor MapTextReader {
             guard let found = observation.topCandidates(1).first, found.confidence >= 0.45 else { return nil }
             let text = Self.normalize(found.string)
             guard normalized.contains(where: { text == $0 || text.contains($0) }) else { return nil }
-            return (MapScreenPoint(x: observation.boundingBox.midX, y: 1 - observation.boundingBox.midY),
+            let box = observation.boundingBox
+            let center = CGPoint(x: clipped.minX + box.midX * clipped.width, y: clipped.minY + box.midY * clipped.height)
+            return (MapScreenPoint(x: center.x, y: 1 - Double(center.y)),
                     normalized.contains(text), found.confidence)
         }
         return matches?.max { left, right in

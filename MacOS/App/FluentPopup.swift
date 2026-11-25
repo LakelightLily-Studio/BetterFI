@@ -155,15 +155,15 @@ struct FluentPopupHost: View {
             if let presentation = center.presentation {
                 let root = center.rootFrame
                 let frame = root.width > 0 ? root : CGRect(origin: .zero, size: proxy.size)
-                let localX = presentation.anchor.x - frame.minX
-                let localY = frame.maxY - presentation.anchor.y
-                let width = presentation.width ?? presentation.estimatedWidth
-                let x = localX + width > proxy.size.width
-                    ? max(0, localX - width)
-                    : max(0, localX)
-                let y = localY + presentation.estimatedHeight > proxy.size.height
-                    ? max(0, localY - presentation.estimatedHeight)
-                    : max(0, localY)
+                let width = min(presentation.width ?? presentation.estimatedWidth, proxy.size.width)
+                let x = min(max(0, presentation.anchor.x - frame.minX), max(0, proxy.size.width - width))
+                let below = min(max(0, frame.maxY - presentation.anchor.y), proxy.size.height)
+                let above = min(max(0, frame.maxY - (presentation.sourceRect?.maxY ?? presentation.anchor.y) - 1),
+                                proxy.size.height)
+                let opensAbove = presentation.estimatedHeight > proxy.size.height - below
+                    && above > proxy.size.height - below
+                let room = opensAbove ? above : proxy.size.height - below
+                let alignment: Alignment = opensAbove ? .bottomLeading : .topLeading
                 ZStack(alignment: .topLeading) {
                     Color.clear
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -171,11 +171,19 @@ struct FluentPopupHost: View {
                         .onTapGesture { center.close() }
                         .accessibilityHidden(true)
 
-                    presentation.content
-                        .frame(width: presentation.width, alignment: .leading)
-                        .background { FluentPopupBoundsProbe() }
-                        .offset(x: x, y: y)
-                        .transition(.asymmetric(insertion: .offset(y: -90), removal: .identity))
+                    ViewThatFits(in: .vertical) {
+                        presentation.content.fixedSize(horizontal: false, vertical: true)
+                        FluentScrollView {
+                            presentation.content.fixedSize(horizontal: false, vertical: true)
+                        }
+                        .background(.background, in: RoundedRectangle(cornerRadius: 8))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .frame(width: width)
+                    .background { FluentPopupBoundsProbe() }
+                    .frame(height: max(0, room), alignment: alignment)
+                    .offset(x: x, y: opensAbove ? 0 : below)
+                    .transition(.opacity)
                         .id(presentation.id)
                 }
             }

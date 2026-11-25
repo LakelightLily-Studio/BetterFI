@@ -31,7 +31,7 @@ final class GameProbeModel {
     /// 按用户的选窗偏好缓存拾取源，包括自动回退到主窗口的情况。
     private var gameCaptureSource: (window: PlayCoverGame.WindowSource, preferredID: CGWindowID?)?
     var captureStarted: Bool { captureConnection != nil }
-    /// 实时触发在等待识别时使用的轮询间隔，单位为毫秒。
+    /// 持续取帧不可用时的截图复查间隔，单位为毫秒。
     private(set) var triggerInterval = 50
     private static let triggerIntervalKey = "RealtimeTriggerIntervalMilliseconds"
     private static let linkedStartEnabledKey = "LinkedStartGenshinEnabled"
@@ -325,7 +325,6 @@ final class GameProbeModel {
             self.isAutoPicking = true
             self.interactionCount = 0
             defer { self.isAutoPicking = false }
-            let clock = ContinuousClock()
             var lastInput: ContinuousClock.Instant?
             while !app.isTerminated {
                 try Task.checkCancellation()
@@ -335,65 +334,113 @@ final class GameProbeModel {
                     continue
                 }
 
-                let capturedAt = clock.now
-                let match: PickPrompt
+                let preferredID = self.preferredGameWindowID
+                let pickKey = self.autoPickKey
+                let isCurrent: @MainActor () -> Bool = {
+                    PlayCoverGame.isForeground(app) && self.preferredGameWindowID == preferredID && self.autoPickKey == pickKey
+                }
                 do {
-                    match = try await self.capturePrompt(in: app)
+                    var source = self.cachedGameCaptureSource(in: app)
+                    if source == nil { source = try await self.refreshGameCaptureSource(in: app) }
+                    try Task.checkCancellation()
+                    guard isCurrent() else { continue }
+                    guard let source else { throw PlayCoverGame.CaptureUnavailable() }
+
+                    do {
+                        try await PickFrameStream.run(source: source, isCurrent: isCurrent) { frame, canConsume in
+                            lastInput = try await self.processAutoPickFrame(frame.image, displayedAt: frame.displayedAt,
+                                                                            maxAge: .milliseconds(150), lastInput: lastInput,
+                                                                            pickKey: pickKey, in: app, isCurrent: canConsume)
+                        }
+                    } catch is PickFrameStream.Unavailable {
+                        self.gameCaptureSource = nil
+                        lastInput = try await self.autoPickWithSnapshots(in: app, pickKey: pickKey,
+                                                                        lastInput: lastInput, isCurrent: isCurrent)
+                        // 下次开流重新读取窗口尺寸和过滤器。
+                        self.gameCaptureSource = nil
+                    }
                 } catch let error as PickPromptRecognizer.UnsupportedFrameSize {
+                    self.gameCaptureSource = nil
                     self.status = "\(error.localizedDescription) 正在重新查找原神窗口。"
                     try await Task.sleep(for: .milliseconds(100))
-                    continue
                 } catch is PlayCoverGame.CaptureUnavailable {
+                    self.gameCaptureSource = nil
                     self.status = "正在等待游戏画面。请还原原神窗口。"
                     try await Task.sleep(for: .milliseconds(250))
-                    continue
                 }
-                if !PlayCoverGame.isForeground(app) { continue }
-                let sinceLastInput = lastInput.map { capturedAt - $0 }
-                if clock.now - capturedAt > .seconds(1) {
-                    self.status = "本帧识别耗时较长，等待新画面。"
-                } else if PickFrameRunner.isSettling(match, sinceLastInput: sinceLastInput) {
-                    self.status = "拾取列表正在变化，等待下一帧。"
-                } else if match.detected {
-                    do {
-                        let decision = try await self.evaluatePick(match: match)
-                        if !decision.shouldPick {
-                            self.status = decision.reason
-                            // 跳过当前目标后按正常节奏复查，避免走向下一个物品时额外等 200 ms。
-                            let remaining = Duration.milliseconds(self.triggerInterval) - (clock.now - capturedAt)
-                            if remaining > .zero { try await Task.sleep(for: remaining) }
-                            continue
-                        }
-                        let sent = try await PickFrameRunner.run(prompt: match, sinceLastInput: sinceLastInput,
-                                                               isForeground: {
-                            clock.now - capturedAt <= .seconds(1) && PlayCoverGame.isForeground(app)
-                        }) {
-                            try await PlayCoverGame.tap(self.autoPickKeyCode, in: app,
-                                                        holdDuration: .milliseconds(10))
-                        }
-                        if sent {
-                            lastInput = clock.now
-                            self.interactionCount += 1
-                            self.status = "自动拾取运行中，已发送 \(self.interactionCount) 次交互。"
-                            try await Task.sleep(for: .milliseconds(10))
-                            continue
-                        }
-                        if clock.now - capturedAt > .seconds(1) {
-                            self.status = "本帧识别耗时较长，等待新画面。"
-                        }
-                    } catch {
-                        if !PlayCoverGame.isForeground(app) { continue }
-                        throw error
-                    }
-                } else {
-                    self.status = "自动拾取运行中，等待 \(self.autoPickKey) 提示。"
-                }
-                let remaining = Duration.milliseconds(self.triggerInterval) - (clock.now - capturedAt)
-                if remaining > .zero { try await Task.sleep(for: remaining) }
             }
             self.hasGame = false
             self.status = "原神已退出，自动拾取已停止。"
         }
+    }
+
+    /// 截图流暂不可用时短暂沿用原轮询节拍，再重新建立持续取帧。
+    private func autoPickWithSnapshots(in app: NSRunningApplication, pickKey: String,
+                                       lastInput: ContinuousClock.Instant?,
+                                       isCurrent: @MainActor () -> Bool) async throws -> ContinuousClock.Instant? {
+        var lastInput = lastInput
+        let deadline = ContinuousClock.now + .seconds(2)
+        status = "连续取帧暂不可用，正在用单次截图复查。"
+        repeat {
+            try Task.checkCancellation()
+            guard isCurrent() else { break }
+            let started = ContinuousClock.now
+            let image = try await captureGameFrame(in: app)
+            let previous = lastInput
+            lastInput = try await processAutoPickFrame(image, displayedAt: started, maxAge: .seconds(1),
+                                                       lastInput: lastInput, pickKey: pickKey, in: app, isCurrent: isCurrent)
+            let remaining = previous == lastInput ? .milliseconds(triggerInterval) - (ContinuousClock.now - started)
+                : .milliseconds(10)
+            let wait = min(remaining, deadline - ContinuousClock.now)
+            if wait > .zero { try await Task.sleep(for: wait) }
+        } while ContinuousClock.now < deadline
+        return lastInput
+    }
+
+    /// 截图和流帧走同一套名单、拾取动画与发键检查。
+    private func processAutoPickFrame(_ image: CGImage, displayedAt: ContinuousClock.Instant, maxAge: Duration,
+                                      lastInput: ContinuousClock.Instant?, pickKey: String, in app: NSRunningApplication,
+                                      isCurrent: @MainActor () -> Bool) async throws -> ContinuousClock.Instant? {
+        try Task.checkCancellation()
+        let sinceLastInput = lastInput.map { displayedAt - $0 }
+        // 流可能在按键期间收到帧，松开后的 10 ms 内仍跳过这些画面。
+        if let sinceLastInput, sinceLastInput < .milliseconds(10) { return lastInput }
+        guard isCurrent(), ContinuousClock.now - displayedAt <= maxAge else { return lastInput }
+        let match = try await detectPrompt(in: image, pickKey: pickKey, started: displayedAt)
+        guard isCurrent(), ContinuousClock.now - displayedAt <= maxAge else { return lastInput }
+        if PickFrameRunner.isSettling(match, sinceLastInput: sinceLastInput) {
+            status = "拾取列表正在变化，等待下一帧。"
+            return lastInput
+        }
+        guard match.detected else {
+            status = "自动拾取运行中，等待 \(pickKey) 提示。"
+            return lastInput
+        }
+
+        let decision = try await evaluatePick(match: match, in: image, pickKey: pickKey)
+        guard isCurrent() else { return lastInput }
+        guard decision.shouldPick else {
+            status = decision.reason
+            return lastInput
+        }
+
+        do {
+            let sent = try await PickFrameRunner.run(prompt: match, sinceLastInput: sinceLastInput, isForeground: {
+                isCurrent() && ContinuousClock.now - displayedAt <= maxAge
+            }) {
+                try await PlayCoverGame.tap(autoPickKeyCode, in: app, holdDuration: .milliseconds(10))
+            }
+            if sent {
+                interactionCount += 1
+                status = "自动拾取运行中，已发送 \(interactionCount) 次交互。"
+                return .now
+            }
+            if isCurrent() { status = "本帧识别耗时较长，等待新画面。" }
+        } catch {
+            try Task.checkCancellation()
+            if isCurrent() { throw error }
+        }
+        return lastInput
     }
 
     private var autoPickKeyCode: Int {
@@ -604,7 +651,7 @@ final class GameProbeModel {
                 self.status = "识别到 \(self.autoPickKey)（匹配度 \(score)）。\(decision.reason)"
                 return
             }
-            let name = try await self.readItemName(match: match)
+            let name = try await self.readItemName(match: match, in: self.frame, pickKey: self.autoPickKey)
             let decision = self.nameFilter.decide(name, isExcludedIcon: match.isExcludedIcon)
             self.lastPickDecision = decision.reason
             self.status = "识别到 \(self.autoPickKey)（匹配度 \(score)），物品名称：\(name ?? "未识别")。\(decision.reason)"
@@ -621,7 +668,7 @@ final class GameProbeModel {
                 self.status = "未发现 \(self.autoPickKey) 提示（最高匹配度 \(match.score.formatted(.percent.precision(.fractionLength(0))))）。"
                 return
             }
-            let decision = try await self.evaluatePick(match: match)
+            let decision = try await self.evaluatePick(match: match, in: self.frame, pickKey: self.autoPickKey)
             guard decision.shouldPick else {
                 self.status = decision.reason
                 return
@@ -783,7 +830,7 @@ final class GameProbeModel {
                 self.frame = image
                 let prompt = try await self.recognizer.detect(in: image, pickKey: self.autoPickKey)
                 guard prompt.detected, !prompt.isTransitioning else { return false }
-                let decision = try await self.evaluatePick(match: prompt)
+                let decision = try await self.evaluatePick(match: prompt, in: image, pickKey: self.autoPickKey)
                 if decision.shouldPick { try await game.key(kVK_ANSI_F, .milliseconds(10)) }
                 return decision.shouldPick
             }
@@ -853,11 +900,11 @@ final class GameProbeModel {
         }
     }
 
-    private func readItemName(match: PickPrompt) async throws -> String? {
-        guard let frame else { return nil }
+    private func readItemName(match: PickPrompt, in image: CGImage?, pickKey: String) async throws -> String? {
+        guard let image else { return nil }
         let started = ContinuousClock.now
-        let result = try await itemNameRecognizer.recognize(in: frame, prompt: match,
-                                                            paddle: recognizer, pickKey: autoPickKey)
+        let result = try await itemNameRecognizer.recognize(in: image, prompt: match,
+                                                            paddle: recognizer, pickKey: pickKey)
         try Task.checkCancellation()
         let elapsed = ContinuousClock.now - started
         itemNameMilliseconds = Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
@@ -866,14 +913,14 @@ final class GameProbeModel {
         return name
     }
 
-    private func evaluatePick(match: PickPrompt) async throws -> PickDecision {
+    private func evaluatePick(match: PickPrompt, in image: CGImage?, pickKey: String) async throws -> PickDecision {
         let filter = nameFilter
         if let decision = filter.decisionWithoutName(isExcludedIcon: match.isExcludedIcon) {
             lastItemName = ""
             lastPickDecision = decision.reason
             return decision
         }
-        let name = try await readItemName(match: match)
+        let name = try await readItemName(match: match, in: image, pickKey: pickKey)
         let decision = nameFilter.decide(name, isExcludedIcon: match.isExcludedIcon)
         lastPickDecision = decision.reason
         return decision
@@ -881,20 +928,25 @@ final class GameProbeModel {
 
     private func capturePrompt(in app: NSRunningApplication) async throws -> PickPrompt {
         try Task.checkCancellation()
-        let clock = ContinuousClock()
-        let started = clock.now
+        let started = ContinuousClock.now
         let image = try await captureGameFrame(in: app)
         try Task.checkCancellation()
         frame = image
+        return try await detectPrompt(in: image, pickKey: autoPickKey, started: started)
+    }
+
+    /// 持续取帧时直接使用回调交付的像素，不让预览持有流的缓冲区。
+    private func detectPrompt(in image: CGImage, pickKey: String,
+                              started: ContinuousClock.Instant) async throws -> PickPrompt {
         let match: PickPrompt
         do {
-            match = try await recognizer.detect(in: image, pickKey: autoPickKey)
+            match = try await recognizer.detect(in: image, pickKey: pickKey)
         } catch let error as PickPromptRecognizer.UnsupportedFrameSize {
             gameCaptureSource = nil
             throw error
         }
         try Task.checkCancellation()
-        let elapsed = clock.now - started
+        let elapsed = ContinuousClock.now - started
         recognitionMilliseconds = Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
         return match
     }

@@ -1,0 +1,163 @@
+import CoreMedia
+@preconcurrency import ScreenCaptureKit
+import VideoToolbox
+import os
+
+/// 持续捕获原神窗口，识别未完成时只保留最新的待处理帧。
+@MainActor
+enum PickFrameStream {
+    private nonisolated static let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "PickCapture")
+
+    struct Unavailable: Error {}
+
+    struct Frame: Sendable {
+        let image: CGImage
+        let displayedAt: ContinuousClock.Instant
+    }
+
+    /// 前台窗口变化或流停止时结束等待，并在任务退出前归还捕获资源。
+    static func run(source: PlayCoverGame.WindowSource, isCurrent: @escaping @MainActor () -> Bool,
+                    consume: @MainActor (Frame, @MainActor () -> Bool) async throws -> Void) async throws {
+        let output = Output()
+        let configuration = SCStreamConfiguration()
+        configuration.width = Int(source.width.rounded())
+        configuration.height = Int(source.height.rounded())
+        configuration.scalesToFit = true
+        configuration.pixelFormat = kCVPixelFormatType_32BGRA
+        configuration.colorSpaceName = CGColorSpace.sRGB
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        configuration.queueDepth = 4
+        configuration.showsCursor = false
+        configuration.ignoreShadowsSingleWindow = true
+        let stream = SCStream(filter: source.filter, configuration: configuration, delegate: output)
+        do {
+            try stream.addStreamOutput(output, type: .screen,
+                                       sampleHandlerQueue: DispatchQueue(label: "BetterFI.PickCapture", qos: .userInitiated))
+            try await setCapture(stream, running: true)
+            logger.notice("自动拾取持续取帧已启动，窗口 \(source.windowID)，缓冲尺寸 \(configuration.width) × \(configuration.height)。")
+        } catch {
+            output.finish()
+            try Task.checkCancellation()
+            logger.error("持续取帧启动失败：\(error.localizedDescription, privacy: .public)")
+            throw Unavailable()
+        }
+
+        // 静止画面只会收到 idle。监视流状态和焦点，画面到达时直接唤醒识别。
+        let monitor = Task { @MainActor in
+            while isCurrent() && output.isReceiving {
+                do { try await Task.sleep(for: .milliseconds(100)) }
+                catch { return }
+            }
+            output.finish()
+        }
+        let canConsume: @MainActor () -> Bool = { isCurrent() && output.isReceiving }
+        do {
+            for await frame in output.frames {
+                try Task.checkCancellation()
+                guard canConsume() else { break }
+                try await consume(frame, canConsume)
+            }
+        } catch {
+            monitor.cancel()
+            output.finish()
+            try? await setCapture(stream, running: false)
+            throw error
+        }
+        monitor.cancel()
+        output.finish()
+        try? await setCapture(stream, running: false)
+        try Task.checkCancellation()
+        if isCurrent() {
+            logger.notice("持续取帧中断，暂时回退到单次截图。")
+            throw Unavailable()
+        }
+    }
+
+    /// 在主 actor 上发起 ScreenCaptureKit 调用，只跨线程传递完成结果。
+    private static func setCapture(_ stream: SCStream, running: Bool) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            let complete: @Sendable ((any Error)?) -> Void = { error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
+            }
+            if running { stream.startCapture(completionHandler: complete) }
+            else { stream.stopCapture(completionHandler: complete) }
+        }
+    }
+
+    /// 托管样本和最新帧缓冲；停止后拒绝使用已经在途的识别结果。
+    private final class Output: NSObject, SCStreamOutput, SCStreamDelegate, Sendable {
+        private struct State {
+            var lastActivity = ContinuousClock.now
+            var hasFrame = false
+            var finished = false
+        }
+
+        let frames: AsyncStream<Frame>
+        private let continuation: AsyncStream<Frame>.Continuation
+        private let state = OSAllocatedUnfairLock(initialState: State())
+
+        override init() {
+            (frames, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+            super.init()
+        }
+
+        var isReceiving: Bool {
+            state.withLock { !$0.finished && ContinuousClock.now - $0.lastActivity < .seconds(1) }
+        }
+
+        func finish() {
+            state.withLock { $0.finished = true }
+            continuation.finish()
+        }
+
+        func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+            guard type == .screen,
+                  let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
+                    as? [[SCStreamFrameInfo: Any]],
+                  let metadata = attachments.first, let rawStatus = metadata[.status] as? Int,
+                  let status = SCFrameStatus(rawValue: rawStatus) else { return }
+            switch status {
+            case .blank, .suspended, .stopped:
+                finish()
+            case .idle:
+                state.withLock { if $0.hasFrame { $0.lastActivity = .now } }
+            case .complete, .started:
+                guard let buffer = sample.imageBuffer else { return }
+                let now = ContinuousClock.now
+                guard let image = Self.contentImage(from: buffer, metadata: metadata) else { return }
+                let displayedAt = (metadata[.displayTime] as? UInt64).flatMap { time in
+                    let hostNow = CMClockGetTime(CMClockGetHostTimeClock())
+                    let age = (hostNow - CMClockMakeHostTimeFromSystemUnits(time)).seconds
+                    return time > 0 && age.isFinite && age >= 0 ? now - .seconds(age) : nil
+                } ?? now
+                state.withLock {
+                    $0.hasFrame = true
+                    $0.lastActivity = now
+                }
+                continuation.yield(Frame(image: image, displayedAt: displayedAt))
+            @unknown default:
+                break
+            }
+        }
+
+        func stream(_ stream: SCStream, didStopWithError error: any Error) {
+            logger.error("持续取帧已停止：\(error.localizedDescription, privacy: .public)")
+            finish()
+        }
+
+        /// 窗口缩放后按有效内容裁剪，避免缓冲区留边干扰拾取坐标。
+        private static func contentImage(from buffer: CVPixelBuffer, metadata: [SCStreamFrameInfo: Any]) -> CGImage? {
+            var converted: CGImage?
+            guard VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &converted) == noErr,
+                  let image = converted else { return nil }
+            let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+            guard let dictionary = metadata[.contentRect] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: dictionary as CFDictionary),
+                  let scale = metadata[.scaleFactor] as? CGFloat, scale > 0 else { return image }
+            let pixels = rect.applying(CGAffineTransform(scaleX: scale, y: scale)).integral.intersection(bounds)
+            guard !pixels.isEmpty else { return nil }
+            return pixels == bounds ? image : image.cropping(to: pixels)
+        }
+    }
+}

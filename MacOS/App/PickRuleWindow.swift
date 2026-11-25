@@ -29,7 +29,6 @@ struct PickRuleWindow: View {
     }
 
     let purpose: Purpose
-    @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.colorScheme) private var colorScheme
     @State private var window = FluentWindowBridge()
     @State private var session: WindowsUISession
@@ -41,18 +40,23 @@ struct PickRuleWindow: View {
 
     var body: some View {
         let theme = FluentTheme(dark: colorScheme == .dark)
-        if let document = purpose.document, let body = document.content.first {
+        if let document = purpose.document, let layout = WindowsViews.pickRuleLayout(in: document) {
             let resources = XamlResources(document: document, theme: theme)
+            let presentation = XamlPresentation(page: purpose.documentName, resources: resources,
+                                                theme: theme, session: session)
             VStack(spacing: 0) {
                 FluentTitleBar(source: nil, bridge: window, displayTitle: purpose.title)
-                XamlControl(node: body, presentation: XamlPresentation(
-                    page: purpose.documentName,
-                    resources: resources,
-                    theme: theme,
-                    session: session
-                ))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background { FluentWindowMaterial(role: .content) }
+                VStack(spacing: 0) {
+                    XamlControl(node: layout.editor, presentation: presentation)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .clipped()
+                    if let footer = layout.footer {
+                        XamlControl(node: footer, presentation: presentation)
+                            .frame(maxWidth: .infinity)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .background { FluentWindowMaterial(role: .content).ignoresSafeArea(edges: .bottom) }
             }
             .frame(minWidth: resources.number(document["MinWidth"]) ?? 400,
                    minHeight: resources.number(document["MinHeight"]) ?? 400)
@@ -65,11 +69,7 @@ struct PickRuleWindow: View {
             .ignoresSafeArea(.container, edges: .top)
             .onAppear {
                 session.preparePickRules(purpose.mode)
-                let dismiss = dismissWindow
-                let sceneID = purpose.sceneID
-                session.closePickRules = {
-                    dismiss(id: sceneID)
-                }
+                session.closePickRules = { [weak window] in window?.close() }
             }
         } else {
             ContentUnavailableView("无法读取配置窗口", systemImage: "exclamationmark.triangle")

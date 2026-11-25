@@ -344,6 +344,18 @@ enum WindowsViews {
         }
     }
 
+    /// 把规则编辑区和操作行交给窗口分别布局，操作行始终占用底部的自然高度。
+    static func pickRuleLayout(in document: XamlElement) -> (editor: XamlElement, footer: XamlElement?)? {
+        guard let grid = document.content.first else { return nil }
+        guard let footer = grid.content.first(where: { row in
+            row["Grid.Row"] == "3" && row.first { XamlElement.binding($0["Command"]) == "SaveCommand" } != nil
+        }) else { return (grid, nil) }
+
+        let editor = grid.updating([:])
+        editor.children.removeAll { $0 === footer }
+        return (editor, footer)
+    }
+
     /// 原地替换符合条件的后代；返回 nil 时继续向下查找。
     private static func updateDescendants(in node: XamlElement,
                                           transform: (XamlElement) -> XamlElement?) {

@@ -107,7 +107,7 @@ struct FluentButtonStyle: ButtonStyle {
             }
             switch style.appearance {
             case .accent: return configuration.isPressed ? theme.accentPressed : hovered ? theme.accentHover : theme.accent
-            case .close: return hovered ? theme.color(0xF44336) : .clear
+            case .close: return hovered ? theme.color(configuration.isPressed ? 0xB20A1B : 0xC42B1C) : .clear
             case .standard: return configuration.isPressed ? theme.controlPressed : hovered ? theme.controlHover : theme.control
             case .transparent:
                 return configuration.isPressed ? theme.controlPressed : hovered ? theme.controlHover : .clear

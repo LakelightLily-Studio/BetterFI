@@ -36,12 +36,16 @@ struct FluentTitleBar: View {
                 redeemCodeButton(gift)
             }
 
-            captionButton(.minimize, "最小化") { bridge.window?.miniaturize(nil) }
+            captionButton(.minimize, "最小化") { bridge.minimize() }
             captionButton(bridge.isZoomed ? .restore : .maximize, bridge.isZoomed ? "还原" : "最大化",
                           action: bridge.toggleZoom)
-            captionButton(.close, "关闭") { bridge.window?.performClose(nil) }
+            captionButton(.close, "关闭") { bridge.close() }
         }
         .frame(height: CGFloat(Double(source?["Height"] ?? "") ?? 48))
+        .background {
+            FluentWindowAccessor(bridge: bridge)
+                .allowsHitTesting(false)
+        }
     }
 
     private func redeemCodeButton(_ button: XamlElement) -> some View {
@@ -59,11 +63,7 @@ struct FluentTitleBar: View {
     }
 
     private func captionButton(_ glyph: CaptionGlyph, _ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            glyph.stroke(style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
-                .frame(width: 11, height: 11)
-                .frame(width: 44, height: 30)
-        }
+        Button(action: action) { glyph.stroke(lineWidth: 1).frame(width: 10, height: 10).frame(width: 44, height: 30) }
             .buttonStyle(FluentButtonStyle(appearance: glyph == .close ? .close : .chrome))
             .accessibilityLabel(title)
             .help(title)
@@ -76,20 +76,20 @@ struct FluentTitleBar: View {
             Path { path in
                 switch self {
                 case .minimize:
-                    path.move(to: CGPoint(x: 0, y: 5.5))
-                    path.addLine(to: CGPoint(x: 11, y: 5.5))
+                    path.move(to: CGPoint(x: 0, y: 5))
+                    path.addLine(to: CGPoint(x: 10, y: 5))
                 case .maximize:
                     path.addRect(rect.insetBy(dx: 0.5, dy: 0.5))
                 case .restore:
-                    path.addRect(CGRect(x: 0.5, y: 3.5, width: 7, height: 7))
-                    path.move(to: CGPoint(x: 3.5, y: 3.5))
-                    path.addLines([CGPoint(x: 3.5, y: 0.5), CGPoint(x: 10.5, y: 0.5),
-                                   CGPoint(x: 10.5, y: 7.5), CGPoint(x: 8.5, y: 7.5)])
+                    path.addRect(CGRect(x: 0.5, y: 2.5, width: 7, height: 7))
+                    path.move(to: CGPoint(x: 2.5, y: 2.5))
+                    path.addLines([CGPoint(x: 2.5, y: 0.5), CGPoint(x: 9.5, y: 0.5),
+                                   CGPoint(x: 9.5, y: 7.5), CGPoint(x: 7.5, y: 7.5)])
                 case .close:
                     path.move(to: CGPoint(x: 0, y: 0))
-                    path.addLine(to: CGPoint(x: 11, y: 11))
-                    path.move(to: CGPoint(x: 11, y: 0))
-                    path.addLine(to: CGPoint(x: 0, y: 11))
+                    path.addLine(to: CGPoint(x: 10, y: 10))
+                    path.move(to: CGPoint(x: 10, y: 0))
+                    path.addLine(to: CGPoint(x: 0, y: 10))
                 }
             }
         }

@@ -369,9 +369,18 @@ extension XamlControl {
         let titles = items.map { item in
             presentation.raw(item["Header"]) ?? item.property("Header").map(presentation.text) ?? ""
         }
+        let tabStyle: FluentTabBar.Style = {
+            if page == "AutoPickWhitelistConfigWindow" || page == "AutoPickBlacklistConfigWindow" {
+                return .original
+            }
+            if page == "AccountRecordsPage" {
+                return .underline
+            }
+            return .standard
+        }()
         VStack(spacing: 0) {
             FluentTabBar(titles: titles, selectedIndex: selected.wrappedValue, theme: theme,
-                         style: page == "AccountRecordsPage" ? .underline : .standard) { index in
+                         style: tabStyle) { index in
                 selected.wrappedValue = index
             }
             if items.indices.contains(selected.wrappedValue) {

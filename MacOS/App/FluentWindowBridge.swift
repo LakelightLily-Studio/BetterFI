@@ -10,6 +10,16 @@ final class FluentWindowBridge {
     private(set) var isZoomed = false
     private var restoreFrame: NSRect?
 
+    /// 最小化标题栏所属窗口。
+    func minimize() {
+        window?.miniaturize(nil)
+    }
+
+    /// 关闭标题栏所属窗口。
+    func close() {
+        window?.performClose(nil)
+    }
+
     func toggleZoom() {
         guard let window else { return }
         if let restoreFrame {
@@ -33,6 +43,35 @@ final class FluentWindowBridge {
         window.titlebarSeparatorStyle = .none
         for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
             window.standardWindowButton(button)?.isHidden = true
+        }
+    }
+}
+
+/// 标题栏进入窗口时立即绑定窗口，避免弹出窗口的标题栏按钮拿不到 NSWindow。
+struct FluentWindowAccessor: NSViewRepresentable {
+    let bridge: FluentWindowBridge
+
+    func makeNSView(context: Context) -> AccessorView {
+        let view = AccessorView()
+        view.bridge = bridge
+        return view
+    }
+
+    func updateNSView(_ view: AccessorView, context: Context) {
+        if view.bridge !== bridge {
+            view.bridge = bridge
+            if let window = view.window { bridge.attach(window) }
+        }
+    }
+
+    final class AccessorView: NSView {
+        weak var bridge: FluentWindowBridge?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { bridge?.attach(window) }
         }
     }
 }

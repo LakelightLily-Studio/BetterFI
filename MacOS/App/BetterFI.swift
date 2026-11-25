@@ -35,7 +35,7 @@ struct BetterFI: App {
             CommandMenu("任务") {
                 Button("停止当前任务", action: model.cancel)
                     .keyboardShortcut(.cancelAction)
-                    .disabled(!model.isBusy && !model.maps.isRecording)
+                    .disabled(!model.canStopTask)
             }
         }
 
@@ -75,7 +75,7 @@ struct BetterFI: App {
         .defaultSize(width: 700, height: 450)
         .commandsRemoved()
 
-        MenuBarExtra("BetterFI", systemImage: model.isBusy ? "play.circle.fill" : "play.circle") {
+        MenuBarExtra("BetterFI", systemImage: model.canStopTask ? "play.circle.fill" : "play.circle") {
             Button("显示 BetterFI") {
                 openWindow(id: "game-probe")
                 NSApp.activate()
@@ -92,7 +92,7 @@ struct BetterFI: App {
             }
             Divider()
             Button("停止当前任务", action: model.cancel)
-                .disabled(!model.isBusy && !model.maps.isRecording)
+                .disabled(!model.canStopTask)
         }
     }
 

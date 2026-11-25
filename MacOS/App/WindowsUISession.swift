@@ -97,9 +97,16 @@ final class WindowsUISession {
         if page == "MusicPage", let value = musicValue(binding) {
             return value
         }
+        if page == "TriggerSettingsPage" {
+            if let key = AutoStorySettings.Key(binding: binding) { return model.storySettings[key] }
+            if AutoStorySettings.deferredBindings.contains(binding) {
+                return binding.hasSuffix("PictureInPictureSourceType") ? "60帧模式" : "false"
+            }
+            if let value = storyDiagnosticValue(binding) { return value }
+        }
         switch binding {
         case "IsTriggerButtonChecked", "TaskDispatcherEnabled": return String(model.captureStarted)
-        case "CanManuallyAttachCapture": return String(!model.captureStarted && !model.isBusy)
+        case "CanManuallyAttachCapture": return String(model.canStartCapture)
         case "Config.AutoPickConfig.Enabled": return String(model.autoPickEnabled)
         case "Config.AutoPickConfig.OcrEngine": return "PaddleOCR"
         case "InferenceRuntimeStatusText": return "Apple Vision"
@@ -142,6 +149,10 @@ final class WindowsUISession {
     }
 
     func textBinding(_ path: String?) -> Binding<String>? {
+        if let key = AutoStorySettings.Key(binding: path), key == .priorities {
+            return Binding(get: { self.model.storySettings[key] },
+                           set: { self.model.setStorySetting(key, value: $0) })
+        }
         switch path {
         case "ViewModel.SearchText":
             return Binding(get: { self.musicSearchText }, set: { self.musicSearchText = $0 })
@@ -153,6 +164,10 @@ final class WindowsUISession {
     }
 
     func toggleBinding(_ path: String?) -> Binding<Bool>? {
+        if let key = AutoStorySettings.Key(binding: path) {
+            return Binding(get: { self.model.storySettings.enabled(key) },
+                           set: { self.model.setStorySetting(key, value: String($0)) })
+        }
         switch path {
         case "ViewModel.UseBackgroundInput":
             return Binding(get: { self.musicUsesBackgroundInput }, set: { self.musicUsesBackgroundInput = $0 })
@@ -176,10 +191,12 @@ final class WindowsUISession {
             return action
         }
         switch command {
-        case "StartTriggerCommand" where !model.isBusy:
+        case "StartTriggerCommand" where model.canStartCapture:
             return model.startCapture
         case "StopTriggerCommand":
             return model.stopCapture
+        case "ToggleVoiceDiagnosticRecordingCommand" where page == "TriggerSettingsPage":
+            return model.storyAudio.toggleRecording
         case "StartCaptureTestCommand":
             return { self.openCapturePicker(.test) }
         case "ManualPickWindowCommand":
@@ -331,6 +348,25 @@ final class WindowsUISession {
     }
 
     /// 自动演奏页的界面状态。曲库扫描和播放后端尚未接入。
+    /// 接入原版 Silero 诊断卡片的数据和录音按钮。
+    private func storyDiagnosticValue(_ binding: String) -> String? {
+        guard binding.hasPrefix("VoiceDiagnosticState.") else { return nil }
+        let audio = model.storyAudio
+        switch binding {
+        case "VoiceDiagnosticState.VerdictText": return audio.verdict
+        case "VoiceDiagnosticState.Probability": return String(audio.reading?.probability ?? 0)
+        case "VoiceDiagnosticState.ProbabilityText": return audio.reading?.probability.formatted(.percent.precision(.fractionLength(0))) ?? "—"
+        case "VoiceDiagnosticState.RmsText": return audio.reading?.rms.formatted(.number.precision(.fractionLength(4))) ?? "—"
+        case "VoiceDiagnosticState.PeakText": return audio.reading?.peak.formatted(.number.precision(.fractionLength(4))) ?? "—"
+        case "VoiceDiagnosticState.StatusText": return audio.status
+        case "VoiceDiagnosticState.DecisionText": return audio.decision
+        case "VoiceDiagnosticState.ThresholdText": return "人声 ≥ 60% · 疑似人声 > 35% · 起播确认 160 毫秒 · 静音确认 1.5 秒"
+        case "VoiceDiagnosticState.RecordingStatusText": return audio.recordingStatus
+        case "VoiceDiagnosticState.RecordingButtonText": return audio.isRecording ? "停止录音" : "开始录音"
+        default: return nil
+        }
+    }
+
     private func musicValue(_ binding: String) -> String? {
         switch binding {
         case "ViewModel.MusicFolderDisplayText": return "尚未选择曲谱目录"

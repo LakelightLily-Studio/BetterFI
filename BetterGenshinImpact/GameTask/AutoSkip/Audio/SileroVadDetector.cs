@@ -1,4 +1,6 @@
+#if !MACOS_RECOGNITION
 using BetterGenshinImpact.Core.Recognition.ONNX;
+#endif
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using System;
@@ -27,6 +29,16 @@ internal sealed class SileroVadDetector : IDisposable
     private readonly float[] _input = new float[ContextSampleCount + FrameSampleCount];
     private readonly long[] _sampleRate = [SampleRate];
 
+#if MACOS_RECOGNITION
+    /// <summary>使用 macOS 应用包中的同一份 Silero 模型和 CPU 会话设置。</summary>
+    public SileroVadDetector(string modelPath)
+    {
+        using var options = new SessionOptions();
+        ConfigureSessionOptions(options);
+        options.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
+        _session = new InferenceSession(modelPath, options);
+    }
+#else
     public SileroVadDetector()
     {
         var modelPath = BgiOnnxModel.SileroVad.ModalPath;
@@ -37,6 +49,8 @@ internal sealed class SileroVadDetector : IDisposable
 
         _session = BgiOnnxFactory.CreateCpuOnlyInferenceSession(BgiOnnxModel.SileroVad, ConfigureSessionOptions);
     }
+
+#endif
 
     public void Reset()
     {

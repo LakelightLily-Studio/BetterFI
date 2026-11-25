@@ -63,7 +63,18 @@ fish_templates="$repo_dir/BetterGenshinImpact/GameTask/AutoFishing/Assets/1920x1
 cp "$fish_templates/"{switch_bait,wait_bite,lift_rod,exit_fishing}.png "$contents/Resources/Teleport/"
 cp "$element_templates/btn_white_confirm.png" "$contents/Resources/Teleport/"
 cp "$repo_dir/BetterGenshinImpact/GameTask/AutoPick/Assets/1920x1080/icon_settings.png" "$contents/Resources/icon_settings.png"
-cp "$repo_dir/BetterGenshinImpact/GameTask/AutoSkip/Assets/1920x1080/icon_option.png" "$contents/Resources/icon_option.png"
+story_source="$ui_source/GameTask/AutoSkip/Assets"
+story_assets="$contents/Resources/AutoStory"
+mkdir -p "$story_assets"
+cp "$story_source/1920x1080/"*.png "$story_source/hangout.json" "$story_assets/"
+cp "$contents/Resources/"{F,E,G}.png "$story_assets/"
+cp "$contents/Resources/Teleport/"{paimon_menu,MapScaleButton,MapSettingsButton,btn_black_confirm,btn_white_confirm}.png "$story_assets/"
+for rule in default_pause pause select; do
+    mv "$contents/Resources/Recognition/StoryRules/${rule}_options.json" "$story_assets/"
+done
+test -s "$contents/Resources/Recognition/StoryVoice/silero_vad.onnx"
+"$contents/Resources/Recognition/BetterFI.Mac.Recognition" --story-self-test "$story_assets"
+cp "$story_assets/icon_option.png" "$contents/Resources/icon_option.png"
 for key in F E G; do
     "$contents/Resources/Recognition/BetterFI.Mac.Recognition" --self-test "$contents/Resources/$key.png"
 done

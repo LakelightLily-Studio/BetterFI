@@ -6,6 +6,18 @@ using OpenCvSharp;
 
 try
 {
+    if (args is ["--story-stream", var storyAssets])
+        return AutoStoryVision.Run(storyAssets);
+
+    if (args is ["--story-self-test", var storyTestAssets])
+    {
+        AutoStoryVision.SelfTest(storyTestAssets);
+        return 0;
+    }
+
+    if (args is ["--story-vad", var voiceModel])
+        return AutoStoryVad.Run(voiceModel);
+
     if (args is ["--map-stream", var mapAssetDirectory, var mapUiDirectory, var scene, var method])
         return MapRecognitionStream.Run(mapAssetDirectory, mapUiDirectory, scene, method);
 

@@ -36,7 +36,16 @@ struct XamlPresentation {
         for setter in activeSetters(node) {
             if let key = setter["Property"], let value = setter["Value"] { state[key] = value }
         }
-        return state.merging(node.attributes, uniquingKeysWith: { _, direct in direct })
+        state.merge(node.attributes, uniquingKeysWith: { _, direct in direct })
+        if page == "TriggerSettingsPage", node.name == "Grid", node.content.contains(where: { child in
+            [child["IsChecked"], child["SelectedValue"]].compactMap(XamlElement.binding)
+                .contains(where: AutoStorySettings.deferredBindings.contains)
+        }) {
+            state["IsEnabled"] = "False"
+            state["Opacity"] = "0.65"
+            state["ToolTip"] = "P1 待实现"
+        }
+        return state
     }
 
     /// 读取 WPF 样式提供的内容树，例如一条龙任务列表的空状态模板。

@@ -253,7 +253,7 @@ extension XamlControl {
             .accessibilityLabel(label ?? "开关")
             .disabled(mapped == nil || (binding == "Config.AutoPickConfig.Enabled" &&
                                         session.model.isBusy && !session.model.isAutoPicking))
-            .help(mapped == nil ? "未移植" : "")
+            .help(binding.map(AutoStorySettings.deferredBindings.contains) == true ? "P1 待实现" : mapped == nil ? "未移植" : "")
         }
     }
 
@@ -261,6 +261,7 @@ extension XamlControl {
         let key = node.name == "NumberBox" ? "Value" : "Text"
         let binding = XamlElement.binding(options[key])
         let input = session.textBinding(binding)
+        let numeric = storyNumberField(binding)
         let value = input ?? .constant(presentation.raw(options[key]) ?? "")
         let placeholder = presentation.raw(options["PlaceholderText"]) ?? ""
         let multiline = options["AcceptsReturn"] == "True" || node.name == "RichTextBox"
@@ -269,6 +270,12 @@ extension XamlControl {
             if binding == "Config.TriggerInterval" {
                 let interval = Binding(get: { session.model.triggerInterval }, set: { session.model.setTriggerInterval($0) })
                 TextField("触发器间隔（毫秒）", value: interval, format: .number.grouping(.never))
+                    .modifier(FluentFieldStyle())
+            } else if let numeric {
+                let number = Binding(get: { Int(session.model.storySettings[numeric.key]) ?? 0 },
+                                     set: { session.model.setStorySetting(numeric.key, value: String(min(max(0, $0), numeric.maximum))) })
+                TextField(numeric.label, value: number, format: .number.grouping(.never))
+                    .multilineTextAlignment(.center)
                     .modifier(FluentFieldStyle())
             } else if node.name == "PasswordBox" {
                 SecureField(placeholder, text: value)
@@ -283,8 +290,20 @@ extension XamlControl {
             }
         }
         .font(typography(options))
-        .disabled((input == nil && binding != "Config.TriggerInterval") || options["IsReadOnly"] == "True")
-        .help(input == nil && binding != "Config.TriggerInterval" && options["IsReadOnly"] != "True" ? "未移植" : "")
+        .disabled((input == nil && numeric == nil && binding != "Config.TriggerInterval") || options["IsReadOnly"] == "True")
+        .help(input == nil && numeric == nil && binding != "Config.TriggerInterval" && options["IsReadOnly"] != "True" ? "未移植" : "")
+    }
+
+    /// 原版剧情文本框只接收非负数字，语音检测上限与运行时相同。
+    private func storyNumberField(_ binding: String?) -> (key: AutoStorySettings.Key, label: String, maximum: Int)? {
+        guard let key = AutoStorySettings.Key(binding: binding) else { return nil }
+        switch key {
+        case .optionDelay: return (key, "选择对话选项前的延迟（毫秒）", Int(Int32.max))
+        case .confirmDelay: return (key, "点击对话框确认按钮之前的延迟（毫秒）", Int(Int32.max))
+        case .hangoutDelay: return (key, "选择邀约选项前的延迟（毫秒）", Int(Int32.max))
+        case .voiceTimeout: return (key, "语音结束检测最大等待（秒）", 600)
+        default: return nil
+        }
     }
 
     @ViewBuilder func combo(_ options: [String: String]) -> some View {
@@ -295,6 +314,13 @@ extension XamlControl {
         let label = selection ?? (list.indices.contains(index) ? presentation.text(list[index]) : "")
         if page == "MusicPage" {
             musicCombo(options, list: list)
+        } else if let key = AutoStorySettings.Key(binding: selectedBinding),
+                  let menu = storyMenu(key) {
+            FluentComboBox(title: menu.title, options: menu.values, selection: session.model.storySettings[key],
+                           placeholder: menu.title, style: buttonStyle(options)) {
+                session.model.setStorySetting(key, value: $0)
+            }
+            .disabled(menu.values.isEmpty)
         } else if selectedBinding == "Config.AutoPickConfig.PickKey" {
             FluentKeyPicker(keys: GameProbeModel.autoPickKeys, selection: session.model.autoPickKey) { key in
                 session.model.setAutoPickKey(key)
@@ -313,7 +339,17 @@ extension XamlControl {
             }
             .buttonStyle(FluentButtonStyle(insets: EdgeInsets()))
             .disabled(true)
-            .help("未移植")
+            .help(selectedBinding.map(AutoStorySettings.deferredBindings.contains) == true ? "P1 待实现" : "未移植")
+        }
+    }
+
+    /// 保持原版选项顺序，角色切换后仅提供该角色已有的结局。
+    private func storyMenu(_ key: AutoStorySettings.Key) -> (title: String, values: [String])? {
+        switch key {
+        case .choice: return ("选择选项优先级", AutoStorySettings.Choice.allCases.map(\.rawValue))
+        case .character: return ("邀约角色", session.model.storySettings.catalog.characters)
+        case .ending: return ("邀约结局", session.model.storySettings.endings)
+        default: return nil
         }
     }
 

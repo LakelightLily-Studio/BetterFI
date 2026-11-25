@@ -13,19 +13,23 @@ enum PickFrameStream {
     struct Frame: Sendable {
         let image: CGImage
         let displayedAt: ContinuousClock.Instant
+        let repeated: Bool
     }
 
     /// 前台窗口变化或流停止时结束等待，并在任务退出前归还捕获资源。
     static func run(source: PlayCoverGame.WindowSource, isCurrent: @escaping @MainActor () -> Bool,
+                    framesPerSecond: Int32 = 60, maximumSize: CGSize? = nil,
+                    repeatIdleFrames: @escaping @MainActor () -> Bool = { false },
                     consume: @MainActor (Frame, @MainActor () -> Bool) async throws -> Void) async throws {
         let output = Output()
         let configuration = SCStreamConfiguration()
-        configuration.width = Int(source.width.rounded())
-        configuration.height = Int(source.height.rounded())
+        let scale = maximumSize.map { min(1, $0.width / source.width, $0.height / source.height) } ?? 1
+        configuration.width = Int((source.width * scale).rounded())
+        configuration.height = Int((source.height * scale).rounded())
         configuration.scalesToFit = true
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
         configuration.colorSpaceName = CGColorSpace.sRGB
-        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: framesPerSecond)
         configuration.queueDepth = 4
         configuration.showsCursor = false
         configuration.ignoreShadowsSingleWindow = true
@@ -34,7 +38,7 @@ enum PickFrameStream {
             try stream.addStreamOutput(output, type: .screen,
                                        sampleHandlerQueue: DispatchQueue(label: "BetterFI.PickCapture", qos: .userInitiated))
             try await setCapture(stream, running: true)
-            logger.notice("自动拾取持续取帧已启动，窗口 \(source.windowID)，缓冲尺寸 \(configuration.width) × \(configuration.height)。")
+            logger.notice("实时触发持续取帧已启动，窗口 \(source.windowID)，缓冲尺寸 \(configuration.width) × \(configuration.height)。")
         } catch {
             output.finish()
             try Task.checkCancellation()
@@ -45,6 +49,7 @@ enum PickFrameStream {
         // 静止画面只会收到 idle。监视流状态和焦点，画面到达时直接唤醒识别。
         let monitor = Task { @MainActor in
             while isCurrent() && output.isReceiving {
+                if repeatIdleFrames() { output.repeatIdleFrame() }
                 do { try await Task.sleep(for: .milliseconds(100)) }
                 catch { return }
             }
@@ -89,7 +94,8 @@ enum PickFrameStream {
     private final class Output: NSObject, SCStreamOutput, SCStreamDelegate, Sendable {
         private struct State {
             var lastActivity = ContinuousClock.now
-            var hasFrame = false
+            var latest: CGImage?
+            var idle = false
             var finished = false
         }
 
@@ -104,6 +110,14 @@ enum PickFrameStream {
 
         var isReceiving: Bool {
             state.withLock { !$0.finished && ContinuousClock.now - $0.lastActivity < .seconds(1) }
+        }
+
+        /// ScreenCaptureKit 确认画面静止时，延时和语音等待仍能在新一轮时钟检查后推进。
+        func repeatIdleFrame() {
+            state.withLock {
+                guard $0.idle, !$0.finished, let image = $0.latest else { return }
+                continuation.yield(Frame(image: image, displayedAt: .now, repeated: true))
+            }
         }
 
         func finish() {
@@ -121,7 +135,12 @@ enum PickFrameStream {
             case .blank, .suspended, .stopped:
                 finish()
             case .idle:
-                state.withLock { if $0.hasFrame { $0.lastActivity = .now } }
+                state.withLock {
+                    if $0.latest != nil {
+                        $0.lastActivity = .now
+                        $0.idle = true
+                    }
+                }
             case .complete, .started:
                 guard let buffer = sample.imageBuffer else { return }
                 let now = ContinuousClock.now
@@ -132,10 +151,11 @@ enum PickFrameStream {
                     return time > 0 && age.isFinite && age >= 0 ? now - .seconds(age) : nil
                 } ?? now
                 state.withLock {
-                    $0.hasFrame = true
+                    $0.latest = image
+                    $0.idle = false
                     $0.lastActivity = now
+                    continuation.yield(Frame(image: image, displayedAt: displayedAt, repeated: false))
                 }
-                continuation.yield(Frame(image: image, displayedAt: displayedAt))
             @unknown default:
                 break
             }

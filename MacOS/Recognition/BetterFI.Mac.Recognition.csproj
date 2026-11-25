@@ -30,9 +30,12 @@
     <Compile Include="../../BetterGenshinImpact/Core/Recognition/OCR/OcrResult.cs" Link="Shared/Ocr/OcrResult.cs" />
     <Compile Include="../../BetterGenshinImpact/Core/Recognition/OCR/Engine/**/*.cs" Link="Shared/Ocr/Engine/%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="../../BetterGenshinImpact/Core/Recognition/OCR/Paddle/Rec.cs;../../BetterGenshinImpact/Core/Recognition/OCR/Paddle/IOcrBackend.cs;../../BetterGenshinImpact/Core/Recognition/OCR/Paddle/IOcrInferenceSession.cs" Link="Shared/Ocr/Paddle/%(Filename)%(Extension)" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoSkip/Audio/SileroVadDetector.cs" Link="Shared/SileroVadDetector.cs" />
     <Compile Include="../../BetterGenshinImpact/GameTask/AutoPick/TextRectExtractor.cs" Link="Shared/TextRectExtractor.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(PkgBetterGI_Assets_Other)' != ''">
+    <None Include="$(PkgBetterGI_Assets_Other)/contentFiles/any/any/Assets/Config/Skip/*.json"
+          TargetPath="StoryRules/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(PkgBetterGI_Assets_Other)/contentFiles/any/any/Assets/Config/Pick/default_pick_*_lists.json"
           TargetPath="PickRules/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
@@ -41,6 +44,8 @@
           TargetPath="MapAssets/%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup Condition="'$(PkgBetterGI_Assets_Model)' != ''">
+    <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Vad/silero_vad.onnx"
+          TargetPath="StoryVoice/silero_vad.onnx" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Fish/bgi_fish.onnx"
           TargetPath="MapModels/bgi_fish.onnx" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/PaddleOCR/Rec/V6/PP-OCRv6_small_rec_infer/slim.onnx;$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/PaddleOCR/Rec/V6/PP-OCRv6_small_rec_infer/inference.yml"

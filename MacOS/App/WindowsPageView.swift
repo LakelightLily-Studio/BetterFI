@@ -13,7 +13,11 @@ struct WindowsPageView: View {
             let presentation = XamlPresentation(page: name, resources: XamlResources(document: document, theme: theme),
                                                 theme: theme, session: session, item: WindowsPageDefaults.values(for: name))
             Group {
-                if document.name == "Page" {
+                if name == "HotKeyPage" {
+                    FluentScrollView {
+                        AutoStoryShortcutPage(shortcuts: session.model.storyShortcuts, theme: theme)
+                    }
+                } else if document.name == "Page" {
                     FluentScrollView {
                         pageContent(document, presentation: presentation)
                             .frame(maxWidth: .infinity, alignment: .topLeading)

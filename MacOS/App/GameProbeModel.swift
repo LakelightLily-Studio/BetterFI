@@ -3,7 +3,7 @@ import Carbon.HIToolbox
 import Observation
 import UniformTypeIdentifiers
 
-/// 管理截图、单次操作和前台自动拾取，保证同一时间只有一个任务运行。
+/// 管理截图、独立任务和共用取帧的前台实时触发器。
 @MainActor
 @Observable
 final class GameProbeModel {
@@ -21,6 +21,11 @@ final class GameProbeModel {
     }
 
     let maps = MapWorkspace()
+    let storySettings = AutoStorySettings()
+    let storyAudio = AutoStoryAudio()
+    let storyShortcuts = AutoStoryShortcuts()
+    @ObservationIgnored private var realtimeTask: Task<Void, Never>?
+    private var storyRunRequested = false
     private(set) var status = "正在检查连接…"
     private(set) var frame: CGImage?
     private(set) var hasGame = false
@@ -112,7 +117,17 @@ final class GameProbeModel {
     private let recognizer = PickPromptRecognizer()
     private let itemNameRecognizer = ItemNameRecognizer()
     private let pickNameRules = Bundle.main.resourceURL.flatMap { try? PickNameRules(resources: $0) }
-    var isBusy: Bool { operation != nil }
+    var isBusy: Bool { operation != nil || isAutoPicking }
+    var canStartCapture: Bool { !captureStarted && operation == nil }
+    var canStopTask: Bool { isBusy || maps.isRecording || storyActive }
+    var gameWindowIsForeground: Bool {
+        guard operation == nil, !maps.isRecording, let target = captureConnection, target.window.isGame else { return false }
+        return PlayCoverGame.isForeground(target.app)
+    }
+
+    private var storyActive: Bool {
+        storyRunRequested && captureConnection?.window.isGame == true && storySettings.enabled(.enabled)
+    }
 
     /// 启动时在后台预热 Vision 中文模型，避免第一次识别等待模型加载。
     init() {
@@ -140,6 +155,7 @@ final class GameProbeModel {
             whitelistAllowedNames = settings.whitelistAllowedNames
         }
         Task { await itemNameRecognizer.warmUp() }
+        storyShortcuts.attach(to: self)
         startGameAvailabilityMonitor()
     }
 
@@ -152,7 +168,11 @@ final class GameProbeModel {
 
     func cancel() {
         operation?.cancel()
+        realtimeTask?.cancel()
+        storyRunRequested = false
+        autoPickRestorePending = false
         maps.stopRecording()
+        updateStoryAudio()
         saveFilterSettings()
     }
 
@@ -170,11 +190,23 @@ final class GameProbeModel {
         UserDefaults.standard.set(enabled, forKey: Self.autoPickEnabledKey)
         guard enabled else {
             autoPickRestorePending = false
-            if isAutoPicking { cancel() }
+            isAutoPicking = false
+            if !storyActive { realtimeTask?.cancel() }
             return
         }
         autoPickRestorePending = true
-        resumePersistedAutoPickIfReady()
+        resumeRealtimeIfReady()
+    }
+
+    /// 设置页和快捷键共用同一配置与触发入口。
+    func setStorySetting(_ key: AutoStorySettings.Key, value: String) {
+        storySettings[key] = value
+        if key == .enabled {
+            storyRunRequested = value == "true" && captureStarted
+            if !storyActive, !isAutoPicking { realtimeTask?.cancel() }
+            resumeRealtimeIfReady()
+        }
+        if [.enabled, .diagnostics, .waitForVoice, .voiceTimeout].contains(key) { updateStoryAudio() }
     }
 
     /// 只接受自带模板支持的 F、E、G，并持久化到下次启动。
@@ -318,83 +350,126 @@ final class GameProbeModel {
         }
     }
 
-    private func startAutoPick(in app: NSRunningApplication) {
-        run(in: app) { app in
-            try self.requireScreenAccess()
-            try self.requireInputAccess()
-            self.isAutoPicking = true
-            self.interactionCount = 0
-            defer { self.isAutoPicking = false }
-            var lastInput: ContinuousClock.Instant?
-            while !app.isTerminated {
-                try Task.checkCancellation()
-                guard PlayCoverGame.isForeground(app) else {
-                    self.status = "自动拾取已暂停，切回原神后继续。"
-                    try await Task.sleep(for: .milliseconds(50))
-                    continue
-                }
-
-                let preferredID = self.preferredGameWindowID
-                let pickKey = self.autoPickKey
-                let isCurrent: @MainActor () -> Bool = {
-                    PlayCoverGame.isForeground(app) && self.preferredGameWindowID == preferredID && self.autoPickKey == pickKey
-                }
-                do {
-                    var source = self.cachedGameCaptureSource(in: app)
-                    if source == nil { source = try await self.refreshGameCaptureSource(in: app) }
-                    try Task.checkCancellation()
-                    guard isCurrent() else { continue }
-                    guard let source else { throw PlayCoverGame.CaptureUnavailable() }
-
-                    do {
-                        try await PickFrameStream.run(source: source, isCurrent: isCurrent) { frame, canConsume in
-                            lastInput = try await self.processAutoPickFrame(frame.image, displayedAt: frame.displayedAt,
-                                                                            maxAge: .milliseconds(150), lastInput: lastInput,
-                                                                            pickKey: pickKey, in: app, isCurrent: canConsume)
-                        }
-                    } catch is PickFrameStream.Unavailable {
-                        self.gameCaptureSource = nil
-                        lastInput = try await self.autoPickWithSnapshots(in: app, pickKey: pickKey,
-                                                                        lastInput: lastInput, isCurrent: isCurrent)
-                        // 下次开流重新读取窗口尺寸和过滤器。
-                        self.gameCaptureSource = nil
-                    }
-                } catch let error as PickPromptRecognizer.UnsupportedFrameSize {
-                    self.gameCaptureSource = nil
-                    self.status = "\(error.localizedDescription) 正在重新查找原神窗口。"
-                    try await Task.sleep(for: .milliseconds(100))
-                } catch is PlayCoverGame.CaptureUnavailable {
-                    self.gameCaptureSource = nil
-                    self.status = "正在等待游戏画面。请还原原神窗口。"
-                    try await Task.sleep(for: .milliseconds(250))
-                }
+    /// 自动剧情与拾取共享一条窗口流，剧情占用画面时跳过拾取。
+    private func startRealtime(in app: NSRunningApplication) {
+        let story = AutoStoryTrigger(settings: storySettings, audio: storyAudio)
+        isAutoPicking = autoPickEnabled && autoPickRestorePending
+        autoPickRestorePending = false
+        interactionCount = 0
+        realtimeTask = Task {
+            do {
+                try requireScreenAccess()
+                try requireInputAccess()
+                try await runRealtime(in: app, story: story)
+            } catch is CancellationError {
+                // 停止截图或进入独立任务时保留调用方设置的状态。
+            } catch {
+                status = error.localizedDescription
+                storyRunRequested = false
             }
-            self.hasGame = false
-            self.status = "原神已退出，自动拾取已停止。"
+            await story.close()
+            await recognizer.close()
+            isAutoPicking = false
+            realtimeTask = nil
+            updateStoryAudio()
+            resumeRealtimeIfReady()
         }
     }
 
-    /// 截图流暂不可用时短暂沿用原轮询节拍，再重新建立持续取帧。
-    private func autoPickWithSnapshots(in app: NSRunningApplication, pickKey: String,
-                                       lastInput: ContinuousClock.Instant?,
-                                       isCurrent: @MainActor () -> Bool) async throws -> ContinuousClock.Instant? {
-        var lastInput = lastInput
-        let deadline = ContinuousClock.now + .seconds(2)
-        status = "连续取帧暂不可用，正在用单次截图复查。"
-        repeat {
+    private func runRealtime(in app: NSRunningApplication, story: AutoStoryTrigger) async throws {
+        var lastInput: ContinuousClock.Instant?
+        while !app.isTerminated, isAutoPicking || storyActive {
             try Task.checkCancellation()
-            guard isCurrent() else { break }
-            let started = ContinuousClock.now
-            let image = try await captureGameFrame(in: app)
-            let previous = lastInput
-            lastInput = try await processAutoPickFrame(image, displayedAt: started, maxAge: .seconds(1),
-                                                       lastInput: lastInput, pickKey: pickKey, in: app, isCurrent: isCurrent)
-            let remaining = previous == lastInput ? .milliseconds(triggerInterval) - (ContinuousClock.now - started)
-                : .milliseconds(10)
-            let wait = min(remaining, deadline - ContinuousClock.now)
-            if wait > .zero { try await Task.sleep(for: wait) }
-        } while ContinuousClock.now < deadline
-        return lastInput
+            if storyActive { await story.prepare() }
+            guard PlayCoverGame.isForeground(app) else {
+                story.reset()
+                let message = storyActive ? "实时触发已暂停，切回原神后继续。" : "自动拾取已暂停，切回原神后继续。"
+                if status != message { status = message }
+                try await Task.sleep(for: .milliseconds(50))
+                continue
+            }
+
+            let preferredID = preferredGameWindowID
+            let requireSelectedWindow = storyActive
+            let picking = isAutoPicking
+            let pickKey = autoPickKey
+            let isCurrent: @MainActor () -> Bool = {
+                !Task.isCancelled && PlayCoverGame.isForeground(app) && self.preferredGameWindowID == preferredID
+                    && self.autoPickKey == pickKey && self.storyActive == requireSelectedWindow
+                    && self.isAutoPicking == picking && (picking || requireSelectedWindow) && self.operation == nil
+            }
+            do {
+                var source = cachedGameCaptureSource(in: app)
+                if source == nil || (requireSelectedWindow && source?.windowID != preferredID) {
+                    if requireSelectedWindow {
+                        source = try await PlayCoverGame.findWindow(processID: app.processIdentifier, windowID: preferredID)
+                    } else {
+                        source = try await refreshGameCaptureSource(in: app)
+                    }
+                }
+                try Task.checkCancellation()
+                guard isCurrent() else { continue }
+                guard let source else { throw PlayCoverGame.CaptureUnavailable() }
+                gameCaptureSource = (source, preferredID)
+                updateStoryAudio()
+
+                func consume(_ image: CGImage, at displayedAt: ContinuousClock.Instant, maxAge: Duration,
+                             repeated: Bool, canConsume: @MainActor () -> Bool) async throws {
+                    if requireSelectedWindow {
+                        do {
+                            if try await story.process(image, displayedAt: displayedAt, maxAge: maxAge, source: source,
+                                                       app: app, key: pickKey, keyCode: autoPickKeyCode,
+                                                       isCurrent: canConsume, report: { message in
+                                                           if self.status != message { self.status = message }
+                                                       }) { return }
+                        } catch {
+                            try Task.checkCancellation()
+                            if canConsume() { status = error.localizedDescription }
+                            return
+                        }
+                    }
+                    guard isAutoPicking, !repeated else { return }
+                    lastInput = try await processAutoPickFrame(image, displayedAt: displayedAt, maxAge: maxAge,
+                                                                lastInput: lastInput, pickKey: pickKey, in: app,
+                                                                isCurrent: { canConsume() && self.isAutoPicking })
+                }
+
+                do {
+                    try await PickFrameStream.run(source: source, isCurrent: isCurrent, framesPerSecond: picking ? 60 : 20,
+                                                  maximumSize: picking ? nil : CGSize(width: 1920, height: 1080),
+                                                  repeatIdleFrames: { requireSelectedWindow }) { frame, canConsume in
+                        try await consume(frame.image, at: frame.displayedAt,
+                                          maxAge: .milliseconds(requireSelectedWindow ? 200 : 150),
+                                          repeated: frame.repeated, canConsume: canConsume)
+                    }
+                } catch is PickFrameStream.Unavailable {
+                    let deadline = ContinuousClock.now + .seconds(2)
+                    while isCurrent(), ContinuousClock.now < deadline {
+                        let started = ContinuousClock.now
+                        let image = try await PlayCoverGame.capture(source: source)
+                        let previous = lastInput
+                        try await consume(image, at: started, maxAge: .milliseconds(750), repeated: false, canConsume: isCurrent)
+                        let remaining = previous == lastInput ? .milliseconds(triggerInterval) - (ContinuousClock.now - started)
+                            : .milliseconds(10)
+                        let wait = min(remaining, deadline - ContinuousClock.now)
+                        if wait > .zero { try await Task.sleep(for: wait) }
+                    }
+                }
+            } catch let error as PickPromptRecognizer.UnsupportedFrameSize {
+                status = "\(error.localizedDescription) 正在重新查找原神窗口。"
+                try await Task.sleep(for: .milliseconds(100))
+            } catch is PlayCoverGame.CaptureUnavailable {
+                status = "正在等待游戏画面。请还原原神窗口。"
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            story.reset()
+            gameCaptureSource = nil
+        }
+        if app.isTerminated {
+            hasGame = false
+            storyRunRequested = false
+            status = "原神已退出，实时触发已停止。"
+        }
     }
 
     /// 截图和流帧走同一套名单、拾取动画与发键检查。
@@ -464,38 +539,59 @@ final class GameProbeModel {
     }
 
     private func refreshGameAvailability() async {
-        guard let app = PlayCoverGame.running else {
+        guard let app = realtimeApplication else {
             hasGame = false
             gameAvailability = .notRunning
             gameCaptureSource = nil
+            updateStoryAudio()
             return
         }
         hasGame = true
-        if isAutoPicking, cachedGameCaptureSource(in: app) != nil {
+        if realtimeTask != nil, cachedGameCaptureSource(in: app) != nil {
             gameAvailability = .ready
-            return
+        } else {
+            do {
+                let source = try await refreshGameCaptureSource(in: app)
+                gameAvailability = source == nil ? .windowUnavailable : .ready
+            } catch {
+                gameCaptureSource = nil
+                gameAvailability = .windowUnavailable
+            }
         }
-        do {
-            let source = try await refreshGameCaptureSource(in: app)
-            gameAvailability = source == nil ? .windowUnavailable : .ready
-        } catch {
-            gameCaptureSource = nil
-            gameAvailability = .windowUnavailable
-        }
-        resumePersistedAutoPickIfReady()
+        updateStoryAudio()
+        resumeRealtimeIfReady()
     }
 
-    private func resumePersistedAutoPickIfReady() {
-        guard autoPickEnabled, autoPickRestorePending,
-              gameAvailability == .ready, !isAutoPicking, operation == nil,
-              let app = PlayCoverGame.running else { return }
-        autoPickRestorePending = false
-        startAutoPick(in: app)
+    private func resumeRealtimeIfReady() {
+        guard operation == nil, !maps.isRecording, let app = realtimeApplication else { return }
+        let wantsPick = autoPickEnabled && autoPickRestorePending && gameAvailability == .ready
+        guard storyActive || wantsPick else { return }
+        if let realtimeTask {
+            if wantsPick, !realtimeTask.isCancelled {
+                isAutoPicking = true
+                autoPickRestorePending = false
+            }
+            return
+        }
+        startRealtime(in: app)
+    }
+
+    /// 诊断独立取音。正常语音等待只在剧情触发已启用时采样。
+    private func updateStoryAudio() {
+        let diagnostics = storySettings.enabled(.diagnostics)
+        let waiting = storyActive && operation == nil && storySettings.enabled(.waitForVoice)
+            && storySettings.duration(.voiceTimeout) > .zero
+        let selected = realtimeApplication.flatMap { cachedGameCaptureSource(in: $0) }
+        let source = selected.flatMap { source in
+            source.target.isGame && (preferredGameWindowID == nil || source.windowID == preferredGameWindowID)
+                ? source : nil
+        }
+        storyAudio.reconcile(source: diagnostics || waiting ? source : nil, diagnostics: diagnostics)
     }
 
     /// 自动查找并连接原神主窗口。
     func startCapture() {
-        guard !captureStarted, !isBusy else { return }
+        guard canStartCapture else { return }
         if let app = PlayCoverGame.running {
             connectCapture(in: app)
             return
@@ -510,7 +606,7 @@ final class GameProbeModel {
     }
 
     private func connectCapture(in app: NSRunningApplication) {
-        run(in: app) { app in
+        run(in: app, allowWhilePicking: true) { app in
             try self.requireScreenAccess()
             let source = try await PlayCoverGame.findWindow(processID: app.processIdentifier)
             try Task.checkCancellation()
@@ -544,6 +640,7 @@ final class GameProbeModel {
             }
             await recognizer.close()
             operation = nil
+            resumeRealtimeIfReady()
         }
     }
 
@@ -607,15 +704,20 @@ final class GameProbeModel {
         let image = try await source.screenshot()
         try Task.checkCancellation()
         guard !app.isTerminated else { throw PlayCoverGame.failure("所选窗口的应用已退出。") }
-        if manual, isBusy || captureStarted {
+        if manual, !canStartCapture {
             throw PlayCoverGame.failure("请先停止当前截图器或任务，再连接所选窗口。")
         }
         captureConnection = (source.target, app)
+        gameCaptureSource = (source, preferredGameWindowID)
+        gameAvailability = .ready
+        storyRunRequested = source.target.isGame
         dismissToast()
         hasGame = true
         frame = image
         let name = source.target.title.isEmpty ? source.target.applicationName : source.target.title
         status = "已连接「\(name)」，捕获尺寸 \(image.width) × \(image.height)。"
+        updateStoryAudio()
+        resumeRealtimeIfReady()
     }
 
     /// 停止当前任务并解除截图器绑定。
@@ -623,6 +725,8 @@ final class GameProbeModel {
         cancel()
         dismissToast()
         captureConnection = nil
+        gameCaptureSource = nil
+        updateStoryAudio()
         hasGame = PlayCoverGame.running != nil
         status = "截图器已停止。"
     }
@@ -990,6 +1094,14 @@ final class GameProbeModel {
         return source
     }
 
+    /// 通用截图窗口不会改变拾取的原神目标。剧情始终使用截图器明确选中的原神窗口。
+    private var realtimeApplication: NSRunningApplication? {
+        if let connection = captureConnection, connection.window.isGame {
+            return connection.app.isTerminated ? nil : connection.app
+        }
+        return PlayCoverGame.running
+    }
+
     /// 已连接时使用所选应用；连接的应用退出后由用户停止并重新选窗。
     private var gameApplication: NSRunningApplication? {
         if let captureConnection { return captureConnection.app.isTerminated ? nil : captureConnection.app }
@@ -997,7 +1109,7 @@ final class GameProbeModel {
     }
 
     private func run(_ action: @escaping @MainActor (NSRunningApplication) async throws -> Void) {
-        guard operation == nil else { return }
+        guard !isBusy else { return }
         guard let app = gameApplication else {
             hasGame = false
             status = captureStarted ? "所选应用已退出，请停止截图器并重新连接。"
@@ -1008,11 +1120,18 @@ final class GameProbeModel {
     }
 
     /// 共享已经定位到目标应用的任务生命周期与取消入口。
-    private func run(in app: NSRunningApplication, _ action: @escaping @MainActor (NSRunningApplication) async throws -> Void) {
+    private func run(in app: NSRunningApplication, allowWhilePicking: Bool = false,
+                     _ action: @escaping @MainActor (NSRunningApplication) async throws -> Void) {
+        guard operation == nil, allowWhilePicking || !isAutoPicking else { return }
+        let endingRealtime = realtimeTask
+        if isAutoPicking { autoPickRestorePending = true }
+        endingRealtime?.cancel()
         hasGame = true
         status = "正在处理…"
         operation = Task {
+            await endingRealtime?.value
             do {
+                try Task.checkCancellation()
                 try await action(app)
             } catch is CancellationError {
                 status = "操作已取消。"
@@ -1021,6 +1140,7 @@ final class GameProbeModel {
             }
             await recognizer.close()
             operation = nil
+            resumeRealtimeIfReady()
         }
     }
 

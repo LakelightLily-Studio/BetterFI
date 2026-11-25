@@ -12,6 +12,7 @@ enum PlayCoverGame {
         }
     }
 
+    nonisolated static let syntheticInputTag: Int64 = 0x4246_495F_494E_5054
     static let gameBundleIDs = ["com.miHoYo.Yuanshen", "com.miHoYo.GenshinImpact"]
 
     /// 窗口列表和截图器共享的精确目标。同一应用的不同窗口各有独立 ID。
@@ -215,6 +216,8 @@ enum PlayCoverGame {
         guard isForeground(app) else { throw failure("游戏已失焦，已取消发送按键。") }
         down.flags = []
         up.flags = []
+        down.setIntegerValueField(.eventSourceUserData, value: syntheticInputTag)
+        up.setIntegerValueField(.eventSourceUserData, value: syntheticInputTag)
         down.post(tap: .cghidEventTap)
         defer {
             if isForeground(app) { up.post(tap: .cghidEventTap) }

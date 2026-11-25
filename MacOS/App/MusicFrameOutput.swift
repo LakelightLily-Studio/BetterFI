@@ -1,6 +1,7 @@
 import CoreMedia
 import Foundation
 import ScreenCaptureKit
+import VideoToolbox
 import os
 
 /// 采集回调直接唤醒演奏循环，最多缓存两帧以保留短暂亮灭的变化。
@@ -14,6 +15,8 @@ final class MusicFrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, Sendab
         var lastActivity = ContinuousClock.now
         var hasSample = false
         var finished = false
+        var nextResultFrame = ContinuousClock.now
+        var resultFrame: CGImage?
     }
 
     let frames: AsyncThrowingStream<Frame, any Error>
@@ -28,11 +31,21 @@ final class MusicFrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, Sendab
     var isFinished: Bool { state.withLock { $0.finished } }
     var isReceiving: Bool { state.withLock { ContinuousClock.now - $0.lastActivity < .seconds(1) } }
 
+    /// 结算识别复用演奏流最近的一张完整帧。
+    func takeResultFrame() -> CGImage? {
+        state.withLock { state in
+            let image = state.resultFrame
+            state.resultFrame = nil
+            return image
+        }
+    }
+
     /// 停止后即使流里还有已经缓存的帧，也不可再发送按键。
     func finish(throwing error: (any Error)? = nil) {
         let changed = state.withLock { state in
             guard !state.finished else { return false }
             state.finished = true
+            state.resultFrame = nil
             return true
         }
         if changed { continuation.finish(throwing: error) }
@@ -59,13 +72,21 @@ final class MusicFrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, Sendab
             let age = (CMClockGetTime(CMClockGetHostTimeClock()) - CMClockMakeHostTimeFromSystemUnits(ticks)).seconds
             return ticks > 0 && age.isFinite && age >= 0 ? ContinuousClock.now - .seconds(age) : nil
         } ?? now
-        let shouldYield = state.withLock { state in
-            guard !state.finished else { return false }
+        let (shouldYield, shouldInspect) = state.withLock { state in
+            guard !state.finished else { return (false, false) }
             state.lastActivity = now
             state.hasSample = true
-            return true
+            let shouldInspect = now >= state.nextResultFrame
+            if shouldInspect { state.nextResultFrame = now + .milliseconds(350) }
+            return (true, shouldInspect)
         }
         if shouldYield { continuation.yield(Frame(samples: samples, displayedAt: displayedAt)) }
+        if shouldInspect {
+            var image: CGImage?
+            if VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &image) == noErr, let image {
+                state.withLock { if !$0.finished { $0.resultFrame = image } }
+            }
+        }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: any Error) {

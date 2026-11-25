@@ -13,7 +13,8 @@ enum AutoMusicGameTask {
 
     /// 并行识别结算界面，使演奏循环独立于低频界面检测。
     static func run(in app: NSRunningApplication, window: PlayCoverGame.WindowSource,
-                    waitForResult: @escaping @MainActor () async throws -> Void, reportArmed: () -> Void) async throws {
+                    waitForResult: @escaping @MainActor (MusicFrameOutput) async throws -> Void,
+                    reportArmed: () -> Void) async throws {
         let size = "\(Int(window.width.rounded())) × \(Int(window.height.rounded()))"
         try Task.checkCancellation()
 
@@ -34,7 +35,7 @@ enum AutoMusicGameTask {
         logger.notice("千音雅集已启动画面捕获，游戏窗口 \(size, privacy: .public)。")
         let observer = Task { @MainActor in
             do {
-                try await waitForResult()
+                try await waitForResult(output)
                 output.finish()
             } catch {
                 output.finish(throwing: error)

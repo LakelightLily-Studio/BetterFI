@@ -132,14 +132,16 @@ enum MusicAlbumTask {
     private static func playSong(in app: NSRunningApplication, window: PlayCoverGame.WindowSource,
                                  game: MapGameSession, vision: MusicGameVision, reportArmed: () -> Void) async throws {
         _ = try await waitForScreen(game, vision, name: "乐曲演奏界面", timeout: .seconds(10)) { $0.playing }
-        try await AutoMusicGameTask.run(in: app, window: window, waitForResult: {
+        try await AutoMusicGameTask.run(in: app, window: window, waitForResult: { output in
             let deadline = ContinuousClock.now + .seconds(600)
-            var lastPlaying = ContinuousClock.now
+            var missingPlayingSince: ContinuousClock.Instant?
             while ContinuousClock.now < deadline {
-                let screen = try await vision.inspect(game.capture())
-                if screen.results != nil { return }
-                if screen.playing { lastPlaying = .now }
-                if lastPlaying.duration(to: .now) > .seconds(5) { break }
+                if let image = output.takeResultFrame() {
+                    let screen = try await vision.inspectStreamFrame(image)
+                    if screen.results != nil { return }
+                    missingPlayingSince = screen.playing ? nil : (missingPlayingSince ?? .now)
+                }
+                if let missingPlayingSince, missingPlayingSince.duration(to: .now) > .seconds(5) { break }
                 try await Task.sleep(for: .milliseconds(400))
             }
             throw PlayCoverGame.failure("未检测到乐曲结算，已停止自动演奏。")

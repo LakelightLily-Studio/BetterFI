@@ -43,6 +43,11 @@ actor MusicGameVision {
 
     func close() async { await worker.close() }
 
+    /// 持续取帧可能含透明留边，先裁剪再分析结算界面。
+    func inspectStreamFrame(_ image: CGImage) async throws -> Screen {
+        try await inspect(MapCaptureContent.crop(image).image)
+    }
+
     /// 在识别专辑图标后读取曲名，OCR 留在识别线程上。
     func albumTitle(in image: CGImage) throws -> String? { try MusicAlbumTitle.read(in: image) }
 }

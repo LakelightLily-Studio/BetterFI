@@ -329,43 +329,72 @@ struct RecognitionBenchmark {
         let paddedFrame = makeMusicFrame(region: CGRect(x: 0, y: 56, width: 1831, height: 1144), blue: playing)
         let noisyFrame = makeMusicFrame(region: CGRect(x: 0, y: 56, width: 1831, height: 1144),
                                         blue: playing, centerNoise: [255, 30, 255, 30, 30, 30])
-        guard MusicNoteDetector.sample(fullFrame) == playing, MusicNoteDetector.sample(paddedFrame) == playing,
-              MusicNoteDetector.sample(noisyFrame) == playing else {
-            fatalError("音游六键取色、单像素异常过滤或透明留边坐标换算错误")
+        for frame in [fullFrame, paddedFrame, noisyFrame] {
+            guard let sampled = MusicNoteDetector.sample(frame), sampled.map(\.center) == playing,
+                  sampled.allSatisfy({ $0.leading == 180 && $0.trailing == 200 }) else {
+                fatalError("音游三段取色、单像素异常过滤或透明留边坐标换算错误")
+            }
+        }
+
+        func samples(_ blue: [UInt8], leading: UInt8 = 180, trailing: UInt8 = 200) -> [MusicNoteDetector.Sample] {
+            blue.enumerated().map { index, center in
+                MusicNoteDetector.Sample(leading: index == 0 ? leading : 180, center: center,
+                                         trailing: index == 0 ? trailing : 200)
+            }
         }
 
         var detector = MusicNoteDetector()
         let idle = [UInt8](repeating: 220, count: 6)
-        guard detector.update(blue: playing, at: .zero).isEmpty, !detector.isArmed,
-              detector.update(blue: idle, at: .milliseconds(5)).isEmpty, detector.isArmed,
-              detector.update(blue: playing, at: .milliseconds(10)) == [.press(0), .press(2)],
-              detector.update(blue: idle, at: .milliseconds(45)).isEmpty,
-              detector.update(blue: playing, at: .milliseconds(46)).isEmpty,
-              detector.update(blue: idle, at: .milliseconds(180)) == [.release(0), .release(2)],
-              detector.update(blue: playing, at: .milliseconds(210)) == [.press(0), .press(2)] else {
+        guard detector.update(samples: samples(playing), at: .zero).isEmpty, !detector.isArmed,
+              detector.update(samples: samples(idle), at: .milliseconds(5)).isEmpty, detector.isArmed,
+              detector.update(samples: samples(playing), at: .milliseconds(10)) == [.press(0), .press(2)],
+              detector.update(samples: samples(idle), at: .milliseconds(45)).isEmpty,
+              detector.update(samples: samples(playing), at: .milliseconds(46)).isEmpty,
+              detector.update(samples: samples(idle), at: .milliseconds(180)) == [.release(0), .release(2)],
+              detector.update(samples: samples(playing), at: .milliseconds(210)) == [.press(0), .press(2)] else {
             fatalError("音游空闲校验、和弦、长按或重复触发状态错误")
         }
 
         var staggered = MusicNoteDetector()
-        guard staggered.update(blue: [220, 219, 220, 219, 220, 219], at: .zero).isEmpty,
+        guard staggered.update(samples: samples([220, 219, 220, 219, 220, 219]), at: .zero).isEmpty,
               staggered.missingIdleLanes == [1, 3, 5], !staggered.isArmed,
-              staggered.update(blue: [219, 220, 219, 220, 219, 220], at: .milliseconds(10)).isEmpty,
+              staggered.update(samples: samples([205, 220, 219, 220, 219, 220]), at: .milliseconds(10)) == [.press(0)],
               staggered.isArmed,
-              staggered.update(blue: playing, at: .milliseconds(20)) == [.press(0), .press(2)] else {
-            fatalError("各轨道在不同帧空闲时应能完成就绪检查")
+              staggered.update(samples: samples(playing), at: .milliseconds(20)) == [.press(2)] else {
+            fatalError("各轨道应当独立完成校准并立即响应")
         }
         var dense = MusicNoteDetector()
         let hit: [UInt8] = [205, 220, 220, 220, 220, 220]
         let jitter: [UInt8] = [216, 220, 220, 220, 220, 220]
-        guard dense.update(blue: idle, at: .zero).isEmpty,
-              dense.update(blue: jitter, at: .milliseconds(5)).isEmpty,
-              dense.update(blue: hit, at: .milliseconds(10)) == [.press(0)],
-              dense.update(blue: jitter, at: .milliseconds(46)).isEmpty,
-              dense.update(blue: idle, at: .milliseconds(48)) == [.release(0)],
-              dense.update(blue: hit, at: .milliseconds(60)) == [.press(0)] else {
+        guard dense.update(samples: samples(idle), at: .zero).isEmpty,
+              dense.update(samples: samples(jitter), at: .milliseconds(5)).isEmpty,
+              dense.update(samples: samples(hit), at: .milliseconds(10)) == [.press(0)],
+              dense.update(samples: samples(jitter), at: .milliseconds(46)).isEmpty,
+              dense.update(samples: samples(idle), at: .milliseconds(48)) == [.release(0)],
+              dense.update(samples: samples(hit), at: .milliseconds(60)) == [.press(0)] else {
             fatalError("判定点亮度抖动导致误触，或相隔 50 毫秒的同轨音符未分别触发")
         }
-        print("千音雅集 16:10 透明留边、取色抗噪、和弦、长按和 50 毫秒间隔连音检查通过")
+
+        var fastHold = MusicNoteDetector()
+        guard fastHold.update(samples: samples(idle), at: .zero).isEmpty,
+              fastHold.update(samples: samples(idle, leading: 120), at: .milliseconds(16)).isEmpty,
+              fastHold.update(samples: samples(idle, leading: 120, trailing: 140), at: .milliseconds(32)) == [.press(0)],
+              fastHold.update(samples: samples(hit), at: .milliseconds(48)).isEmpty,
+              fastHold.update(samples: samples(hit), at: .milliseconds(64)).isEmpty,
+              fastHold.update(samples: samples(idle), at: .milliseconds(80)).isEmpty,
+              fastHold.update(samples: samples(hit), at: .milliseconds(96)).isEmpty,
+              fastHold.update(samples: samples(idle), at: .milliseconds(112)).isEmpty,
+              fastHold.update(samples: samples(idle), at: .milliseconds(128)) == [.release(0)] else {
+            fatalError("高速长音跨线漏触发，或中途亮一帧就松键")
+        }
+
+        var stale = MusicNoteDetector()
+        guard stale.update(samples: samples(idle), at: .zero).isEmpty,
+              stale.update(samples: samples(idle, leading: 120), at: .milliseconds(78), displayedAt: .milliseconds(16)).isEmpty,
+              stale.update(samples: samples(idle, trailing: 140), at: .milliseconds(80)).isEmpty else {
+            fatalError("间隔过久的上下采样不能拼成同一个音符")
+        }
+        print("千音雅集三段取样、跨帧长音、松键确认、和弦与 50 毫秒间隔连音检查通过")
     }
 
     /// 按给定区域生成不透明游戏内容，缓冲区的其余位置保持透明。
@@ -389,6 +418,11 @@ struct RecognitionBenchmark {
             let pixel = base.advanced(by: row * bytesPerRow + column * 4).assumingMemoryBound(to: UInt8.self)
             for offset in [-bytesPerRow, -4, 0, 4, bytesPerRow] { pixel[offset] = blue[index] }
             if let centerNoise { pixel[0] = centerNoise[index] }
+            let bandDelta = Int((12 * region.height / 1200).rounded()) * bytesPerRow
+            for offset in [-4, 0, 4] {
+                pixel[offset - bandDelta] = 180
+                pixel[offset + bandDelta] = 200
+            }
         }
         CVPixelBufferUnlockBaseAddress(buffer, [])
         return buffer

@@ -125,9 +125,9 @@ enum AutoMusicGameTask {
             totalAge += age
             let wasArmed = detector.isArmed
             if !wasArmed {
-                for index in brightest.indices { brightest[index] = max(brightest[index], frame.blue[index]) }
+                for index in brightest.indices { brightest[index] = max(brightest[index], frame.samples[index].center) }
             }
-            for transition in detector.update(blue: frame.blue, at: now - started) {
+            for transition in detector.update(samples: frame.samples, at: now - started, displayedAt: frame.displayedAt - started) {
                 switch transition {
                 case let .press(index):
                     let event = events[index].down

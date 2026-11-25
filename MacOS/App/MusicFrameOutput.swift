@@ -6,7 +6,7 @@ import os
 /// 采集回调直接唤醒演奏循环，最多缓存两帧以保留短暂亮灭的变化。
 final class MusicFrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, Sendable {
     struct Frame: Sendable {
-        let blue: [UInt8]
+        let samples: [MusicNoteDetector.Sample]
         let displayedAt: ContinuousClock.Instant
     }
 
@@ -54,7 +54,7 @@ final class MusicFrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, Sendab
             return
         }
         guard status == .complete || status == .started, let buffer = sampleBuffer.imageBuffer,
-              let blue = MusicNoteDetector.sample(buffer) else { return }
+              let samples = MusicNoteDetector.sample(buffer) else { return }
         let displayedAt = (metadata[.displayTime] as? UInt64).flatMap { ticks in
             let age = (CMClockGetTime(CMClockGetHostTimeClock()) - CMClockMakeHostTimeFromSystemUnits(ticks)).seconds
             return ticks > 0 && age.isFinite && age >= 0 ? ContinuousClock.now - .seconds(age) : nil
@@ -65,7 +65,7 @@ final class MusicFrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, Sendab
             state.hasSample = true
             return true
         }
-        if shouldYield { continuation.yield(Frame(blue: blue, displayedAt: displayedAt)) }
+        if shouldYield { continuation.yield(Frame(samples: samples, displayedAt: displayedAt)) }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: any Error) {

@@ -4,8 +4,18 @@ import Foundation
 /// 识别专辑菜单与结算按钮。实时音符仍由独立的采集流逐帧处理。
 actor MusicGameVision {
     struct Screen: Decodable, Sendable {
+        struct Bounds: Decodable, Sendable {
+            let x: Double
+            let y: Double
+            let width: Double
+            let height: Double
+
+            var rectangle: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+        }
+
         let album: MapScreenPoint?
         let results: MapScreenPoint?
+        let pause: Bounds?
         let playing: Bool
         let rewardsClaimed: Bool
         let canorus: [Bool]

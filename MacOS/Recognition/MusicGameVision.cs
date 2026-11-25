@@ -65,7 +65,9 @@ internal sealed class MusicGameVision(string directory) : IDisposable
 
         frame.SetTo(new Scalar(60, 55, 50));
         Place("btn_pause", 1620, 54);
-        if (!vision.Recognize(frame).Playing)
+        var playing = vision.Recognize(frame);
+        if (!playing.Playing || playing.Pause is not { } pause || pause.X < 0.9 || pause.Y > 0.1 ||
+            pause.Width <= 0 || pause.Height <= 0)
             throw new InvalidOperationException("千音雅集未识别演奏画面。");
 
         frame.SetTo(new Scalar(60, 55, 50));
@@ -88,9 +90,12 @@ internal sealed class MusicGameVision(string directory) : IDisposable
     /// <summary>返回相对截图的点击位置。</summary>
     private sealed record Location(double X, double Y);
 
+    /// <summary>暂停图标在画面中的归一化范围。</summary>
+    private sealed record AreaBounds(double X, double Y, double Width, double Height);
+
     /// <summary>当前可用的界面信号及四档难度的最高评级。</summary>
     private sealed record Observation(Location? Album, Location? Results, Location? Confirm, bool Playing,
-        bool RewardsClaimed, bool[] Canorus);
+        bool RewardsClaimed, bool[] Canorus, AreaBounds? Pause = null);
 
     /// <summary>用原版搜索区匹配图标，并兼顾 16:10 按宽或按高缩放的界面。</summary>
     private Observation Recognize(Mat frame)
@@ -98,9 +103,13 @@ internal sealed class MusicGameVision(string directory) : IDisposable
         var width = frame.Width;
         var height = frame.Height;
         var scales = new[] { width / 1920d, height / 1080d }.Select(scale => Math.Round(scale, 2)).Distinct().ToArray();
-        var playing = Find("btn_pause", new Rect(width * 4 / 5, 0, width / 5, height / 5)) is not null;
-        if (playing)
-            return new Observation(null, null, null, true, false, []);
+        if (Find("btn_pause", new Rect(width * 4 / 5, 0, width / 5, height / 5)) is { } pause)
+        {
+            var rect = pause.Bounds;
+            return new Observation(null, null, null, true, false, [],
+                new AreaBounds(rect.X / (double)width, rect.Y / (double)height,
+                    rect.Width / (double)width, rect.Height / (double)height));
+        }
 
         var album = PointAt(Find("ui_left_top_album_icon", Area(0, 0, 170, 140))?.Bounds);
         var confirm = Find("btn_white_confirm", new Rect(width / 5, height / 2, width * 4 / 5, height / 2), 0.88);

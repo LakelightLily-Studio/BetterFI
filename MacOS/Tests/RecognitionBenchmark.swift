@@ -10,6 +10,7 @@ import ImageIO
 struct RecognitionBenchmark {
     @MainActor static func main() async throws {
         checkMusicNotes()
+        checkMusicPlayMarker()
         try await checkAlbumTitleBounds()
         try await checkAlbumPlayEntry()
         try await checkAlbumDifficultyAndStart()
@@ -470,9 +471,17 @@ struct RecognitionBenchmark {
         guard fastCrossing.update(samples: samples(idle), at: .zero).isEmpty,
               fastCrossing.update(samples: onFirstLane(.init(leading: farAbove, center: 220, trailing: idleTrailing)),
                                   at: .milliseconds(16)).isEmpty,
-              fastCrossing.update(samples: onFirstLane(.init(leading: idleLeading, center: 220, trailing: farBelow)),
+              fastCrossing.update(samples: onFirstLane(.init(leading: idleLeading, center: 216, trailing: farBelow)),
                                   at: .milliseconds(32)) == [.press(0)] else {
             fatalError("高速音符跨过旧的近距采样时应由远距采样补判")
+        }
+        var background = MusicNoteDetector()
+        guard background.update(samples: samples(idle), at: .zero).isEmpty,
+              background.update(samples: onFirstLane(.init(leading: farAbove, center: 220, trailing: idleTrailing)),
+                                at: .milliseconds(16)).isEmpty,
+              background.update(samples: onFirstLane(.init(leading: idleLeading, center: 220, trailing: farBelow)),
+                                at: .milliseconds(32)).isEmpty else {
+            fatalError("判定线未变且远处背景交替变暗时不应按键")
         }
         var farNoise = MusicNoteDetector()
         let oneDarkRow = SIMD4<UInt8>(180, 180, 180, 120)
@@ -499,8 +508,35 @@ struct RecognitionBenchmark {
         print("千音雅集多高度取样、高速长音、松键确认、和弦与同轨短音接长音检查通过")
     }
 
+    /// 校验暂停图标存在时才采集按键，切到菜单后不读取仍然亮着的判定点。
+    private static func checkMusicPlayMarker() {
+        let rect = CGRect(x: 1800, y: 46, width: 32, height: 32)
+        let normalized = CGRect(x: rect.minX / 1920, y: rect.minY / 1200, width: rect.width / 1920, height: rect.height / 1200)
+        let values = [UInt8](repeating: 230, count: 6)
+        let full = CGRect(x: 0, y: 0, width: 1920, height: 1200)
+        let padded = CGRect(x: 0, y: 56, width: 1831, height: 1144)
+        let source = makeMusicFrame(region: full, blue: values, pauseRect: rect)
+        let image: CGImage = {
+            CVPixelBufferLockBaseAddress(source, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(source, .readOnly) }
+            let context = CGContext(data: CVPixelBufferGetBaseAddress(source), width: 1920, height: 1200,
+                                    bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(source),
+                                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                    bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+            return context.makeImage()!
+        }()
+        guard let marker = MusicPlayMarker(image: image, bounds: normalized),
+              MusicNoteDetector.sample(source, marker: marker)?.count == 6,
+              MusicNoteDetector.sample(makeMusicFrame(region: padded, blue: values, pauseRect: rect), marker: marker)?.count == 6,
+              MusicNoteDetector.sample(makeMusicFrame(region: full, blue: values), marker: marker)?.isEmpty == true else {
+            fatalError("千音雅集未正确区分演奏、透明留边和离开演奏页面")
+        }
+        print("千音雅集逐帧演奏界面校验通过")
+    }
+
     /// 按给定区域生成不透明游戏内容，缓冲区的其余位置保持透明。
-    private static func makeMusicFrame(region: CGRect, blue: [UInt8], centerNoise: [UInt8]? = nil) -> CVPixelBuffer {
+    private static func makeMusicFrame(region: CGRect, blue: [UInt8], centerNoise: [UInt8]? = nil,
+                                       pauseRect: CGRect? = nil) -> CVPixelBuffer {
         var buffer: CVPixelBuffer?
         let width = 1920
         let height = 1200
@@ -512,6 +548,22 @@ struct RecognitionBenchmark {
         for row in Int(region.minY)..<Int(region.maxY) {
             let firstPixel = base.advanced(by: row * bytesPerRow + Int(region.minX) * 4)
             firstPixel.initializeMemory(as: UInt8.self, repeating: 255, count: Int(region.width) * 4)
+        }
+        if let pauseRect {
+            let scaleX = region.width / 1920
+            let scaleY = region.height / 1200
+            let firstX = Int((region.minX + pauseRect.minX * scaleX).rounded())
+            let firstY = Int((region.minY + pauseRect.minY * scaleY).rounded())
+            let markerWidth = Int((pauseRect.width * scaleX).rounded())
+            let markerHeight = Int((pauseRect.height * scaleY).rounded())
+            for row in 0..<markerHeight {
+                for column in 0..<markerWidth {
+                    let isBar = (4..<28).contains(row * 32 / markerHeight) &&
+                        ((7..<12).contains(column * 32 / markerWidth) || (20..<25).contains(column * 32 / markerWidth))
+                    let pixel = base.advanced(by: (firstY + row) * bytesPerRow + (firstX + column) * 4)
+                    pixel.initializeMemory(as: UInt8.self, repeating: isBar ? 50 : 235, count: 3)
+                }
+            }
         }
         let positions = [(325.0, 1027.0), (582.0, 1027.0), (836.0, 1030.0), (1088.0, 1030.0), (1339.0, 1028.0), (1591.0, 1030.0)]
         for (index, (calibratedX, calibratedY)) in positions.enumerated() {

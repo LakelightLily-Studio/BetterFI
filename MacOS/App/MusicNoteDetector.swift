@@ -48,14 +48,14 @@ struct MusicNoteDetector {
 
             let leading = Self.isBandCovered(sample.leading, idle: idle.leading)
             let trailing = Self.isBandCovered(sample.trailing, idle: idle.trailing)
-            let crossed = trailing && !wasTrailing && leadingAt.map {
-                displayedAt > $0 && displayedAt - $0 <= .milliseconds(45)
-            } == true
-            leadingAt = leading ? displayedAt : nil
-            wasTrailing = trailing
             let pressBelow = min(MusicNoteDetector.idleBlue, idle.center - 7)
             let releaseAt = min(MusicNoteDetector.idleBlue + 3, idle.center - 2)
             let centerCovered = sample.center < pressBelow
+            let crossed = trailing && !wasTrailing && leadingAt.map {
+                displayedAt > $0 && displayedAt - $0 <= .milliseconds(45)
+            } == true && (sample.center < releaseAt || leading)
+            leadingAt = leading ? displayedAt : nil
+            wasTrailing = trailing
             let span = Self.isCovered(sample.leading[1], idle: idle.leading[1]) &&
                 Self.isCovered(sample.trailing[1], idle: idle.trailing[1])
             let longHead = centerCovered && Self.isCovered(sample.leading[2], idle: idle.leading[2]) &&
@@ -133,7 +133,7 @@ struct MusicNoteDetector {
     }
 
     /// 一次锁定帧缓冲就读取判定线及相邻两条采样带。
-    static func sample(_ buffer: CVPixelBuffer) -> [Sample]? {
+    static func sample(_ buffer: CVPixelBuffer, marker: MusicPlayMarker? = nil) -> [Sample]? {
         guard CVPixelBufferGetWidth(buffer) == width, CVPixelBufferGetHeight(buffer) == height,
               CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
               CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
@@ -142,6 +142,7 @@ struct MusicNoteDetector {
         let bytes = base.assumingMemoryBound(to: UInt8.self)
         let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
         guard let region = gameRegion(in: bytes, bytesPerRow: bytesPerRow) else { return nil }
+        if let marker, !marker.matches(bytes, stride: bytesPerRow, columns: region.columns, rows: region.rows) { return [] }
         let scaleX = Double(region.columns.count) / Double(width)
         let scaleY = Double(region.rows.count) / Double(height)
         let rows = bandOffsets * scaleY

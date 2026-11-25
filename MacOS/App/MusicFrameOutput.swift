@@ -22,8 +22,10 @@ final class MusicFrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, Sendab
     let frames: AsyncThrowingStream<Frame, any Error>
     private let continuation: AsyncThrowingStream<Frame, any Error>.Continuation
     private let state = OSAllocatedUnfairLock(initialState: State())
+    private let marker: MusicPlayMarker
 
-    override init() {
+    init(marker: MusicPlayMarker) {
+        self.marker = marker
         (frames, continuation) = AsyncThrowingStream.makeStream(bufferingPolicy: .bufferingNewest(2))
         super.init()
     }
@@ -67,7 +69,7 @@ final class MusicFrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, Sendab
             return
         }
         guard status == .complete || status == .started, let buffer = sampleBuffer.imageBuffer,
-              let samples = MusicNoteDetector.sample(buffer) else { return }
+              let samples = MusicNoteDetector.sample(buffer, marker: marker) else { return }
         let displayedAt = (metadata[.displayTime] as? UInt64).flatMap { ticks in
             let age = (CMClockGetTime(CMClockGetHostTimeClock()) - CMClockMakeHostTimeFromSystemUnits(ticks)).seconds
             return ticks > 0 && age.isFinite && age >= 0 ? ContinuousClock.now - .seconds(age) : nil

@@ -12,7 +12,7 @@ enum AutoMusicGameTask {
     private static let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "MusicGame")
 
     /// 并行识别结算界面，使演奏循环独立于低频界面检测。
-    static func run(in app: NSRunningApplication, window: PlayCoverGame.WindowSource,
+    static func run(in app: NSRunningApplication, window: PlayCoverGame.WindowSource, marker: MusicPlayMarker,
                     waitForResult: @escaping @MainActor (MusicFrameOutput) async throws -> Void,
                     reportArmed: () -> Void) async throws {
         let size = "\(Int(window.width.rounded())) × \(Int(window.height.rounded()))"
@@ -28,7 +28,7 @@ enum AutoMusicGameTask {
         configuration.queueDepth = 3
         configuration.showsCursor = false
         configuration.ignoreShadowsSingleWindow = true
-        let output = MusicFrameOutput()
+        let output = MusicFrameOutput(marker: marker)
         let stream = SCStream(filter: window.filter, configuration: configuration, delegate: output)
         try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: DispatchQueue(label: "BetterFI.MusicCapture", qos: .userInteractive))
         try await setCapture(stream, running: true)
@@ -81,6 +81,8 @@ enum AutoMusicGameTask {
             }
             down.flags = []
             up.flags = []
+            down.setIntegerValueField(.eventSourceUserData, value: PlayCoverGame.syntheticInputTag)
+            up.setIntegerValueField(.eventSourceUserData, value: PlayCoverGame.syntheticInputTag)
             return (down, up)
         }
         let started = ContinuousClock.now
@@ -91,6 +93,15 @@ enum AutoMusicGameTask {
         var lateFrames = 0
         var totalAge: Duration = .zero
         var postedKeys = 0
+        var missingMarkerFrames = 0
+        var armingSince = started
+
+        func releaseHeldKeys() {
+            for index in held.indices where held[index] {
+                release(events[index].up, in: app)
+                held[index] = false
+            }
+        }
 
         let watchdog = Task { @MainActor in
             while !Task.isCancelled, !output.isFinished {
@@ -99,7 +110,7 @@ enum AutoMusicGameTask {
                     output.finish(throwing: PlayCoverGame.failure("原神已失焦，自动演奏已停止。"))
                 } else if !output.isReceiving {
                     output.finish(throwing: PlayCoverGame.failure("持续未收到游戏画面，已停止自动演奏。"))
-                } else if !detector.isArmed, ContinuousClock.now - started >= .seconds(8) {
+                } else if !detector.isArmed, ContinuousClock.now - armingSince >= .seconds(8) {
                     let missing = detector.missingIdleLanes.map { "\(keyNames[$0])=\(brightest[$0])" }.joined(separator: "、")
                     output.finish(throwing: PlayCoverGame.failure("判定点就绪超时。未检测到空闲亮点的键及蓝色峰值：\(missing)。"))
                 }
@@ -107,7 +118,7 @@ enum AutoMusicGameTask {
         }
         defer {
             watchdog.cancel()
-            for index in held.indices where held[index] { release(events[index].up, in: app) }
+            releaseHeldKeys()
             let average = (totalAge / max(1, receivedFrames)).components
             let meanAge = average.seconds * 1000 + average.attoseconds / 1_000_000_000_000_000
             logger.notice("千音雅集处理了 \(receivedFrames) 帧，发送 \(postedKeys) 次按下事件，平均帧龄 \(meanAge) 毫秒，丢弃过期帧 \(lateFrames) 张。")
@@ -122,6 +133,16 @@ enum AutoMusicGameTask {
             let now = ContinuousClock.now
             let age = now - frame.displayedAt
             guard age < .milliseconds(70) else { lateFrames += 1; continue }
+            if frame.samples.isEmpty {
+                missingMarkerFrames += 1
+                if missingMarkerFrames == 2 {
+                    releaseHeldKeys()
+                    detector = MusicNoteDetector()
+                    armingSince = now
+                }
+                continue
+            }
+            missingMarkerFrames = 0
             receivedFrames += 1
             totalAge += age
             let wasArmed = detector.isArmed

@@ -131,7 +131,7 @@ enum MusicAlbumTask {
                     try await playSong(in: app, window: window, game: game, vision: vision) {
                         report("\(label)，演奏中…")
                     }
-                    let result = try await waitForScreen(game, vision, name: "返回列表按钮") { $0.results != nil }
+                    let (result, _) = try await waitForScreen(game, vision, name: "返回列表按钮") { $0.results != nil }
                     if let button = result.results { try await game.click(button.location) }
                     played += 1
                     try await Task.sleep(for: .milliseconds(650))
@@ -182,8 +182,13 @@ enum MusicAlbumTask {
 
     private static func playSong(in app: NSRunningApplication, window: PlayCoverGame.WindowSource,
                                  game: MapGameSession, vision: MusicGameVision, reportArmed: () -> Void) async throws {
-        _ = try await waitForScreen(game, vision, name: "乐曲演奏界面", timeout: .seconds(10)) { $0.playing }
-        try await AutoMusicGameTask.run(in: app, window: window, waitForResult: { output in
+        let (screen, image) = try await waitForScreen(game, vision, name: "乐曲演奏界面", timeout: .seconds(10)) {
+            $0.pause != nil
+        }
+        guard let pause = screen.pause, let marker = MusicPlayMarker(image: image, bounds: pause.rectangle) else {
+            throw PlayCoverGame.failure("无法定位千音雅集的演奏界面，已停止发键。")
+        }
+        try await AutoMusicGameTask.run(in: app, window: window, marker: marker, waitForResult: { output in
             let deadline = ContinuousClock.now + .seconds(600)
             var missingPlayingSince: ContinuousClock.Instant?
             while ContinuousClock.now < deadline {
@@ -202,11 +207,12 @@ enum MusicAlbumTask {
     /// 等待游戏响应和过场，超时后停止，避免向未确认的界面继续发输入。
     private static func waitForScreen(_ game: MapGameSession, _ vision: MusicGameVision, name: String,
                                       timeout: Duration = .seconds(5),
-                                      matches: (MusicGameVision.Screen) -> Bool) async throws -> MusicGameVision.Screen {
+                                      matches: (MusicGameVision.Screen) -> Bool) async throws -> (MusicGameVision.Screen, CGImage) {
         let deadline = ContinuousClock.now + timeout
         repeat {
-            let screen = try await vision.inspect(game.capture())
-            if matches(screen) { return screen }
+            let image = try await game.capture()
+            let screen = try await vision.inspect(image)
+            if matches(screen) { return (screen, image) }
             try await Task.sleep(for: .milliseconds(180))
         } while ContinuousClock.now < deadline
         throw PlayCoverGame.failure("未识别到\(name)，已停止自动千音雅集。")

@@ -34,6 +34,7 @@ final class AutoStoryTrigger {
     private let vision = AutoStoryVision()
     private let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "AutoStory")
     private var lastTalkRecognition: Bool?
+    private var loggedInput = false
     private var prepared = false
     private var nextCheck = ContinuousClock.now
     private var nextHangout = ContinuousClock.now
@@ -120,6 +121,12 @@ final class AutoStoryTrigger {
                 && Self.windowBounds(source.windowID, app: app) == bounds
         }
 
+        func logInput() {
+            guard !loggedInput else { return }
+            loggedInput = true
+            logger.notice("自动剧情已向前台原神发送输入。")
+        }
+
         @discardableResult
         func click(_ position: CGPoint, _ message: String) async throws -> Bool {
             guard valid() else { return false }
@@ -140,6 +147,7 @@ final class AutoStoryTrigger {
                 if PlayCoverGame.isForeground(app) { up.post(tap: .cghidEventTap) }
                 else if !app.isTerminated { up.postToPid(app.processIdentifier) }
             }
+            logInput()
             report("自动剧情：\(message)")
             try await Task.sleep(for: .milliseconds(32))
             return true
@@ -158,6 +166,7 @@ final class AutoStoryTrigger {
         func tap(_ code: Int, _ message: String) async throws -> Bool {
             guard valid() else { return false }
             try await PlayCoverGame.tap(code, in: app, holdDuration: .milliseconds(32))
+            logInput()
             report("自动剧情：\(message)")
             return true
         }
@@ -407,6 +416,7 @@ final class AutoStoryTrigger {
     func reset() {
         lastTalk = nil
         lastTalkRecognition = nil
+        loggedInput = false
         closePageSince = nil
         clearOption()
         pendingAdvance = nil

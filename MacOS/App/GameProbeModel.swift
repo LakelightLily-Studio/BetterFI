@@ -122,12 +122,16 @@ final class GameProbeModel {
     var canStartCapture: Bool { !captureStarted && operation == nil }
     var canStopTask: Bool { isBusy || maps.isRecording || storyActive }
     var gameWindowIsForeground: Bool {
-        guard operation == nil, !maps.isRecording, let target = captureConnection, target.window.isGame else { return false }
-        return PlayCoverGame.isForeground(target.app)
+        guard operation == nil, !maps.isRecording, realtimeTask != nil || captureStarted,
+              captureConnection?.window.isGame != false,
+              let app = realtimeApplication else { return false }
+        return PlayCoverGame.isForeground(app)
     }
 
     private var storyActive: Bool {
-        storyRunRequested && captureConnection?.window.isGame == true && storySettings.enabled(.enabled)
+        guard storySettings.enabled(.enabled) else { return false }
+        if let target = captureConnection { return storyRunRequested && target.window.isGame }
+        return storyRunRequested || isAutoPicking
     }
 
     /// 启动时在后台预热 Vision 中文模型，避免第一次识别等待模型加载。
@@ -203,7 +207,7 @@ final class GameProbeModel {
     func setStorySetting(_ key: AutoStorySettings.Key, value: String) {
         storySettings[key] = value
         if key == .enabled {
-            storyRunRequested = value == "true" && captureStarted
+            storyRunRequested = value == "true"
             if !storyActive, !isAutoPicking { realtimeTask?.cancel() }
             resumeRealtimeIfReady()
         }
@@ -382,8 +386,7 @@ final class GameProbeModel {
         var lastInput: ContinuousClock.Instant?
         var storyCaptureIssue: String?
 
-        func showStoryCaptureIssue(_ error: AutoStoryVision.UnsupportedFrameSize) {
-            let message = error.localizedDescription
+        func showStoryCaptureIssue(_ message: String) {
             if storyCaptureIssue != message {
                 storyCaptureIssue = message
                 storyLogger.notice("\(message, privacy: .public)")
@@ -404,23 +407,25 @@ final class GameProbeModel {
             }
 
             let preferredID = preferredGameWindowID
-            let requireSelectedWindow = storyActive
+            let runStory = storyActive
             let picking = isAutoPicking
             let pickKey = autoPickKey
             let isCurrent: @MainActor () -> Bool = {
                 !Task.isCancelled && PlayCoverGame.isForeground(app) && self.preferredGameWindowID == preferredID
-                    && self.autoPickKey == pickKey && self.storyActive == requireSelectedWindow
-                    && self.isAutoPicking == picking && (picking || requireSelectedWindow) && self.operation == nil
+                    && self.autoPickKey == pickKey && self.storyActive == runStory
+                    && self.isAutoPicking == picking && (picking || runStory) && self.operation == nil
             }
             do {
-                let sizeBeforeLookup = requireSelectedWindow ? preferredID.flatMap {
+                let cached = cachedGameCaptureSource(in: app)
+                let previousID = preferredID ?? cached?.windowID
+                let sizeBeforeLookup = runStory ? previousID.flatMap {
                     PlayCoverGame.windowSize($0, processID: app.processIdentifier)
                 } : nil
                 let source: PlayCoverGame.WindowSource?
-                if requireSelectedWindow {
+                if runStory {
                     // 台前调度的缩略窗会沿用同一个窗口 ID。每次回到前台都重新读取尺寸。
                     source = try await PlayCoverGame.findWindow(processID: app.processIdentifier, windowID: preferredID)
-                } else if let cached = cachedGameCaptureSource(in: app) {
+                } else if let cached {
                     source = cached
                 } else {
                     source = try await refreshGameCaptureSource(in: app)
@@ -430,14 +435,15 @@ final class GameProbeModel {
                 guard let source else { throw PlayCoverGame.CaptureUnavailable() }
 
                 let captureWindowSize: CGSize?
-                if requireSelectedWindow {
+                if runStory {
                     _ = try AutoStoryVision.recognitionSize(width: Int(source.width.rounded()), height: Int(source.height.rounded()))
-                    guard let size = sizeBeforeLookup,
-                          PlayCoverGame.windowSize(source.windowID, processID: app.processIdentifier) == size else {
+                    guard let size = PlayCoverGame.windowSize(source.windowID, processID: app.processIdentifier),
+                          previousID != source.windowID || sizeBeforeLookup == size else {
                         throw PlayCoverGame.CaptureUnavailable()
                     }
                     captureWindowSize = size
                     status = "自动剧情已就绪，等待识别对话。"
+                    storyLogger.notice("自动剧情已接入实时取帧，窗口 \(source.windowID)，与拾取共用 \(picking)。")
                 } else {
                     captureWindowSize = nil
                 }
@@ -452,7 +458,7 @@ final class GameProbeModel {
 
                 func consume(_ image: CGImage, at displayedAt: ContinuousClock.Instant, maxAge: Duration,
                              repeated: Bool, canConsume: @MainActor () -> Bool) async throws {
-                    if requireSelectedWindow {
+                    if runStory {
                         do {
                             if try await story.process(image, displayedAt: displayedAt, maxAge: maxAge, source: source,
                                                        app: app, windowSize: captureWindowSize,
@@ -465,12 +471,9 @@ final class GameProbeModel {
                                                                self.status = "自动剧情已就绪，等待识别对话。"
                                                            }
                                                        }) { return }
-                        } catch let error as AutoStoryVision.UnsupportedFrameSize {
-                            if canConsume() { showStoryCaptureIssue(error) }
-                            return
                         } catch {
                             try Task.checkCancellation()
-                            if canConsume() { status = error.localizedDescription }
+                            if canConsume() { showStoryCaptureIssue(error.localizedDescription) }
                             return
                         }
                     }
@@ -484,9 +487,9 @@ final class GameProbeModel {
                     try await PickFrameStream.run(source: source, isCurrent: isCurrent, sourceIsCurrent: sourceIsCurrent,
                                                   framesPerSecond: picking ? 60 : 20,
                                                   maximumSize: picking ? nil : CGSize(width: 1920, height: 1080),
-                                                  repeatIdleFrames: { requireSelectedWindow }) { frame, canConsume in
+                                                  repeatIdleFrames: { runStory }) { frame, canConsume in
                         try await consume(frame.image, at: frame.displayedAt,
-                                          maxAge: .milliseconds(requireSelectedWindow ? 200 : 150),
+                                          maxAge: .milliseconds(runStory ? 200 : 150),
                                           repeated: frame.repeated, canConsume: canConsume)
                     }
                 } catch is PickFrameStream.Unavailable {
@@ -504,7 +507,7 @@ final class GameProbeModel {
                     }
                 }
             } catch let error as AutoStoryVision.UnsupportedFrameSize {
-                showStoryCaptureIssue(error)
+                showStoryCaptureIssue(error.localizedDescription)
                 gameCaptureSource = nil
                 try await Task.sleep(for: .milliseconds(250))
             } catch let error as PickPromptRecognizer.UnsupportedFrameSize {

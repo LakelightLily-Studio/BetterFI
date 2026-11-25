@@ -144,7 +144,7 @@ final class AutoStoryShortcuts {
     }
 
     private func handle(_ shortcut: Shortcut) {
-        guard let model, model.gameWindowIsForeground, model.captureStarted,
+        guard let model, model.gameWindowIsForeground,
               let item = Item.allCases.first(where: { values[$0.rawValue]?.matches(shortcut) == true }) else { return }
         let enabled = !model.storySettings.enabled(item.setting)
         model.setStorySetting(item.setting, value: String(enabled))

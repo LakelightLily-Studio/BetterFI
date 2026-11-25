@@ -8,7 +8,7 @@ struct AutoStoryShortcutPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("快捷键设置").font(fluentFont()).fontWeight(.semibold)
-            Text("在截图器运行且原神位于前台时生效。")
+            Text("在截图器或实时触发运行、原神位于前台时生效。")
                 .foregroundStyle(theme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             VStack(spacing: 0) {

@@ -187,7 +187,8 @@ extension XamlControl {
         case "Secondary": appearance = page == "MusicPage" ? .standard : .navigation
         default: appearance = prominent ? .accent : node.name == "HyperlinkButton" ? .navigation : .standard
         }
-        let insets = options["Padding"].map(resources.insets)
+        let insets = options["Padding"].map(resources.insets) ??
+            (page == "MusicPage" && node.name == "ComboBox" ? EdgeInsets(top: 5, leading: 8, bottom: 6, trailing: 8) : nil)
         return FluentButtonStyle(appearance: appearance, insets: insets,
                                  radius: resources.number(options["CornerRadius"]),
                                  minWidth: resources.number(options["MinWidth"]),
@@ -292,7 +293,9 @@ extension XamlControl {
         let selection = presentation.raw(options["SelectedItem"] ?? options["SelectedValue"] ?? options["Text"])
         let index = Int(presentation.raw(options["SelectedIndex"]) ?? "") ?? 0
         let label = selection ?? (list.indices.contains(index) ? presentation.text(list[index]) : "")
-        if selectedBinding == "Config.AutoPickConfig.PickKey" {
+        if page == "MusicPage" {
+            musicCombo(options, list: list)
+        } else if selectedBinding == "Config.AutoPickConfig.PickKey" {
             FluentKeyPicker(keys: GameProbeModel.autoPickKeys, selection: session.model.autoPickKey) { key in
                 session.model.setAutoPickKey(key)
             }
@@ -311,6 +314,41 @@ extension XamlControl {
             .buttonStyle(FluentButtonStyle(insets: EdgeInsets()))
             .disabled(true)
             .help("未移植")
+        }
+    }
+
+    /// 自动演奏页沿用原版下拉框宽度和浮层，只接入当前可见的选择状态。
+    @ViewBuilder private func musicCombo(_ options: [String: String], list: [XamlElement]) -> some View {
+        let style = buttonStyle(options)
+        let source = XamlElement.binding(options["ItemsSource"])
+        let help = presentation.raw(options["ToolTip"]) ?? ""
+        if source == "ViewModel.FormatFilters" {
+            FluentComboBox(title: "格式筛选", options: ["全部格式"],
+                           selection: session.musicFormatFilter, placeholder: "全部格式", style: style) {
+                session.musicFormatFilter = $0
+            }
+            .help(help)
+        } else if source == "ViewModel.InstrumentFilters" {
+            FluentComboBox(title: "乐器筛选", options: ["全部乐器"],
+                           selection: session.musicInstrumentFilter, placeholder: "全部乐器", style: style) {
+                session.musicInstrumentFilter = $0
+            }
+            .help(help)
+        } else if source == "ViewModel.MusicFolderHistory" {
+            FluentComboBox(title: "历史目录", options: [], selection: "",
+                           emptyText: "暂无历史目录", style: style) { _ in }
+                .help(help)
+        } else {
+            let labels = list.map(presentation.text)
+            let selectedIndex = session.musicGuidedPlayMode ? 1 : 0
+            let selected = labels.indices.contains(selectedIndex) ? labels[selectedIndex] : "自动演奏"
+            FluentComboBox(title: "演奏方式", options: labels, selection: selected,
+                           placeholder: "自动演奏", style: style) { label in
+                if let index = labels.firstIndex(of: label) {
+                    session.musicGuidedPlayMode = index == 1
+                }
+            }
+            .help(help)
         }
     }
 

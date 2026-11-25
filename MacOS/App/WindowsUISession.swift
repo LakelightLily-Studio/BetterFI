@@ -57,6 +57,25 @@ final class WindowsUISession {
     private var tabChoices: [String: Int] = [:]
     private var pickDraft = PickDraft()
     private var pickRuleMode: PickNameFilter.Mode?
+    /// 自动演奏页当前选择的演奏方式：false 为自动演奏，true 为引导式跟弹。
+    var musicGuidedPlayMode = false
+    /// 当前曲名搜索文本。
+    var musicSearchText = ""
+    /// 当前格式筛选值。
+    var musicFormatFilter = "全部格式"
+    /// 当前乐器筛选值。
+    var musicInstrumentFilter = "全部乐器"
+    /// 输入方式与播放模式只驱动界面状态，曲库和播放后端尚未接入。
+    var musicUsesBackgroundInput = true
+    private var musicPlaybackModeIndex = 0
+
+    private var musicPlaybackMode: (symbol: String, name: String) {
+        switch musicPlaybackModeIndex {
+        case 1: return ("ArrowRepeatAll24", "单曲循环")
+        case 2: return ("ArrowShuffle24", "随机播放")
+        default: return ("ArrowWrap20", "顺序播放")
+        }
+    }
 
     init(model: GameProbeModel, openCapturePicker: @escaping (CaptureWindowPicker.Purpose) -> Void,
          openPickRules: @escaping (PickNameFilter.Mode) -> Void = { _ in }) {
@@ -75,6 +94,9 @@ final class WindowsUISession {
 
     func value(_ binding: String?, page: String) -> String? {
         guard let binding else { return nil }
+        if page == "MusicPage", let value = musicValue(binding) {
+            return value
+        }
         switch binding {
         case "IsTriggerButtonChecked", "TaskDispatcherEnabled": return String(model.captureStarted)
         case "CanManuallyAttachCapture": return String(!model.captureStarted && !model.isBusy)
@@ -121,6 +143,8 @@ final class WindowsUISession {
 
     func textBinding(_ path: String?) -> Binding<String>? {
         switch path {
+        case "ViewModel.SearchText":
+            return Binding(get: { self.musicSearchText }, set: { self.musicSearchText = $0 })
         case "PickText": return Binding(get: { self.pickDraft.pick }, set: { self.pickDraft.pick = $0 })
         case "DoNotPickText": return Binding(get: { self.pickDraft.exclude }, set: { self.pickDraft.exclude = $0 })
         case "FuzzyDoNotPickText": return Binding(get: { self.pickDraft.fuzzy }, set: { self.pickDraft.fuzzy = $0 })
@@ -130,6 +154,8 @@ final class WindowsUISession {
 
     func toggleBinding(_ path: String?) -> Binding<Bool>? {
         switch path {
+        case "ViewModel.UseBackgroundInput":
+            return Binding(get: { self.musicUsesBackgroundInput }, set: { self.musicUsesBackgroundInput = $0 })
         case "Config.GenshinStartConfig.LinkedStartEnabled":
             return Binding(get: { self.model.linkedStartEnabled }, set: { self.model.linkedStartEnabled = $0 })
         case "Config.AutoPickConfig.Enabled":
@@ -142,8 +168,14 @@ final class WindowsUISession {
 
     func action(_ name: String?, page: String) -> (() -> Void)? {
         guard let name else { return nil }
-        if let url = Self.documentation[name] { return { NSWorkspace.shared.open(url) } }
-        switch name {
+        let command = page == "MusicPage" && name.hasPrefix("ViewModel.")
+            ? String(name.dropFirst("ViewModel.".count))
+            : name
+        if let url = Self.documentation[command] { return { NSWorkspace.shared.open(url) } }
+        if page == "MusicPage", let action = musicAction(command) {
+            return action
+        }
+        switch command {
         case "StartTriggerCommand" where !model.isBusy:
             return model.startCapture
         case "StopTriggerCommand":
@@ -296,6 +328,55 @@ final class WindowsUISession {
             $0.pathExtension.lowercased() == "json" &&
                 (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
         }.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+    }
+
+    /// 自动演奏页的界面状态。曲库扫描和播放后端尚未接入。
+    private func musicValue(_ binding: String) -> String? {
+        switch binding {
+        case "ViewModel.MusicFolderDisplayText": return "尚未选择曲谱目录"
+        case "ViewModel.SelectedFormatFilter": return musicFormatFilter
+        case "ViewModel.SelectedInstrumentFilter": return musicInstrumentFilter
+        case "ViewModel.HasMusicItems": return "false"
+        case "ViewModel.IsRefreshing": return "false"
+        case "ViewModel.LibraryStatusText": return "尚未选择有效的曲谱目录"
+        case "ViewModel.CurrentPositionMilliseconds": return "0"
+        case "ViewModel.TotalDurationMilliseconds": return "1"
+        case "ViewModel.CurrentTimeText": return "00:00"
+        case "ViewModel.TotalTimeText": return "00:00"
+        case "ViewModel.CurrentTrackName": return "未播放"
+        case "ViewModel.PlayPauseSymbol": return "Play24"
+        case "ViewModel.PlaybackModeSymbol": return musicPlaybackMode.symbol
+        case "ViewModel.PlaybackModeToolTip": return "播放模式：\(musicPlaybackMode.name)（点击切换）"
+        case "ViewModel.IsGuidedPlayMode": return String(musicGuidedPlayMode)
+        case "ViewModel.IsGuidedPlaying": return "false"
+        case "ViewModel.GuidedStatusText": return ""
+        case "ViewModel.IsPlaying": return "false"
+        case "ViewModel.IsPaused": return "false"
+        case "ViewModel.InputModeDisplayText": return musicUsesBackgroundInput ? "后台" : "前台"
+        case "ViewModel.InputModeToolTip":
+            return musicUsesBackgroundInput
+                ? "已选后台输入。曲库播放尚未移植。"
+                : "已选前台输入。曲库播放尚未移植。"
+        case "ViewModel.UseBackgroundInput": return String(musicUsesBackgroundInput)
+        default: return nil
+        }
+    }
+
+    /// 让自动演奏页保持原版可用外观；未接入的入口通过 Toast 说明状态。
+    private func musicAction(_ name: String) -> (() -> Void)? {
+        switch name {
+        case "CyclePlaybackModeCommand":
+            return {
+                self.musicPlaybackModeIndex = (self.musicPlaybackModeIndex + 1) % 3
+            }
+        case "ChooseFolderCommand", "OpenFolderCommand", "DeleteMusicFolderCommand",
+             "OpenSettingsCommand", "SelectMusicFolderCommand", "RefreshCommand",
+             "PlaySelectedCommand", "PreviousCommand", "PlayPauseCommand", "NextCommand",
+             "StopCommand", "BeginSeekCommand", "SeekCommand":
+            return { self.model.presentMessage("自动演奏曲库功能尚未移植。") }
+        default:
+            return nil
+        }
     }
 
     func openRoute(_ file: URL) {

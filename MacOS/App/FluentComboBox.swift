@@ -1,0 +1,115 @@
+import SwiftUI
+
+/// Fluent 单选下拉框，菜单在窗口级弹出层中显示，避免被卡片裁剪。
+struct FluentComboBox: View {
+    let title: String
+    let options: [String]
+    let selection: String
+    var placeholder = ""
+    var emptyText = "暂无选项"
+    let style: FluentButtonStyle
+    let select: (String) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var open = false
+    @State private var source = FluentPopupSource()
+
+    private var theme: FluentTheme { FluentTheme(dark: colorScheme == .dark) }
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 0) {
+                Text(selection.isEmpty ? placeholder : selection)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 8)
+                FluentIcon(symbol: "ChevronDown24", size: 11)
+                    .foregroundStyle(theme.secondary)
+                    .padding(.leading, 8)
+                    .rotationEffect(.degrees(open ? 180 : 0))
+                    .animation(reduceMotion ? nil : .linear(duration: 0.167), value: open)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(style)
+        .accessibilityLabel(title)
+        .accessibilityValue(selection.isEmpty ? placeholder : selection)
+        .accessibilityHint("展开选项")
+        .background {
+            FluentPopupSourceProbe(source: source)
+        }
+        .onDisappear {
+            if open { FluentPopupCenter.shared.close() }
+        }
+    }
+
+    private var menu: some View {
+        VStack(spacing: 0) {
+            if options.isEmpty {
+                Text(emptyText)
+                    .font(fluentFont())
+                    .foregroundStyle(theme.tertiary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, minHeight: 33, alignment: .leading)
+            } else {
+                ForEach(options, id: \.self) { option in
+                    Button {
+                        select(option)
+                        FluentPopupCenter.shared.close()
+                    } label: {
+                        HStack(spacing: 8) {
+                            if option == selection {
+                                RoundedRectangle(cornerRadius: 2)
+                                    .fill(theme.accent)
+                                    .frame(width: 3, height: 16)
+                            }
+                            Text(option)
+                                .lineLimit(1)
+                            Spacer(minLength: 20)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(height: 33)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(FluentButtonStyle(appearance: .navigation))
+                    .padding(.horizontal, 6)
+                    .padding(.top, 4)
+                }
+            }
+        }
+        .padding(.top, 4)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.flyout, in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(theme.flyoutStroke, lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .shadow(color: .black.opacity(0.135), radius: 10, y: 5)
+    }
+
+    private func toggle() {
+        if open {
+            FluentPopupCenter.shared.close()
+            return
+        }
+        guard let frame = source.frame else { return }
+        let width = max(132, frame.width)
+        open = true
+        FluentPopupCenter.shared.present(
+            anchor: CGPoint(x: frame.minX, y: frame.minY - 1),
+            sourceRect: frame,
+            width: width,
+            estimatedWidth: width,
+            estimatedHeight: max(42, CGFloat(options.count) * 37 + 10),
+            onClose: { open = false }
+        ) {
+            menu
+        }
+    }
+}

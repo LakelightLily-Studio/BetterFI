@@ -538,6 +538,11 @@ final class GameProbeModel {
 
     func dismissToast() { toast = nil }
 
+    /// 向主窗口展示简短提示，供仅完成界面、尚未接入后端能力的入口反馈状态。
+    func presentMessage(_ message: String) {
+        showToast(message)
+    }
+
     /// 手动选窗按窗口 ID 验证并连接，即使自动找窗未通过尺寸或应用匹配也可使用。
     func startCapture(in target: PlayCoverGame.WindowTarget) async throws {
         try requireScreenAccess()

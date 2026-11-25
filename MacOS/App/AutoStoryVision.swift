@@ -159,6 +159,8 @@ actor AutoStoryVision {
                 let left = box.rect.midX < bounds.midX
                 let start = left ? bounds.width * 0.02 : box.rect.maxX
                 let end = left ? box.rect.minX : bounds.width * 0.98
+                // 原版要求选项外侧有足够的文字空间，排除靠边的误匹配。
+                guard end - start >= bounds.width / 8 else { continue }
                 area = CGRect(x: start, y: box.rect.minY - box.rect.height * 0.67,
                               width: max(0, end - start), height: box.rect.height * 2.34)
             } else {
@@ -178,7 +180,10 @@ actor AutoStoryVision {
         for (item, text) in zip(pending, text) {
             updated[item.box] = TextCache(pixels: item.pixels, text: text)
         }
-        return boxes.map { Option(box: $0, text: updated[$0]?.text ?? "", orange: $0.orange) }
+        return boxes.compactMap { box in
+            if hangout, updated[box] == nil { return nil }
+            return Option(box: box, text: updated[box]?.text ?? "", orange: box.orange)
+        }
     }
 
     private func readLines(_ crops: [CGImage]) throws -> [String] {

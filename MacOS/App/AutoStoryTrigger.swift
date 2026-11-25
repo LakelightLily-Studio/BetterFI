@@ -287,26 +287,26 @@ final class AutoStoryTrigger {
 
             if settings.enabled(.hangout), !observation.hangout.isEmpty {
                 pendingAdvance = nil
+                guard now >= hangoutCoolingUntil else { return true }
                 let options = try await vision.options(in: frame, hangout: true)
                 guard valid(), settings.enabled(.hangout), let chosen = chooseHangout(from: options) else { return true }
                 let delay = settings.duration(.hangoutDelay)
                 let target = Target(box: chosen.box, text: chosen.text)
                 let voiceReady = canChoose(target, now: now, fallbackDelay: .zero)
-                if delay > .zero {
-                    if pendingHangout?.target != target { pendingHangout = (target, now) }
-                    guard let pendingHangout, now - pendingHangout.since >= delay else { return true }
-                }
-                guard voiceReady else { return true }
+                // 即使固定延迟为零，等待语音期间也要逐帧复查同一个分支。
+                if pendingHangout?.target != target { pendingHangout = (target, now) }
+                guard let pendingHangout, now - pendingHangout.since >= delay, voiceReady else { return true }
                 if try await click(frame.point(chosen.box), "邀约 · \(chosen.text.isEmpty ? "选择分支" : chosen.text)") {
-                    pendingHangout = nil
+                    self.pendingHangout = nil
                     clearOption()
+                    logger.notice("自动邀约已选择分支，关键词匹配角色：\(self.settings[.character], privacy: .public)。")
                     hangoutCoolingUntil = .now + .milliseconds(1200)
                 }
                 return true
             }
             pendingHangout = nil
             clearOption()
-            if let skip = observation.skip, canSkipHangout,
+            if let skip = observation.skip, canSkipHangout, now >= hangoutCoolingUntil,
                try await click(frame.point(skip), "跳过邀约已读剧情") {
                 hangoutCoolingUntil = .now + .milliseconds(1200)
                 return true
@@ -327,7 +327,7 @@ final class AutoStoryTrigger {
         clearOption()
         pendingAdvance = nil
         pendingHangout = nil
-        if let skip = observation.skip, canSkipHangout,
+        if let skip = observation.skip, canSkipHangout, now >= hangoutCoolingUntil,
            try await click(frame.point(skip), "跳过邀约已读剧情") {
             hangoutCoolingUntil = .now + .milliseconds(1200)
             return true

@@ -60,6 +60,11 @@ final class AutoStorySettings {
     let catalog = AutoStoryRules()
     var choice: Choice { Choice(rawValue: self[.choice]) ?? .first }
     var endings: [String] { catalog.endings(for: self[.character]) }
+
+    init() {
+        // 旧配置可能保留了已移除的结局。让下拉框和运行逻辑使用同一个有效分支。
+        if !endings.contains(self[.ending]) { self[.ending] = endings.first ?? "" }
+    }
     var customRules: [String] {
         guard enabled(.custom) else { return [] }
         return self[.priorities].split(whereSeparator: { "\r\n;；".contains($0) })

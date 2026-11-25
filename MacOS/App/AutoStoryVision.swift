@@ -44,6 +44,25 @@ struct AutoStoryObservation: Decodable, Sendable {
 
 /// 将窗口内容缩放到原版识图尺寸，并在图标指示的选项区域运行 Vision。
 actor AutoStoryVision {
+    /// 同一套尺寸约束用于开流前的窗口和裁剪后的实际内容。
+    struct UnsupportedFrameSize: LocalizedError {
+        let width: Int
+        let height: Int
+
+        var errorDescription: String? {
+            "自动剧情等待可识别画面（当前 \(width) × \(height) 像素，至少需要 800 × 450）。请还原或放大原神窗口。"
+        }
+    }
+
+    nonisolated static func recognitionSize(width: Int, height: Int) throws -> CGSize {
+        let scale = min(1, 1080 / Double(height), 1920 / Double(width))
+        let size = CGSize(width: (Double(width) * scale).rounded(), height: (Double(height) * scale).rounded())
+        guard size.width >= 800, size.height >= 450 else {
+            throw UnsupportedFrameSize(width: width, height: height)
+        }
+        return size
+    }
+
     struct Checks: OptionSet, Sendable {
         let rawValue: UInt8
         static let popups = Self(rawValue: 1)
@@ -96,10 +115,9 @@ actor AutoStoryVision {
         try Task.checkCancellation()
         let cropped = MapCaptureContent.crop(source)
         let image = cropped.image
-        let scale = min(1, 1080 / Double(image.height), 1920 / Double(image.width))
-        let width = Int((Double(image.width) * scale).rounded())
-        let height = Int((Double(image.height) * scale).rounded())
-        guard width >= 800, height >= 450 else { return nil }
+        let size = try Self.recognitionSize(width: image.width, height: image.height)
+        let width = Int(size.width)
+        let height = Int(size.height)
         let headerSize = 12
         var message = Data(count: headerSize + width * height * 4)
         let encoded = message.withUnsafeMutableBytes { buffer -> Bool in
@@ -118,7 +136,7 @@ actor AutoStoryVision {
         guard encoded else { return nil }
         let reply = try await process.request(AutoStoryObservation.self, payload: message)
         if reply.options.isEmpty && reply.hangout.isEmpty { textCache.removeAll() }
-        return Frame(observation: reply, image: image, size: CGSize(width: width, height: height), content: cropped.rectangle)
+        return Frame(observation: reply, image: image, size: size, content: cropped.rectangle)
     }
 
     /// 把变动的选项文字排在同一张小图上，只提交一次 OCR。

@@ -18,7 +18,7 @@ enum PickFrameStream {
 
     /// 前台窗口变化或流停止时结束等待，并在任务退出前归还捕获资源。
     static func run(source: PlayCoverGame.WindowSource, isCurrent: @escaping @MainActor () -> Bool,
-                    framesPerSecond: Int32 = 60, maximumSize: CGSize? = nil,
+                    sourceIsCurrent: @escaping @MainActor () -> Bool = { true }, framesPerSecond: Int32 = 60, maximumSize: CGSize? = nil,
                     repeatIdleFrames: @escaping @MainActor () -> Bool = { false },
                     consume: @MainActor (Frame, @MainActor () -> Bool) async throws -> Void) async throws {
         let output = Output()
@@ -48,7 +48,7 @@ enum PickFrameStream {
 
         // 静止画面只会收到 idle。监视流状态和焦点，画面到达时直接唤醒识别。
         let monitor = Task { @MainActor in
-            while isCurrent() && output.isReceiving {
+            while isCurrent() && sourceIsCurrent() && output.isReceiving {
                 if repeatIdleFrames() { output.repeatIdleFrame() }
                 do { try await Task.sleep(for: .milliseconds(100)) }
                 catch { return }
@@ -72,7 +72,7 @@ enum PickFrameStream {
         output.finish()
         try? await setCapture(stream, running: false)
         try Task.checkCancellation()
-        if isCurrent() {
+        if isCurrent(), sourceIsCurrent() {
             logger.notice("持续取帧中断，暂时回退到单次截图。")
             throw Unavailable()
         }

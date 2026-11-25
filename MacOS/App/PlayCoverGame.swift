@@ -200,6 +200,17 @@ enum PlayCoverGame {
         }
     }
 
+    /// 读取指定窗口当前的逻辑尺寸。台前调度缩放窗口时，旧捕获过滤器仍可能保留原来的尺寸。
+    static func windowSize(_ id: CGWindowID, processID: pid_t) -> CGSize? {
+        guard let windows = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
+              let info = windows.first(where: { $0[kCGWindowNumber as String] as? CGWindowID == id }),
+              info[kCGWindowOwnerPID as String] as? pid_t == processID,
+              let raw = info[kCGWindowBounds as String] as? NSDictionary,
+              let bounds = CGRect(dictionaryRepresentation: raw as CFDictionary),
+              !bounds.isEmpty else { return nil }
+        return bounds.size
+    }
+
     private static func isGameTitle(_ title: String) -> Bool {
         title == "原神" || title.localizedCaseInsensitiveCompare("Genshin Impact") == .orderedSame
     }

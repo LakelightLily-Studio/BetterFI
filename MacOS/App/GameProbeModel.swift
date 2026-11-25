@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import Observation
+import os
 import UniformTypeIdentifiers
 
 /// 管理截图、独立任务和共用取帧的前台实时触发器。
@@ -377,13 +378,26 @@ final class GameProbeModel {
     }
 
     private func runRealtime(in app: NSRunningApplication, story: AutoStoryTrigger) async throws {
+        let storyLogger = Logger(subsystem: "io.bettergi.mac.prototype", category: "AutoStory")
         var lastInput: ContinuousClock.Instant?
+        var storyCaptureIssue: String?
+
+        func showStoryCaptureIssue(_ error: AutoStoryVision.UnsupportedFrameSize) {
+            let message = error.localizedDescription
+            if storyCaptureIssue != message {
+                storyCaptureIssue = message
+                storyLogger.notice("\(message, privacy: .public)")
+            }
+            if status != message { status = message }
+        }
+
         while !app.isTerminated, isAutoPicking || storyActive {
             try Task.checkCancellation()
             if storyActive { await story.prepare() }
             guard PlayCoverGame.isForeground(app) else {
                 story.reset()
-                let message = storyActive ? "实时触发已暂停，切回原神后继续。" : "自动拾取已暂停，切回原神后继续。"
+                let message = storyActive ? (storyCaptureIssue ?? "实时触发已暂停，切回原神后继续。")
+                    : "自动拾取已暂停，切回原神后继续。"
                 if status != message { status = message }
                 try await Task.sleep(for: .milliseconds(50))
                 continue
@@ -399,29 +413,61 @@ final class GameProbeModel {
                     && self.isAutoPicking == picking && (picking || requireSelectedWindow) && self.operation == nil
             }
             do {
-                var source = cachedGameCaptureSource(in: app)
-                if source == nil || (requireSelectedWindow && source?.windowID != preferredID) {
-                    if requireSelectedWindow {
-                        source = try await PlayCoverGame.findWindow(processID: app.processIdentifier, windowID: preferredID)
-                    } else {
-                        source = try await refreshGameCaptureSource(in: app)
-                    }
+                let sizeBeforeLookup = requireSelectedWindow ? preferredID.flatMap {
+                    PlayCoverGame.windowSize($0, processID: app.processIdentifier)
+                } : nil
+                let source: PlayCoverGame.WindowSource?
+                if requireSelectedWindow {
+                    // 台前调度的缩略窗会沿用同一个窗口 ID。每次回到前台都重新读取尺寸。
+                    source = try await PlayCoverGame.findWindow(processID: app.processIdentifier, windowID: preferredID)
+                } else if let cached = cachedGameCaptureSource(in: app) {
+                    source = cached
+                } else {
+                    source = try await refreshGameCaptureSource(in: app)
                 }
                 try Task.checkCancellation()
                 guard isCurrent() else { continue }
                 guard let source else { throw PlayCoverGame.CaptureUnavailable() }
+
+                let captureWindowSize: CGSize?
+                if requireSelectedWindow {
+                    _ = try AutoStoryVision.recognitionSize(width: Int(source.width.rounded()), height: Int(source.height.rounded()))
+                    guard let size = sizeBeforeLookup,
+                          PlayCoverGame.windowSize(source.windowID, processID: app.processIdentifier) == size else {
+                        throw PlayCoverGame.CaptureUnavailable()
+                    }
+                    captureWindowSize = size
+                    status = "自动剧情已就绪，等待识别对话。"
+                } else {
+                    captureWindowSize = nil
+                }
                 gameCaptureSource = (source, preferredID)
                 updateStoryAudio()
+
+                // 这里只在取帧监视和单帧回退时检查，拾取的每帧处理仍走原有热路径。
+                let sourceIsCurrent: @MainActor () -> Bool = {
+                    guard let captureWindowSize else { return true }
+                    return PlayCoverGame.windowSize(source.windowID, processID: app.processIdentifier) == captureWindowSize
+                }
 
                 func consume(_ image: CGImage, at displayedAt: ContinuousClock.Instant, maxAge: Duration,
                              repeated: Bool, canConsume: @MainActor () -> Bool) async throws {
                     if requireSelectedWindow {
                         do {
                             if try await story.process(image, displayedAt: displayedAt, maxAge: maxAge, source: source,
-                                                       app: app, key: pickKey, keyCode: autoPickKeyCode,
+                                                       app: app, windowSize: captureWindowSize,
+                                                       key: pickKey, keyCode: autoPickKeyCode,
                                                        isCurrent: canConsume, report: { message in
                                                            if self.status != message { self.status = message }
+                                                       }, receivedFrame: {
+                                                           if storyCaptureIssue != nil {
+                                                               storyCaptureIssue = nil
+                                                               self.status = "自动剧情已就绪，等待识别对话。"
+                                                           }
                                                        }) { return }
+                        } catch let error as AutoStoryVision.UnsupportedFrameSize {
+                            if canConsume() { showStoryCaptureIssue(error) }
+                            return
                         } catch {
                             try Task.checkCancellation()
                             if canConsume() { status = error.localizedDescription }
@@ -435,7 +481,8 @@ final class GameProbeModel {
                 }
 
                 do {
-                    try await PickFrameStream.run(source: source, isCurrent: isCurrent, framesPerSecond: picking ? 60 : 20,
+                    try await PickFrameStream.run(source: source, isCurrent: isCurrent, sourceIsCurrent: sourceIsCurrent,
+                                                  framesPerSecond: picking ? 60 : 20,
                                                   maximumSize: picking ? nil : CGSize(width: 1920, height: 1080),
                                                   repeatIdleFrames: { requireSelectedWindow }) { frame, canConsume in
                         try await consume(frame.image, at: frame.displayedAt,
@@ -444,17 +491,22 @@ final class GameProbeModel {
                     }
                 } catch is PickFrameStream.Unavailable {
                     let deadline = ContinuousClock.now + .seconds(2)
-                    while isCurrent(), ContinuousClock.now < deadline {
+                    while isCurrent(), sourceIsCurrent(), ContinuousClock.now < deadline {
                         let started = ContinuousClock.now
                         let image = try await PlayCoverGame.capture(source: source)
                         let previous = lastInput
-                        try await consume(image, at: started, maxAge: .milliseconds(750), repeated: false, canConsume: isCurrent)
+                        try await consume(image, at: started, maxAge: .milliseconds(750), repeated: false,
+                                          canConsume: { isCurrent() && sourceIsCurrent() })
                         let remaining = previous == lastInput ? .milliseconds(triggerInterval) - (ContinuousClock.now - started)
                             : .milliseconds(10)
                         let wait = min(remaining, deadline - ContinuousClock.now)
                         if wait > .zero { try await Task.sleep(for: wait) }
                     }
                 }
+            } catch let error as AutoStoryVision.UnsupportedFrameSize {
+                showStoryCaptureIssue(error)
+                gameCaptureSource = nil
+                try await Task.sleep(for: .milliseconds(250))
             } catch let error as PickPromptRecognizer.UnsupportedFrameSize {
                 status = "\(error.localizedDescription) 正在重新查找原神窗口。"
                 try await Task.sleep(for: .milliseconds(100))

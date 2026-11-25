@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import CoreGraphics
+import os
 
 /// 对话选择、延迟与连续任务共用一条状态机，每次动作使用当前帧的识别结果。
 @MainActor
@@ -31,6 +32,8 @@ final class AutoStoryTrigger {
     private let settings: AutoStorySettings
     private let audio: AutoStoryAudio
     private let vision = AutoStoryVision()
+    private let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "AutoStory")
+    private var lastTalkRecognition: Bool?
     private var prepared = false
     private var nextCheck = ContinuousClock.now
     private var nextHangout = ContinuousClock.now
@@ -60,12 +63,15 @@ final class AutoStoryTrigger {
 
     /// 返回剧情是否占有画面，避免拾取把对话交互键当作地面拾取。
     func process(_ image: CGImage, displayedAt: ContinuousClock.Instant, maxAge: Duration,
-                 source: PlayCoverGame.WindowSource, app: NSRunningApplication, key: String, keyCode: Int,
-                 isCurrent: @MainActor () -> Bool, report: (String) -> Void) async throws -> Bool {
+                 source: PlayCoverGame.WindowSource, app: NSRunningApplication, windowSize: CGSize?,
+                 key: String, keyCode: Int,
+                 isCurrent: @MainActor () -> Bool, report: (String) -> Void,
+                 receivedFrame: () -> Void) async throws -> Bool {
         let now = ContinuousClock.now
         guard now >= nextCheck else { return handlesScreen }
         guard isCurrent(), now - displayedAt <= maxAge,
-              let bounds = Self.windowBounds(source.windowID, app: app) else { return true }
+              let bounds = Self.windowBounds(source.windowID, app: app),
+              bounds.size == windowSize else { return true }
         nextCheck = now + .milliseconds(200)
         if followUp != nil, now >= followUpExpires || followUpBounds != bounds { followUp = nil }
         if followUp != nil, now < earliestAction { return true }
@@ -94,7 +100,12 @@ final class AutoStoryTrigger {
         }
         try Task.checkCancellation()
         guard valid() else { return true }
+        receivedFrame()
         let observation = frame.observation
+        if lastTalkRecognition != observation.talk {
+            lastTalkRecognition = observation.talk
+            logger.notice("剧情画面 \(image.width) × \(image.height)，对话标识 \(observation.talk)，普通选项 \(observation.options.count)。")
+        }
         if checks.contains(.hangout), observation.options.isEmpty, !observation.interaction, observation.exclamation == nil {
             nextHangout = now + .milliseconds(1200)
         }
@@ -395,6 +406,7 @@ final class AutoStoryTrigger {
     /// 失焦、停用或更换目标时放弃尚未完成的画面操作。
     func reset() {
         lastTalk = nil
+        lastTalkRecognition = nil
         closePageSince = nil
         clearOption()
         pendingAdvance = nil

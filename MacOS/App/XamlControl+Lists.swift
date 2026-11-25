@@ -15,7 +15,7 @@ extension XamlControl {
         let definitions = node.property("View")?.content.first?.content ??
             node.property("Columns")?.content.first?.content ?? []
         let columns = definitions.filter { ["GridViewColumn", "DataGridTextColumn", "DataGridTemplateColumn"].contains($0.name) }
-        VStack(alignment: .leading, spacing: 0) {
+        return VStack(alignment: .leading, spacing: 0) {
             if !columns.isEmpty {
                 collectionHeader(columns, source: source)
             }

@@ -605,6 +605,7 @@ final class GameProbeModel {
             return
         }
         hasGame = true
+        updateStoryAudio()
         if realtimeTask != nil, cachedGameCaptureSource(in: app) != nil {
             gameAvailability = .ready
         } else {
@@ -616,7 +617,6 @@ final class GameProbeModel {
                 gameAvailability = .windowUnavailable
             }
         }
-        updateStoryAudio()
         resumeRealtimeIfReady()
     }
 
@@ -639,12 +639,8 @@ final class GameProbeModel {
         let diagnostics = storySettings.enabled(.diagnostics)
         let waiting = storyActive && operation == nil && storySettings.enabled(.waitForVoice)
             && storySettings.duration(.voiceTimeout) > .zero
-        let selected = realtimeApplication.flatMap { cachedGameCaptureSource(in: $0) }
-        let source = selected.flatMap { source in
-            source.target.isGame && (preferredGameWindowID == nil || source.windowID == preferredGameWindowID)
-                ? source : nil
-        }
-        storyAudio.reconcile(source: diagnostics || waiting ? source : nil, diagnostics: diagnostics)
+        let processID = diagnostics || waiting ? realtimeApplication?.processIdentifier : nil
+        storyAudio.reconcile(processID: processID, diagnostics: diagnostics)
     }
 
     /// 自动查找并连接原神主窗口。

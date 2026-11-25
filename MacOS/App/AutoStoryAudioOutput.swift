@@ -1,35 +1,33 @@
-import AudioToolbox
 import CoreMedia
 import Foundation
 @preconcurrency import ScreenCaptureKit
+import os
 
-/// ScreenCaptureKit 的游戏音频回调，仅保留最近的单声道 PCM 帧。
+/// 将进程音频交给诊断和 Silero，识别来不及时只保留最近的缓冲。
 final class AutoStoryAudioOutput: NSObject, SCStreamOutput, SCStreamDelegate, Sendable {
-    let samples: AsyncStream<[Float]>
-    private let output: AsyncStream<[Float]>.Continuation
+    let samples: AsyncThrowingStream<[Float], any Error>
+    private let output: AsyncThrowingStream<[Float], any Error>.Continuation
     let queue = DispatchQueue(label: "BetterFI.AutoStory.Audio", qos: .userInitiated)
+    private let converter = OSAllocatedUnfairLock(initialState: AutoStoryPCM())
 
     override init() {
-        (samples, output) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(12))
+        (samples, output) = AsyncThrowingStream.makeStream(bufferingPolicy: .bufferingNewest(12))
         super.init()
     }
 
-    func stream(_ stream: SCStream, didStopWithError error: any Error) { output.finish() }
+    func receive(_ buffers: UnsafePointer<AudioBufferList>, format: AutoStoryPCM.Format) {
+        let converted = converter.withLockUnchecked { $0.convert(buffers, format: format) }
+        if !converted.isEmpty { output.yield(converted) }
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: any Error) { output.finish(throwing: error) }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .audio, let format = sample.formatDescription,
-              let description = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
-              description.mFormatID == kAudioFormatLinearPCM, description.mSampleRate == 16_000,
-              description.mChannelsPerFrame == 1 else { return }
+        guard type == .audio, let description = sample.formatDescription.flatMap({
+            CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee
+        }), let format = AutoStoryPCM.Format(description) else { return }
         _ = try? sample.withAudioBufferList { buffers, _ in
-            guard let first = buffers.first, let bytes = first.mData, first.mDataByteSize > 0 else { return }
-            if description.mFormatFlags & kAudioFormatFlagIsFloat != 0, description.mBitsPerChannel == 32 {
-                let pcm = UnsafeBufferPointer(start: bytes.assumingMemoryBound(to: Float.self), count: Int(first.mDataByteSize) / 4)
-                output.yield(pcm.map { $0.isFinite ? min(1, max(-1, $0)) : 0 })
-            } else if description.mBitsPerChannel == 16, description.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0 {
-                let pcm = UnsafeBufferPointer(start: bytes.assumingMemoryBound(to: Int16.self), count: Int(first.mDataByteSize) / 2)
-                output.yield(pcm.map { Float($0) / 32768 })
-            }
+            receive(UnsafePointer(buffers.unsafeMutablePointer), format: format)
         }
     }
 }

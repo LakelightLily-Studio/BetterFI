@@ -20,6 +20,8 @@
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>BetterFI 读取原神的游戏音频，用于自动剧情的语音等待和诊断。</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>

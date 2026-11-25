@@ -2,6 +2,7 @@ import CoreMedia
 import Foundation
 import Observation
 @preconcurrency import ScreenCaptureKit
+import os
 
 /// 管理游戏音频流、Silero 推理和设置页诊断。音频独立于画面与前台输入。
 @MainActor
@@ -21,13 +22,16 @@ final class AutoStoryAudio {
 
     private(set) var reading: Reading?
     private(set) var verdict = "等待游戏音频"
-    private(set) var status = "等待原神窗口"
+    private(set) var status = "等待原神进程"
     private(set) var decision = "当前没有等待选项"
     private(set) var recordingStatus = "未录音"
     private(set) var isRecording = false
     @ObservationIgnored private var recording: AutoStoryWaveRecording?
     @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var windowID: CGWindowID?
+    @ObservationIgnored private var processID: pid_t?
+    @ObservationIgnored private var endingTask: Task<Void, Never>?
+    @ObservationIgnored private var startedAt: ContinuousClock.Instant?
+    private let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "AutoStoryAudio")
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var retryAt = ContinuousClock.now
     @ObservationIgnored private var lastSample: ContinuousClock.Instant?
@@ -37,54 +41,76 @@ final class AutoStoryAudio {
     @ObservationIgnored private var publishAt = ContinuousClock.now
     @ObservationIgnored private var diagnostic = false
 
-    /// 诊断开启时即使没有识别画面也持续取音；普通等待仅由运行中的触发器请求。
-    func reconcile(source: PlayCoverGame.WindowSource?, diagnostics: Bool) {
+    /// 音频按进程持续采集，切换全屏空间、失焦和窗口缩放不会中断诊断。
+    func reconcile(processID: pid_t?, diagnostics: Bool) {
         diagnostic = diagnostics
         if !diagnostics { finishRecording() }
-        guard let source else {
+        guard let processID else {
             stop()
-            if status != "等待原神窗口" { status = "等待原神窗口" }
+            if status != "等待原神进程" { status = "等待原神进程" }
             return
         }
-        if windowID != source.windowID {
+        if self.processID != processID {
             stop()
-            windowID = source.windowID
+            self.processID = processID
         }
-        if task != nil, diagnostics, lastSample.map({ ContinuousClock.now - $0 < .seconds(1) }) != true,
-           status != "等待游戏音频采样" {
-            status = "等待游戏音频采样"
-            reading = nil
-            verdict = "等待游戏音频"
+        let now = ContinuousClock.now
+        if task != nil, let lastActivity = lastSample ?? startedAt {
+            if now - lastActivity >= .seconds(8) {
+                stop()
+                self.processID = processID
+                retryAt = now + .seconds(3)
+                status = "原神音频采样中断，正在重试"
+                logger.notice("游戏音频采样超时，进程 \(processID)。")
+            } else if now - lastActivity >= .seconds(1), status != "等待原神输出音频" {
+                status = "等待原神输出音频"
+                reading = nil
+                verdict = "等待游戏音频"
+            }
         }
-        guard task == nil, ContinuousClock.now >= retryAt else { return }
+        guard task == nil, now >= retryAt else { return }
         generation += 1
         let activeGeneration = generation
+        let previous = endingTask
+        endingTask = nil
+        resetActivity()
+        startedAt = now
         status = "正在连接游戏音频"
         task = Task {
-            await run(source: source, generation: activeGeneration)
+            await previous?.value
+            if !Task.isCancelled { await run(processID: processID, generation: activeGeneration) }
             if activeGeneration == generation {
                 task = nil
-                retryAt = .now + .seconds(2)
+                startedAt = nil
+                retryAt = .now + .seconds(3)
             }
         }
     }
 
     /// 取消采样、清空等待判据并完成已开启的录音。
     func stop() {
-        if task != nil || windowID != nil {
+        if task != nil || processID != nil {
             generation += 1
-            task?.cancel()
+            if let task {
+                task.cancel()
+                endingTask = task
+            }
             task = nil
-            windowID = nil
+            processID = nil
+            startedAt = nil
             retryAt = .now
-            lastSample = nil
-            lastSpeech = nil
-            voiceSince = nil
-            quietSince = nil
-            reading = nil
-            verdict = "等待游戏音频"
+            resetActivity()
         }
         finishRecording()
+    }
+
+    private func resetActivity() {
+        lastSample = nil
+        lastSpeech = nil
+        voiceSince = nil
+        quietSince = nil
+        reading = nil
+        verdict = "等待游戏音频"
     }
 
     func report(_ text: String) {
@@ -97,7 +123,7 @@ final class AutoStoryAudio {
         let elapsed = now - start
         if elapsed >= maximum { return .done }
         guard let lastSample, now - lastSample < .seconds(1) else {
-            return elapsed < .milliseconds(650) && task != nil
+            return elapsed < .seconds(2) && task != nil
                 ? .waiting("等待音频采样") : .unavailable
         }
         let heardSpeech = lastSpeech.map { $0 >= start - .milliseconds(300) } ?? false
@@ -136,26 +162,63 @@ final class AutoStoryAudio {
         }
     }
 
-    private func run(source: PlayCoverGame.WindowSource, generation activeGeneration: Int) async {
+    private func run(processID: pid_t, generation activeGeneration: Int) async {
         let output = AutoStoryAudioOutput()
+        do {
+            if #available(macOS 14.2, *) {
+                let tap = AutoStoryProcessTap()
+                do {
+                    try await tap.start(processID: processID, output: output)
+                    try await analyze(output, generation: activeGeneration)
+                } catch {
+                    await tap.close()
+                    throw error
+                }
+                await tap.close()
+            } else {
+                // macOS 14.0–14.1 使用应用过滤器，避免诊断依赖一扇可见窗口。
+                try await analyzeApplicationAudio(processID: processID, output: output, generation: activeGeneration)
+            }
+        } catch {
+            guard !Task.isCancelled, activeGeneration == generation else { return }
+            status = error.localizedDescription
+            reading = nil
+            verdict = "游戏音频不可用"
+            finishRecording()
+            logger.error("游戏进程 \(processID) 的音频采集失败：\(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func analyzeApplicationAudio(processID: pid_t, output: AutoStoryAudioOutput, generation: Int) async throws {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        guard let app = content.applications.first(where: { $0.processID == processID }),
+              let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first
+        else { throw PlayCoverGame.failure("暂时找不到可采集音频的原神进程。") }
+        try Task.checkCancellation()
+        let filter = SCContentFilter(display: display, including: [app], exceptingWindows: [])
         let config = SCStreamConfiguration()
-        config.width = 32
-        config.height = 32
-        config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
         config.capturesAudio = true
         config.excludesCurrentProcessAudio = true
         config.sampleRate = 16_000
         config.channelCount = 1
-        let stream = SCStream(filter: source.filter, configuration: config, delegate: output)
+        let stream = SCStream(filter: filter, configuration: config, delegate: output)
+        try stream.addStreamOutput(output, type: .audio, sampleHandlerQueue: output.queue)
+        try await setCapture(stream, running: true)
+        do {
+            try await analyze(output, generation: generation)
+        } catch {
+            try? await setCapture(stream, running: false)
+            throw error
+        }
+        try? await setCapture(stream, running: false)
+    }
+
+    private func analyze(_ output: AutoStoryAudioOutput, generation activeGeneration: Int) async throws {
         let model = Bundle.main.resourceURL?.appending(path: "Recognition/StoryVoice/silero_vad.onnx").path ?? ""
         let engine = AutoStoryProcess(arguments: ["--story-vad", model])
-        var started = false
+        var buffered = [Float]()
         do {
-            try stream.addStreamOutput(output, type: .audio, sampleHandlerQueue: output.queue)
-            try await setCapture(stream, running: true)
-            started = true
-            var buffered = [Float]()
-            for await chunk in output.samples {
+            for try await chunk in output.samples {
                 try Task.checkCancellation()
                 guard activeGeneration == generation else { break }
                 if let recording {
@@ -177,17 +240,10 @@ final class AutoStoryAudio {
                 }
                 buffered.removeFirst(offset)
             }
-            if !Task.isCancelled, activeGeneration == generation {
-                status = "游戏音频已断开，正在重试"
-                finishRecording()
-            }
         } catch {
-            if !Task.isCancelled, activeGeneration == generation {
-                status = "无法读取游戏音频，正在重试"
-                finishRecording()
-            }
+            await engine.close()
+            throw error
         }
-        if started { try? await setCapture(stream, running: false) }
         await engine.close()
     }
 
@@ -198,6 +254,7 @@ final class AutoStoryAudio {
             quietSince = nil
             lastSpeech = nil
         }
+        if lastSample == nil { logger.notice("已收到原神音频并完成首帧 Silero 推理。") }
         lastSample = now
         if result.probability >= 0.60 {
             voiceSince = voiceSince ?? now

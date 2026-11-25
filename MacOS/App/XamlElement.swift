@@ -323,8 +323,11 @@ enum WindowsViews {
         row.children.insert(detect, at: browseIndex)
     }
 
-    /// 显示拾取使用的文字识别引擎和备用方式。
+    /// 移除自动配音入口，显示拾取使用的文字识别引擎和备用方式。
     private static func adaptTriggerSettings(in document: XamlElement) {
+        if let container = document.first(where: { $0.children.contains(where: { $0.name == "QuestVoiceCard" }) }) {
+            container.children.removeAll { $0.name == "QuestVoiceCard" }
+        }
         updateDescendants(in: document) { element in
             if element.name == "ComboBox",
                XamlElement.binding(element["SelectedItem"]) == "Config.AutoPickConfig.OcrEngine" {

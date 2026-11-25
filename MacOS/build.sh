@@ -29,6 +29,7 @@ mkdir -p "$ui_resources/"{Fonts,Images}
 cp "$ui_source/App.xaml" "$ui_resources/App.xaml"
 while IFS= read -r -d '' source; do
     relative="${source#$ui_source/}"
+    [[ "$relative" == *QuestVoice* ]] && continue
     mkdir -p "$ui_resources/${relative:h}"
     cp "$source" "$ui_resources/$relative"
 done < <(find "$ui_source/View" -type f -name '*.xaml' -print0)
@@ -67,7 +68,6 @@ story_source="$ui_source/GameTask/AutoSkip/Assets"
 story_assets="$contents/Resources/AutoStory"
 mkdir -p "$story_assets"
 cp "$story_source/1920x1080/"*.png "$story_source/hangout.json" "$story_assets/"
-cp "$ui_source/Resources/QuestVoice/auto-scene.json" "$story_assets/"
 cp "$contents/Resources/"{F,E,G}.png "$story_assets/"
 cp "$contents/Resources/Teleport/"{paimon_menu,MapScaleButton,MapSettingsButton,btn_black_confirm,btn_white_confirm}.png "$story_assets/"
 for rule in default_pause pause select; do

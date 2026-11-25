@@ -67,8 +67,7 @@ final class AutoStoryTrigger {
                  source: PlayCoverGame.WindowSource, app: NSRunningApplication, windowSize: CGSize?,
                  key: String, keyCode: Int,
                  isCurrent: @MainActor () -> Bool, report: (String) -> Void,
-                 receivedFrame: () -> Void, automate: Bool,
-                 narrate: ((CGImage, Bool) -> Bool)? = nil, didAdvance: (() -> Void)? = nil) async throws -> Bool {
+                 receivedFrame: () -> Void) async throws -> Bool {
         let now = ContinuousClock.now
         guard now >= nextCheck else { return handlesScreen }
         guard isCurrent(), now - displayedAt <= maxAge,
@@ -102,11 +101,6 @@ final class AutoStoryTrigger {
         guard valid() else { return true }
         receivedFrame()
         let observation = frame.observation
-        let isNarrating = narrate?(frame.image, observation.talk) == true
-        guard automate, settings.enabled(.enabled), !isNarrating else {
-            handlesScreen = observation.talk || isNarrating
-            return handlesScreen
-        }
         if lastTalkRecognition != observation.talk {
             lastTalkRecognition = observation.talk
             logger.notice("剧情画面 \(image.width) × \(image.height)，对话标识 \(observation.talk)，普通选项 \(observation.options.count)。")
@@ -117,7 +111,7 @@ final class AutoStoryTrigger {
             || (canSkipHangout && observation.skip != nil)
 
         func valid() -> Bool {
-            !Task.isCancelled && isCurrent()
+            !Task.isCancelled && isCurrent() && settings.enabled(.enabled)
                 && ContinuousClock.now - displayedAt <= maxAge
                 && PlayCoverGame.windowBounds(source.windowID, processID: app.processIdentifier) == bounds
         }
@@ -148,7 +142,6 @@ final class AutoStoryTrigger {
                 if PlayCoverGame.isForeground(app) { up.post(tap: .cghidEventTap) }
                 else if !app.isTerminated { up.postToPid(app.processIdentifier) }
             }
-            didAdvance?()
             logInput("鼠标点击")
             report("自动剧情：\(message)")
             try await Task.sleep(for: .milliseconds(32))
@@ -168,7 +161,6 @@ final class AutoStoryTrigger {
         func tap(_ code: Int, _ message: String) async throws -> Bool {
             guard valid() else { return false }
             try await PlayCoverGame.tap(code, in: app, holdDuration: .milliseconds(32))
-            didAdvance?()
             logInput(code == kVK_Space ? "空格推进" : "剧情按键")
             report("自动剧情：\(message)")
             return true

@@ -166,7 +166,6 @@ struct XamlControl: View {
         case "TextBlock", "Label", "AccessText", "Run", "Hyperlink": text(options)
         case "SymbolIcon", "SymbolIconFilled", "FontIcon": icon(node)
         case "ImageIcon", "Image": image(options["Source"])
-        case "QuestVoiceCard": QuestVoiceCard(model: session.model, theme: theme)
         case "CardControl", "CardExpander", "Expander", "CardAction", "Card", "GroupBox": card(options)
         case "Button", "MenuItem", "HyperlinkButton", "ToggleButton", "TwoStateButton", "SoloTaskButton", "RepeatButton":
             actionButton(options)

@@ -24,8 +24,6 @@ final class GameProbeModel {
     let maps = MapWorkspace()
     let storySettings = AutoStorySettings()
     let storyAudio = AutoStoryAudio()
-    let questVoice = QuestVoice()
-    private var voiceRunRequested = false
     let storyShortcuts = AutoStoryShortcuts()
     @ObservationIgnored private var realtimeTask: Task<Void, Never>?
     private var storyRunRequested = false
@@ -122,11 +120,7 @@ final class GameProbeModel {
     private let pickNameRules = Bundle.main.resourceURL.flatMap { try? PickNameRules(resources: $0) }
     var isBusy: Bool { operation != nil || isAutoPicking }
     var canStartCapture: Bool { !captureStarted && operation == nil }
-    var canStopTask: Bool { isBusy || maps.isRecording || storyActive || questVoiceActive }
-
-    private var questVoiceActive: Bool {
-        voiceRunRequested && captureConnection?.window.isGame == true && questVoice.enabled && !questVoice.editing
-    }
+    var canStopTask: Bool { isBusy || maps.isRecording || storyActive }
     var gameWindowIsForeground: Bool {
         guard operation == nil, !maps.isRecording, realtimeTask != nil || captureStarted,
               captureConnection?.window.isGame != false,
@@ -181,8 +175,6 @@ final class GameProbeModel {
         operation?.cancel()
         realtimeTask?.cancel()
         storyRunRequested = false
-        voiceRunRequested = false
-        questVoice.pause(questVoice.enabled ? "等待截图器" : "已关闭")
         autoPickRestorePending = false
         maps.stopRecording()
         updateStoryAudio()
@@ -204,7 +196,7 @@ final class GameProbeModel {
         guard enabled else {
             autoPickRestorePending = false
             isAutoPicking = false
-            if !storyActive, !questVoiceActive { realtimeTask?.cancel() }
+            if !storyActive { realtimeTask?.cancel() }
             return
         }
         autoPickRestorePending = true
@@ -216,25 +208,10 @@ final class GameProbeModel {
         storySettings[key] = value
         if key == .enabled {
             storyRunRequested = value == "true"
-            if !storyActive, !questVoiceActive, !isAutoPicking { realtimeTask?.cancel() }
+            if !storyActive, !isAutoPicking { realtimeTask?.cancel() }
             resumeRealtimeIfReady()
         }
         if [.enabled, .diagnostics, .waitForVoice, .voiceTimeout].contains(key) { updateStoryAudio() }
-    }
-
-    /// 配音随截图器运行，可以独立于自动剧情开启。
-    func setQuestVoiceEnabled(_ enabled: Bool) {
-        questVoice.setEnabled(enabled)
-        voiceRunRequested = enabled && captureConnection?.window.isGame == true
-        resumeRealtimeIfReady()
-    }
-
-    func setQuestVoiceEditing(_ editing: Bool) {
-        questVoice.setEditing(editing)
-        if !editing {
-            if !questVoiceActive { questVoice.pause(questVoice.enabled ? "等待截图器" : "已关闭") }
-            resumeRealtimeIfReady()
-        }
     }
 
     /// 只接受自带模板支持的 F、E、G，并持久化到下次启动。
@@ -387,7 +364,7 @@ final class GameProbeModel {
         realtimeTask = Task {
             do {
                 try requireScreenAccess()
-                if isAutoPicking || storyActive { try requireInputAccess() }
+                try requireInputAccess()
                 try await runRealtime(in: app, story: story)
             } catch is CancellationError {
                 // 停止截图或进入独立任务时保留调用方设置的状态。
@@ -395,14 +372,7 @@ final class GameProbeModel {
                 if !app.isTerminated {
                     status = error.localizedDescription
                     storyRunRequested = false
-                    if voiceRunRequested {
-                        voiceRunRequested = false
-                        questVoice.pause(error.localizedDescription)
-                    }
                 }
-            }
-            if voiceRunRequested, questVoice.enabled, !questVoice.editing, operation == nil {
-                questVoice.pause("等待原神画面")
             }
             await story.close()
             await recognizer.close()
@@ -432,13 +402,12 @@ final class GameProbeModel {
             if status != message { status = message }
         }
 
-        while !app.isTerminated, isAutoPicking || storyActive || questVoiceActive {
+        while !app.isTerminated, isAutoPicking || storyActive {
             try Task.checkCancellation()
-            if storyActive || questVoiceActive { await story.prepare() }
+            if storyActive { await story.prepare() }
             guard PlayCoverGame.isForeground(app) else {
                 story.reset()
-                if questVoiceActive { questVoice.pause("已暂停，等待原神回到前台") }
-                let message = storyActive || questVoiceActive
+                let message = storyActive
                     ? (storyCaptureIssue ?? "实时触发已暂停，切回原神后继续。") : "自动拾取已暂停，切回原神后继续。"
                 if status != message { status = message }
                 try await Task.sleep(for: .milliseconds(50))
@@ -447,24 +416,21 @@ final class GameProbeModel {
 
             let preferredID = preferredGameWindowID
             let runStory = storyActive
-            let runVoice = questVoiceActive
-            let recognizesDialogue = runStory || runVoice
             let picking = isAutoPicking
             let pickKey = autoPickKey
             let isCurrent: @MainActor () -> Bool = {
                 !Task.isCancelled && PlayCoverGame.isForeground(app) && self.preferredGameWindowID == preferredID
                     && self.autoPickKey == pickKey && self.storyActive == runStory
-                    && self.isAutoPicking == picking && self.questVoiceActive == runVoice
-                    && (picking || recognizesDialogue) && self.operation == nil
+                    && self.isAutoPicking == picking && (picking || runStory) && self.operation == nil
             }
             do {
                 let cached = cachedGameCaptureSource(in: app)
                 let previousID = preferredID ?? cached?.windowID
-                let sizeBeforeLookup = recognizesDialogue ? previousID.flatMap {
+                let sizeBeforeLookup = runStory ? previousID.flatMap {
                     PlayCoverGame.windowSize($0, processID: app.processIdentifier)
                 } : nil
                 let source: PlayCoverGame.WindowSource?
-                if recognizesDialogue {
+                if runStory {
                     // 台前调度的缩略窗会沿用同一个窗口 ID。每次回到前台都重新读取尺寸。
                     source = try await PlayCoverGame.findWindow(processID: app.processIdentifier, windowID: preferredID)
                 } else if let cached {
@@ -477,15 +443,15 @@ final class GameProbeModel {
                 guard let source else { throw PlayCoverGame.CaptureUnavailable() }
 
                 let captureWindowSize: CGSize?
-                if recognizesDialogue {
+                if runStory {
                     _ = try AutoStoryVision.recognitionSize(width: Int(source.width.rounded()), height: Int(source.height.rounded()))
                     guard let size = PlayCoverGame.windowSize(source.windowID, processID: app.processIdentifier),
                           previousID != source.windowID || sizeBeforeLookup == size else {
                         throw PlayCoverGame.CaptureUnavailable()
                     }
                     captureWindowSize = size
-                    status = runStory ? "自动剧情已就绪，等待识别对话。" : "自动配音已就绪，等待识别对话。"
-                    storyLogger.notice("对话识别已接入实时取帧，窗口 \(source.windowID)，与拾取共用 \(picking)。")
+                    status = "自动剧情已就绪，等待识别对话。"
+                    storyLogger.notice("自动剧情已接入实时取帧，窗口 \(source.windowID)，与拾取共用 \(picking)。")
                 } else {
                     captureWindowSize = nil
                 }
@@ -500,7 +466,7 @@ final class GameProbeModel {
 
                 func consume(_ image: CGImage, at displayedAt: ContinuousClock.Instant, maxAge: Duration,
                              repeated: Bool, canConsume: @MainActor () -> Bool) async throws {
-                    if recognizesDialogue {
+                    if runStory {
                         do {
                             if try await story.process(image, displayedAt: displayedAt, maxAge: maxAge, source: source,
                                                        app: app, windowSize: captureWindowSize,
@@ -510,12 +476,9 @@ final class GameProbeModel {
                                                        }, receivedFrame: {
                                                            if storyCaptureIssue != nil {
                                                                storyCaptureIssue = nil
-                                                               self.status = runStory ? "自动剧情已就绪，等待识别对话。"
-                                                                   : "自动配音已就绪，等待识别对话。"
+                                                               self.status = "自动剧情已就绪，等待识别对话。"
                                                            }
-                                                       }, automate: runStory,
-                                                       narrate: runVoice ? { self.questVoice.observe($0, talk: $1) } : nil,
-                                                       didAdvance: runVoice ? { self.questVoice.didAdvance() } : nil) { return }
+                                                       }) { return }
                         } catch {
                             try Task.checkCancellation()
                             if canConsume() { showStoryCaptureIssue(error.localizedDescription) }
@@ -532,9 +495,9 @@ final class GameProbeModel {
                     try await PickFrameStream.run(source: source, isCurrent: isCurrent, sourceIsCurrent: sourceIsCurrent,
                                                   framesPerSecond: picking ? 60 : 20,
                                                   maximumSize: picking ? nil : CGSize(width: 1920, height: 1080),
-                                                  repeatIdleFrames: { recognizesDialogue }) { frame, canConsume in
+                                                  repeatIdleFrames: { runStory }) { frame, canConsume in
                         try await consume(frame.image, at: frame.displayedAt,
-                                          maxAge: .milliseconds(recognizesDialogue ? 200 : 150),
+                                          maxAge: .milliseconds(runStory ? 200 : 150),
                                           repeated: frame.repeated, canConsume: canConsume)
                     }
                 } catch is PickFrameStream.Unavailable {
@@ -563,7 +526,6 @@ final class GameProbeModel {
                 try await Task.sleep(for: .milliseconds(250))
             }
             story.reset()
-            if runVoice, questVoiceActive { questVoice.pause("等待原神画面") }
             gameCaptureSource = nil
         }
     }
@@ -661,7 +623,7 @@ final class GameProbeModel {
     private func resumeRealtimeIfReady() {
         guard operation == nil, !maps.isRecording, let app = realtimeApplication else { return }
         let wantsPick = autoPickEnabled && autoPickRestorePending && gameAvailability == .ready
-        guard storyActive || questVoiceActive || wantsPick else { return }
+        guard storyActive || wantsPick else { return }
         if let realtimeTask {
             if wantsPick, !realtimeTask.isCancelled {
                 isAutoPicking = true
@@ -803,7 +765,6 @@ final class GameProbeModel {
         gameCaptureSource = (source, preferredGameWindowID)
         gameAvailability = .ready
         storyRunRequested = source.target.isGame
-        voiceRunRequested = source.target.isGame && questVoice.enabled
         dismissToast()
         hasGame = true
         frame = image
@@ -1226,7 +1187,6 @@ final class GameProbeModel {
         let endingRealtime = realtimeTask
         if isAutoPicking { autoPickRestorePending = true }
         endingRealtime?.cancel()
-        if questVoiceActive { questVoice.pause("独立任务运行中，配音已暂停") }
         hasGame = true
         status = "正在处理…"
         operation = Task {

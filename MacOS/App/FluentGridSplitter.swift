@@ -5,33 +5,41 @@ import SwiftUI
 struct FluentGridSplitter<Content: View>: View {
     let axis: Axis
     let movement: Binding<CGFloat>
+    var showsIndicator = true
     @ViewBuilder var content: Content
     @State private var start: CGFloat?
     @State private var hovered = false
 
     var body: some View {
-        content
-            .contentShape(Rectangle())
-            .onHover { over in
-                hovered = over
-                if over {
-                    (axis == .horizontal ? NSCursor.resizeLeftRight : .resizeUpDown).set()
-                } else {
-                    NSCursor.arrow.set()
-                }
+        Group {
+            if showsIndicator {
+                content
+            } else {
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .onDisappear { if hovered { NSCursor.arrow.set() } }
-            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                .onChanged { change in
-                    if start == nil { start = movement.wrappedValue }
-                    let distance = axis == .horizontal ? change.translation.width : change.translation.height
-                    movement.wrappedValue = (start ?? 0) + distance
-                }
-                .onEnded { _ in start = nil })
-            .accessibilityLabel("调整分栏大小")
-            .accessibilityAdjustableAction { direction in
-                if direction == .increment { movement.wrappedValue += 12 }
-                if direction == .decrement { movement.wrappedValue -= 12 }
+        }
+        .contentShape(Rectangle())
+        .onHover { over in
+            hovered = over
+            if over {
+                (axis == .horizontal ? NSCursor.resizeLeftRight : .resizeUpDown).set()
+            } else {
+                NSCursor.arrow.set()
             }
+        }
+        .onDisappear { if hovered { NSCursor.arrow.set() } }
+        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            .onChanged { change in
+                if start == nil { start = movement.wrappedValue }
+                let distance = axis == .horizontal ? change.translation.width : change.translation.height
+                movement.wrappedValue = (start ?? 0) + distance
+            }
+            .onEnded { _ in start = nil })
+        .accessibilityLabel("调整分栏大小")
+        .accessibilityAdjustableAction { direction in
+            if direction == .increment { movement.wrappedValue += 12 }
+            if direction == .decrement { movement.wrappedValue -= 12 }
+        }
     }
 }

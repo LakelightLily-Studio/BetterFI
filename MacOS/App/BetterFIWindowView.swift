@@ -68,6 +68,13 @@ struct BetterFIWindowView: View {
             FluentPopupHost()
                 .zIndex(290)
         }
+        .overlay {
+            if let prompt = session.groupPrompt {
+                FluentGroupPrompt(prompt: prompt, session: session, theme: theme)
+                    .id(prompt.id)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: session.groupPrompt?.id)
         .task { model.refreshPermissions() }
         .task(id: model.toast?.id) { await dismissToastAfterDelay() }
         .sheet(item: $session.dialog, onDismiss: session.refreshRoutes) { dialog in

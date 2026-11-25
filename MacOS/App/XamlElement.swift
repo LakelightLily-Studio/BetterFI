@@ -130,6 +130,8 @@ enum WindowsViews {
         if path == "View/Pages/HomePage" {
             adaptHomeCaptureSettings(in: document)
             adaptHomeStartSettings(in: document)
+        } else if path == "View/Pages/ScriptControlPage" {
+            adaptScriptControlSidebar(in: document)
         } else if path == "View/Pages/TriggerSettingsPage" {
             adaptTriggerSettings(in: document)
         } else if path.hasPrefix("View/Windows/AutoPick") && path.hasSuffix("ConfigWindow") {
@@ -156,6 +158,28 @@ enum WindowsViews {
             .replacingOccurrences(of: "更好的原神，免费且开源", with: "原神工具 · macOS 版")
             .replacingOccurrences(of: #"(?<![A-Za-z0-9_])BetterGI(?![A-Za-z0-9_])"#,
                                   with: "BetterFI", options: .regularExpression)
+    }
+
+    /// 调度器改用不可见拖拽热区，隐藏原版中点和整条分割线装饰。
+    private static func adaptScriptControlSidebar(in document: XamlElement) {
+        guard let grid = document.first(where: { element in
+            element.name == "Grid" && element.content.contains {
+                $0.name == "GridSplitter" && $0["Grid.Column"] == "1"
+            }
+        }) else { return }
+
+        for index in grid.children.indices {
+            let child = grid.children[index]
+            guard child["Grid.Column"] == "1" else { continue }
+            if child.name == "GridSplitter" {
+                grid.children[index] = child.updating([
+                    "Width": "16",
+                    "macOS.SplitterAppearance": "Hidden"
+                ])
+            } else if child.name == "FontIcon" || child.name == "Rectangle" {
+                grid.children[index] = child.updating(["Visibility": "Collapsed"])
+            }
+        }
     }
 
     /// 启动卡片沿用原版布局，只替换平台相关的捕获设置。

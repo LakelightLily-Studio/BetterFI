@@ -11,6 +11,27 @@ final class WindowsUISession {
         var id: String { rawValue }
     }
 
+    /// 配置组名称弹窗的操作类型和初始名称。
+    struct GroupPrompt: Identifiable, Equatable {
+        enum Kind: Equatable {
+            case create
+            case rename(UUID)
+            case copy(UUID)
+        }
+
+        let id = UUID()
+        let kind: Kind
+        let initialName: String
+
+        var title: String {
+            switch kind {
+            case .create: "新增配置组"
+            case .rename: "重命名配置组"
+            case .copy: "复制配置组"
+            }
+        }
+    }
+
     let model: GameProbeModel
     private let openCapturePicker: (CaptureWindowPicker.Purpose) -> Void
     private let openPickRules: (PickNameFilter.Mode) -> Void
@@ -22,6 +43,8 @@ final class WindowsUISession {
     var selectedRouteFile: URL?
     var selectedRecordID: UUID?
     private(set) var routeFiles: [URL] = []
+    var groupPrompt: GroupPrompt?
+    private(set) var nextGroupID: UUID?
 
     var selectedGroup: MapDispatchGroup? {
         model.maps.groups.first { $0.id == selectedGroupID } ?? model.maps.groups.first
@@ -150,7 +173,7 @@ final class WindowsUISession {
         case "OpenScriptsFolderCommand" where page == "JsListPage":
             return { self.dialog = .scripts }
         case "AddScriptGroupCommand" where !model.isBusy:
-            return addGroup
+            return presentCreateScriptGroupPrompt
         case "StartScriptGroupCommand" where !model.isBusy && !model.maps.isRecording:
             guard let group = selectedGroup, group.entries.contains(where: \.enabled) else { return nil }
             return { self.model.startMapGroup(group) }
@@ -163,6 +186,103 @@ final class WindowsUISession {
             return { self.banner = nil }
         default: return nil
         }
+    }
+
+    /// 新建配置组必须先通过名称弹窗，确认后才写入列表。
+    func presentCreateScriptGroupPrompt() {
+        groupPrompt = GroupPrompt(kind: .create, initialName: "")
+    }
+
+    /// 打开重命名弹窗，并带入当前组名供用户全选替换。
+    func presentRenameScriptGroupPrompt(_ id: UUID) {
+        guard let group = model.maps.groups.first(where: { $0.id == id }) else { return }
+        groupPrompt = GroupPrompt(kind: .rename(id), initialName: group.name)
+    }
+
+    /// 打开复制弹窗，沿用原版将当前组名作为初始输入。
+    func presentCopyScriptGroupPrompt(_ id: UUID) {
+        guard let group = model.maps.groups.first(where: { $0.id == id }) else { return }
+        groupPrompt = GroupPrompt(kind: .copy(id), initialName: group.name)
+    }
+
+    func cancelGroupPrompt() {
+        groupPrompt = nil
+    }
+
+    /// 校验并提交名称操作；返回错误时保留弹窗并显示原因。
+    func commitGroupPrompt(_ rawName: String) -> String? {
+        guard let prompt = groupPrompt else { return nil }
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return "配置组名称不能为空。" }
+
+        let groups = model.maps.groups
+        switch prompt.kind {
+        case .create:
+            guard !groups.contains(where: { $0.name == name }) else {
+                return "配置组 \(name) 已经存在，请勿重复添加。"
+            }
+            let group = MapDispatchGroup(name: name)
+            model.maps.groups.append(group)
+            selectedGroupID = group.id
+
+        case .rename(let id):
+            guard let index = groups.firstIndex(where: { $0.id == id }) else {
+                groupPrompt = nil
+                return nil
+            }
+            if groups[index].name == name {
+                groupPrompt = nil
+                return nil
+            }
+            guard !groups.contains(where: { $0.id != id && $0.name == name }) else {
+                return "配置组 \(name) 已经存在，重命名失败。"
+            }
+            model.maps.groups[index].name = name
+
+        case .copy(let id):
+            guard let source = groups.first(where: { $0.id == id }) else {
+                groupPrompt = nil
+                return nil
+            }
+            guard !groups.contains(where: { $0.name == name }) else {
+                return "配置组 \(name) 已经存在，复制失败。"
+            }
+            var copy = source
+            copy.id = UUID()
+            copy.name = name
+            copy.entries = source.entries.map { entry in
+                var copiedEntry = entry
+                copiedEntry.id = UUID()
+                return copiedEntry
+            }
+            model.maps.groups.append(copy)
+            selectedGroupID = copy.id
+        }
+
+        groupPrompt = nil
+        saveGroups()
+        return nil
+    }
+
+    /// 与 Windows 版一致，删除后把选择移到同位置下一组或最后一组。
+    func deleteScriptGroup(_ id: UUID) {
+        guard let index = model.maps.groups.firstIndex(where: { $0.id == id }) else { return }
+        model.maps.groups.remove(at: index)
+        if selectedGroupID == id {
+            selectedGroupID = model.maps.groups.indices.contains(index)
+                ? model.maps.groups[index].id
+                : model.maps.groups.last?.id
+        }
+        if nextGroupID == id {
+            nextGroupID = nil
+        }
+        saveGroups()
+    }
+
+    /// 连续执行按钮稍后从此组开始；标记沿用原版运行时状态。
+    func setNextScriptGroup(_ id: UUID) {
+        guard model.maps.groups.contains(where: { $0.id == id }) else { return }
+        nextGroupID = id
     }
 
     func refreshRoutes() {
@@ -199,14 +319,6 @@ final class WindowsUISession {
             maps.groups[group].entries[entry].enabled = value
             self.saveGroups()
         })
-    }
-
-    private func addGroup() {
-        let maps = model.maps
-        let group = MapDispatchGroup(name: "路线配置组 \(maps.groups.count + 1)")
-        maps.groups.append(group)
-        selectedGroupID = group.id
-        saveGroups()
     }
 
     private func saveGroups() {

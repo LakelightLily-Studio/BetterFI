@@ -3,6 +3,15 @@ import SwiftUI
 extension XamlControl {
     @ViewBuilder func list(_ options: [String: String]) -> some View {
         let source = XamlElement.binding(options["ItemsSource"])
+        if source == "ScriptGroups" {
+            ScriptGroupSidebarList(session: session, theme: theme)
+        } else {
+            standardList(source)
+        }
+    }
+
+    /// 非配置组列表继续使用共享的延迟布局。
+    private func standardList(_ source: String?) -> some View {
         let definitions = node.property("View")?.content.first?.content ??
             node.property("Columns")?.content.first?.content ?? []
         let columns = definitions.filter { ["GridViewColumn", "DataGridTextColumn", "DataGridTemplateColumn"].contains($0.name) }
@@ -25,12 +34,6 @@ extension XamlControl {
 
     @ViewBuilder private func collectionRows(_ source: String?, columns: [XamlElement]) -> some View {
         switch source {
-        case "ScriptGroups":
-            ForEach(session.model.maps.groups) { group in
-                collectionRow(selected: session.selectedGroup?.id == group.id, action: { session.selectedGroupID = group.id }) {
-                    Text(group.name).lineLimit(1)
-                }
-            }
         case "SelectedScriptGroup.Projects":
             if let group = session.selectedGroup {
                 ForEach(Array(group.entries.enumerated()), id: \.element.id) { index, entry in

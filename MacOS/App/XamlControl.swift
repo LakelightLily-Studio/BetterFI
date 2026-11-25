@@ -116,7 +116,8 @@ struct XamlControl: View {
             .disabled(rawEnabled?.lowercased() == "false")
             .allowsHitTesting(options["IsHitTestVisible"] != "False")
 
-        if let menu = node.property("ContextMenu")?.content.first(where: { $0.name == "ContextMenu" }),
+        let hasGroupRowMenu = page == "ScriptControlPage" && XamlElement.binding(options["ItemsSource"]) == "ScriptGroups"
+        if !hasGroupRowMenu, let menu = node.property("ContextMenu")?.content.first(where: { $0.name == "ContextMenu" }),
            options["IsHitTestVisible"] != "False", rawEnabled?.lowercased() != "false" {
             let withMenu = view.contextMenu { contextItems(menu.children) }
             if let help = presentation.raw(options["ToolTip"]), !help.isEmpty {
@@ -228,7 +229,8 @@ struct XamlControl: View {
         if index > 0 && index < count - 1 {
             let offset = Binding(get: { (horizontal ? horizontalSplits : verticalSplits)[index] ?? 0 },
                                  set: { if horizontal { horizontalSplits[index] = $0 } else { verticalSplits[index] = $0 } })
-            FluentGridSplitter(axis: horizontal ? .horizontal : .vertical, movement: offset) {
+            FluentGridSplitter(axis: horizontal ? .horizontal : .vertical, movement: offset,
+                               showsIndicator: child["macOS.SplitterAppearance"] != "Hidden") {
                 render(child)
             }
         } else {

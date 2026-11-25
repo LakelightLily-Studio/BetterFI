@@ -359,15 +359,15 @@ struct RecognitionBenchmark {
                                         blue: playing, centerNoise: [255, 30, 255, 30, 30, 30])
         for frame in [fullFrame, paddedFrame, noisyFrame] {
             guard let sampled = MusicNoteDetector.sample(frame), sampled.map(\.center) == playing,
-                  sampled.allSatisfy({ $0.leading == 180 && $0.trailing == 200 }) else {
+                  sampled.allSatisfy({ $0.leading == SIMD4(177, 180, 183, 186) && $0.trailing == SIMD4(197, 200, 203, 206) }) else {
                 fatalError("音游三段取色、单像素异常过滤或透明留边坐标换算错误")
             }
         }
 
         func samples(_ blue: [UInt8], leading: UInt8 = 180, trailing: UInt8 = 200) -> [MusicNoteDetector.Sample] {
             blue.enumerated().map { index, center in
-                MusicNoteDetector.Sample(leading: index == 0 ? leading : 180, center: center,
-                                         trailing: index == 0 ? trailing : 200)
+                MusicNoteDetector.Sample(leading: SIMD4(repeating: index == 0 ? leading : 180), center: center,
+                                         trailing: SIMD4(repeating: index == 0 ? trailing : 200))
             }
         }
 
@@ -376,7 +376,7 @@ struct RecognitionBenchmark {
         guard detector.update(samples: samples(playing), at: .zero).isEmpty, !detector.isArmed,
               detector.update(samples: samples(idle), at: .milliseconds(5)).isEmpty, detector.isArmed,
               detector.update(samples: samples(playing), at: .milliseconds(10)) == [.press(0), .press(2)],
-              detector.update(samples: samples(idle), at: .milliseconds(45)).isEmpty,
+              detector.update(samples: samples(idle), at: .milliseconds(23)).isEmpty,
               detector.update(samples: samples(playing), at: .milliseconds(46)).isEmpty,
               detector.update(samples: samples(idle), at: .milliseconds(180)) == [.release(0), .release(2)],
               detector.update(samples: samples(playing), at: .milliseconds(210)) == [.press(0), .press(2)] else {
@@ -422,7 +422,47 @@ struct RecognitionBenchmark {
               stale.update(samples: samples(idle, trailing: 140), at: .milliseconds(80)).isEmpty else {
             fatalError("间隔过久的上下采样不能拼成同一个音符")
         }
-        print("千音雅集三段取样、跨帧长音、松键确认、和弦与 50 毫秒间隔连音检查通过")
+
+        func onFirstLane(_ sample: MusicNoteDetector.Sample) -> [MusicNoteDetector.Sample] {
+            var frame = samples(idle)
+            frame[0] = sample
+            return frame
+        }
+        let idleLeading = SIMD4<UInt8>(repeating: 180)
+        let idleTrailing = SIMD4<UInt8>(repeating: 200)
+        let farAbove = SIMD4<UInt8>(180, 180, 126, 120)
+        let farBelow = SIMD4<UInt8>(200, 200, 128, 135)
+        var fastCrossing = MusicNoteDetector()
+        guard fastCrossing.update(samples: samples(idle), at: .zero).isEmpty,
+              fastCrossing.update(samples: onFirstLane(.init(leading: farAbove, center: 220, trailing: idleTrailing)),
+                                  at: .milliseconds(16)).isEmpty,
+              fastCrossing.update(samples: onFirstLane(.init(leading: idleLeading, center: 220, trailing: farBelow)),
+                                  at: .milliseconds(32)) == [.press(0)] else {
+            fatalError("高速音符跨过旧的近距采样时应由远距采样补判")
+        }
+        var farNoise = MusicNoteDetector()
+        let oneDarkRow = SIMD4<UInt8>(180, 180, 180, 120)
+        guard farNoise.update(samples: samples(idle), at: .zero).isEmpty,
+              farNoise.update(samples: onFirstLane(.init(leading: oneDarkRow, center: 220, trailing: idleTrailing)),
+                              at: .milliseconds(16)).isEmpty,
+              farNoise.update(samples: onFirstLane(.init(leading: idleLeading, center: 220, trailing: farBelow)),
+                              at: .milliseconds(32)).isEmpty else {
+            fatalError("远处单行变化不应误触发高速音符")
+        }
+
+        let longBody = onFirstLane(.init(leading: farAbove, center: 205, trailing: idleTrailing))
+        var tapToHold = MusicNoteDetector()
+        guard tapToHold.update(samples: samples(idle), at: .zero).isEmpty,
+              tapToHold.update(samples: samples(hit), at: .milliseconds(16)) == [.press(0)],
+              tapToHold.update(samples: samples(idle), at: .milliseconds(32)) == [.release(0)],
+              tapToHold.update(samples: longBody, at: .milliseconds(48)) == [.press(0)],
+              tapToHold.update(samples: samples(idle), at: .milliseconds(64)).isEmpty,
+              tapToHold.update(samples: longBody, at: .milliseconds(80)).isEmpty,
+              tapToHold.update(samples: samples(idle), at: .milliseconds(96)).isEmpty,
+              tapToHold.update(samples: samples(idle), at: .milliseconds(112)) == [.release(0)] else {
+            fatalError("短音松键后应能立刻按下同轨长音，并抗住中途亮帧")
+        }
+        print("千音雅集多高度取样、高速长音、松键确认、和弦与同轨短音接长音检查通过")
     }
 
     /// 按给定区域生成不透明游戏内容，缓冲区的其余位置保持透明。
@@ -446,10 +486,12 @@ struct RecognitionBenchmark {
             let pixel = base.advanced(by: row * bytesPerRow + column * 4).assumingMemoryBound(to: UInt8.self)
             for offset in [-bytesPerRow, -4, 0, 4, bytesPerRow] { pixel[offset] = blue[index] }
             if let centerNoise { pixel[0] = centerNoise[index] }
-            let bandDelta = Int((12 * region.height / 1200).rounded()) * bytesPerRow
-            for offset in [-4, 0, 4] {
-                pixel[offset - bandDelta] = 180
-                pixel[offset + bandDelta] = 200
+            for (tap, distance) in [7.0, 12, 22, 34].enumerated() {
+                let bandDelta = Int((distance * region.height / 1200).rounded()) * bytesPerRow
+                for offset in [-4, 0, 4] {
+                    pixel[offset - bandDelta] = UInt8(177 + tap * 3)
+                    pixel[offset + bandDelta] = UInt8(197 + tap * 3)
+                }
             }
         }
         CVPixelBufferUnlockBaseAddress(buffer, [])

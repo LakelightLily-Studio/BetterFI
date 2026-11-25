@@ -3,11 +3,11 @@ import Foundation
 
 /// 按 macOS 16:10 实测判定点取色，用空闲亮度和两道阈值区分音符与波动。
 struct MusicNoteDetector {
-    /// 同一轨道在判定线上方、线上和下方的蓝色亮度。
+    /// 同一轨道在判定线及其上下四个高度的蓝色亮度。
     struct Sample: Sendable {
-        let leading: UInt8
+        let leading: SIMD4<UInt8>
         let center: UInt8
-        let trailing: UInt8
+        let trailing: SIMD4<UInt8>
     }
 
     /// 积累的按键状态以轨道索引区分，支持同一帧触发多键。
@@ -24,13 +24,14 @@ struct MusicNoteDetector {
         (325, 1027), (582, 1027), (836, 1030), (1088, 1030), (1339, 1028), (1591, 1030)
     ]
     private static let idleBlue: UInt8 = 220
-    private static let minimumHold = Duration.milliseconds(36)
+    private static let minimumTapHold = Duration.milliseconds(14)
+    private static let minimumLongHold = Duration.milliseconds(36)
     private static let sustainedAfter = Duration.milliseconds(50)
-    private static let bandOffset = 12.0
+    private static let bandOffsets = SIMD4<Double>(7, 12, 22, 34)
 
     /// 每条轨道独立校准亮度，并记住音符跨越判定线的顺序。
     private struct Lane {
-        var idle = Sample(leading: 0, center: 0, trailing: 0)
+        var idle = Sample(leading: .zero, center: 0, trailing: .zero)
         var leadingAt: Duration?
         var wasTrailing = false
         var pressedAt: Duration?
@@ -41,13 +42,12 @@ struct MusicNoteDetector {
 
         mutating func update(_ sample: Sample, at time: Duration, displayedAt: Duration, index: Int) -> Transition? {
             guard ready else {
-                idle = Sample(leading: max(idle.leading, sample.leading), center: max(idle.center, sample.center),
-                              trailing: max(idle.trailing, sample.trailing))
+                calibrate(with: sample, center: max(idle.center, sample.center))
                 return nil
             }
 
-            let leading = Self.isCovered(sample.leading, idle: idle.leading)
-            let trailing = Self.isCovered(sample.trailing, idle: idle.trailing)
+            let leading = Self.isBandCovered(sample.leading, idle: idle.leading)
+            let trailing = Self.isBandCovered(sample.trailing, idle: idle.trailing)
             let crossed = trailing && !wasTrailing && leadingAt.map {
                 displayedAt > $0 && displayedAt - $0 <= .milliseconds(45)
             } == true
@@ -56,10 +56,14 @@ struct MusicNoteDetector {
             let pressBelow = min(MusicNoteDetector.idleBlue, idle.center - 7)
             let releaseAt = min(MusicNoteDetector.idleBlue + 3, idle.center - 2)
             let centerCovered = sample.center < pressBelow
+            let span = Self.isCovered(sample.leading[1], idle: idle.leading[1]) &&
+                Self.isCovered(sample.trailing[1], idle: idle.trailing[1])
+            let longHead = centerCovered && Self.isCovered(sample.leading[2], idle: idle.leading[2]) &&
+                Self.isCovered(sample.leading[3], idle: idle.leading[3])
 
             if let pressedAt {
                 if sample.center < releaseAt {
-                    if centerCovered, (leading && trailing) || time - pressedAt >= MusicNoteDetector.sustainedAfter {
+                    if span || longHead || (centerCovered && time - pressedAt >= MusicNoteDetector.sustainedAfter) {
                         sustained = true
                     }
                     sawClearFrame = false
@@ -67,22 +71,44 @@ struct MusicNoteDetector {
                 }
                 let confirmed = !sustained || sawClearFrame
                 sawClearFrame = true
-                guard confirmed, time - pressedAt >= MusicNoteDetector.minimumHold else { return nil }
+                let minHold = sustained ? MusicNoteDetector.minimumLongHold : MusicNoteDetector.minimumTapHold
+                guard confirmed, time - pressedAt >= minHold else { return nil }
                 self.pressedAt = nil
                 return .release(index)
             }
 
             if centerCovered || crossed {
                 pressedAt = time
-                sustained = leading && trailing
+                sustained = span || longHead || (crossed && leading)
                 sawClearFrame = false
                 return .press(index)
             }
             if sample.center >= releaseAt, !leading, !trailing {
-                idle = Sample(leading: max(idle.leading, sample.leading), center: idle.center,
-                              trailing: max(idle.trailing, sample.trailing))
+                calibrate(with: sample, center: idle.center)
             }
             return nil
+        }
+
+        /// 各高度自己的背景亮度不同，分别更新参考值。
+        private mutating func calibrate(with sample: Sample, center: UInt8) {
+            var leading = idle.leading
+            var trailing = idle.trailing
+            for tap in 0..<SIMD4<UInt8>.scalarCount {
+                leading[tap] = max(leading[tap], sample.leading[tap])
+                trailing[tap] = max(trailing[tap], sample.trailing[tap])
+            }
+            idle = Sample(leading: leading, center: center, trailing: trailing)
+        }
+
+        /// 保留靠近判定线的旧阈值。更远处需要两行共同变化，抑制背景抖动。
+        private static func isBandCovered(_ blue: SIMD4<UInt8>, idle: SIMD4<UInt8>) -> Bool {
+            if isCovered(blue[1], idle: idle[1]) { return true }
+            var covered = 0
+            for tap in 0..<SIMD4<UInt8>.scalarCount where isCovered(blue[tap], idle: idle[tap]) {
+                covered += 1
+                if covered == 2 { return true }
+            }
+            return false
         }
 
         private static func isCovered(_ blue: UInt8, idle: UInt8) -> Bool {
@@ -118,7 +144,9 @@ struct MusicNoteDetector {
         guard let region = gameRegion(in: bytes, bytesPerRow: bytesPerRow) else { return nil }
         let scaleX = Double(region.columns.count) / Double(width)
         let scaleY = Double(region.rows.count) / Double(height)
-        let bandDelta = Int((bandOffset * scaleY).rounded()) * bytesPerRow
+        let rows = bandOffsets * scaleY
+        let deltas = SIMD4<Int>(Int(rows[0].rounded()) * bytesPerRow, Int(rows[1].rounded()) * bytesPerRow,
+                               Int(rows[2].rounded()) * bytesPerRow, Int(rows[3].rounded()) * bytesPerRow)
         return lanePositions.map { point in
             let column = region.columns.lowerBound + Int((Double(point.column) * scaleX).rounded())
             let row = region.rows.lowerBound + Int((Double(point.row) * scaleY).rounded())
@@ -129,10 +157,18 @@ struct MusicNoteDetector {
             let below = center[bytesPerRow]
             let line = median(center[0], max(min(left, right), min(above, below)),
                               min(max(left, right), max(above, below)))
-            return Sample(leading: median(center[-bandDelta - 4], center[-bandDelta], center[-bandDelta + 4]),
-                          center: line,
-                          trailing: median(center[bandDelta - 4], center[bandDelta], center[bandDelta + 4]))
+            return Sample(leading: band(at: center, deltas: deltas, direction: -1), center: line,
+                          trailing: band(at: center, deltas: deltas, direction: 1))
         }
+    }
+
+    private static func band(at center: UnsafePointer<UInt8>, deltas: SIMD4<Int>, direction: Int) -> SIMD4<UInt8> {
+        var values = SIMD4<UInt8>.zero
+        for tap in 0..<SIMD4<UInt8>.scalarCount {
+            let offset = direction * deltas[tap]
+            values[tap] = median(center[offset - 4], center[offset], center[offset + 4])
+        }
+        return values
     }
 
     private static func median(_ first: UInt8, _ second: UInt8, _ third: UInt8) -> UInt8 {

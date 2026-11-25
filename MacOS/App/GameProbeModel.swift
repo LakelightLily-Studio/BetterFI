@@ -122,6 +122,12 @@ final class GameProbeModel {
     var isBusy: Bool { operation != nil || isAutoPicking }
     var canStartCapture: Bool { !captureStarted && operation == nil }
     var canStopTask: Bool { isBusy || maps.isRecording || storyActive }
+    /// 实时触发可以暂停，只有其他独立任务或路线录制会阻止演奏启动。
+    var musicStartBlockReason: String? {
+        if maps.isRecording { return "请先停止路线录制。" }
+        if operation != nil { return "请等待当前任务结束。" }
+        return nil
+    }
     var gameWindowIsForeground: Bool {
         guard operation == nil, !maps.isRecording, realtimeTask != nil || captureStarted,
               captureConnection?.window.isGame != false,
@@ -340,25 +346,36 @@ final class GameProbeModel {
         return nil
     }
 
-    /// 单曲与专辑共用原神前台窗口、任务互斥和停止入口。
+    /// 单曲与专辑临时接管实时触发的窗口，演奏结束后恢复实时触发。
     func startMusicGame(_ mode: MusicAlbumTask.Mode) {
+        guard musicStartBlockReason == nil else { return }
         guard captureConnection?.window.isGame != false else {
-            status = "请在截图器中选择原神窗口，再启动自动千音雅集。"
+            showToast("请在截图器中选择原神窗口，再启动自动千音雅集。")
             return
         }
-        run { app in
+        guard let app = gameApplication else {
+            hasGame = false
+            showToast(captureStarted ? "所选原神窗口已退出，请重新连接截图器。" : "请先启动原神，再开始自动演奏。")
+            return
+        }
+        let windowID = captureConnection?.window.id
+        let difficulty = musicAlbumSettings.difficulty
+        let mustCanorus = musicAlbumSettings.mustCanorus
+        dismissToast()
+        run(in: app, allowWhilePicking: true, music: mode) { app in
             try self.requireScreenAccess()
             try self.requireInputAccess()
-            self.musicMode = mode
-            defer { self.musicMode = nil }
-            let windowID = self.captureConnection?.window.id
-            let difficulty = self.musicAlbumSettings.difficulty
-            let mustCanorus = self.musicAlbumSettings.mustCanorus
             try await self.prepareInput(in: app)
             try await MusicAlbumTask.run(mode, in: app, windowID: windowID, difficulty: difficulty, mustCanorus: mustCanorus) {
                 self.status = $0
             }
         }
+    }
+
+    /// 仅停止对应的演奏，保留自动拾取和自动剧情的运行请求。
+    func stopMusicGame(_ mode: MusicAlbumTask.Mode) {
+        guard musicMode == mode else { return }
+        operation?.cancel()
     }
 
     /// 自动剧情与拾取共享一条窗口流，剧情占用画面时跳过拾取。
@@ -1187,7 +1204,7 @@ final class GameProbeModel {
     }
 
     /// 共享已经定位到目标应用的任务生命周期与取消入口。
-    private func run(in app: NSRunningApplication, allowWhilePicking: Bool = false,
+    private func run(in app: NSRunningApplication, allowWhilePicking: Bool = false, music: MusicAlbumTask.Mode? = nil,
                      _ action: @escaping @MainActor (NSRunningApplication) async throws -> Void) {
         guard operation == nil, allowWhilePicking || !isAutoPicking else { return }
         let endingRealtime = realtimeTask
@@ -1195,6 +1212,7 @@ final class GameProbeModel {
         endingRealtime?.cancel()
         hasGame = true
         status = "正在处理…"
+        musicMode = music
         operation = Task {
             await endingRealtime?.value
             do {
@@ -1203,9 +1221,11 @@ final class GameProbeModel {
             } catch is CancellationError {
                 status = "操作已取消。"
             } catch {
-                status = error.localizedDescription
+                if music != nil { showToast(error.localizedDescription) }
+                else { status = error.localizedDescription }
             }
             await recognizer.close()
+            musicMode = nil
             operation = nil
             resumeRealtimeIfReady()
         }

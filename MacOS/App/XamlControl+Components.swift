@@ -173,7 +173,7 @@ extension XamlControl {
         }
         .buttonStyle(style)
         .disabled(action == nil)
-        .help(action == nil ? "未移植" : presentation.raw(options["ToolTip"]) ?? "")
+        .help(config.help ?? (action == nil ? "未移植" : presentation.raw(options["ToolTip"]) ?? ""))
         .accessibilityLabel(config.label ?? presentation.text(node))
         .keyboardShortcut(options["IsDefault"] == "True" ? .defaultAction
             : options["IsCancel"] == "True" ? .cancelAction : nil)
@@ -197,7 +197,7 @@ extension XamlControl {
     }
 
     private func buttonConfiguration(_ options: [String: String])
-        -> (label: String?, icon: String?, prominent: Bool, action: (() -> Void)?) {
+        -> (label: String?, icon: String?, prominent: Bool, action: (() -> Void)?, help: String?) {
         let command = XamlElement.binding(options["Command"])
         switch node.name {
         case "TwoStateButton":
@@ -205,20 +205,22 @@ extension XamlControl {
             let prefix = active ? "Disable" : "Enable"
             let path = XamlElement.binding(options[prefix + "Command"])
             return (presentation.raw(options[prefix + "Content"]), options[prefix + "Icon"], false,
-                    session.action(path, page: page))
+                    session.action(path, page: page), nil)
         case "SoloTaskButton":
             guard let mode = XamlElement.binding(options["State"]).flatMap(MusicAlbumTask.Mode.init(rawValue:)) else {
-                return ("启动", "{ui:SymbolIcon Play24}", false, nil)
+                return ("启动", "{ui:SymbolIcon Play24}", false, nil, nil)
             }
-            let running = session.model.musicMode == mode
-            let operation: (() -> Void)? = running ? session.model.cancel : !session.model.isBusy ? {
-                session.model.startMusicGame(mode)
-            } : nil
-            return (running ? "停止" : "启动", running ? "{ui:SymbolIcon Dismiss24}" : "{ui:SymbolIcon Play24}",
-                    false, operation)
+            let model = session.model
+            if model.musicMode == mode {
+                return ("停止", "{ui:SymbolIcon Dismiss24}", false, { model.stopMusicGame(mode) }, nil)
+            }
+            if let reason = model.musicStartBlockReason {
+                return ("启动", "{ui:SymbolIcon Play24}", false, nil, reason)
+            }
+            return ("启动", "{ui:SymbolIcon Play24}", false, { model.startMusicGame(mode) }, nil)
         default:
             return (presentation.raw(options["Content"] ?? options["Header"]),
-                    options["Icon"], false, session.action(command, page: page))
+                    options["Icon"], false, session.action(command, page: page), nil)
         }
     }
 

@@ -118,7 +118,8 @@ final class AutoStoryAudio {
     }
 
     /// 使用原版的起播宽限、强弱语音阈值和静音窗口。
-    func waitResult(since start: ContinuousClock.Instant, maximum: Duration) -> WaitResult {
+    func waitResult(since start: ContinuousClock.Instant, maximum: Duration,
+                    speechStartGrace: Duration = .seconds(5)) -> WaitResult {
         let now = ContinuousClock.now
         let elapsed = now - start
         if elapsed >= maximum { return .done }
@@ -129,7 +130,7 @@ final class AutoStoryAudio {
         let heardSpeech = lastSpeech.map { $0 >= start - .milliseconds(300) } ?? false
         let required: Duration = heardSpeech ? .milliseconds(1500) : .milliseconds(1200)
         let quiet = quietSince.map { lastSample - $0 } ?? .zero
-        if !heardSpeech && elapsed < .seconds(5) { return .waiting("等待语音起播") }
+        if !heardSpeech && elapsed < speechStartGrace { return .waiting("等待语音起播") }
         if quiet >= required { return .done }
         return .waiting(heardSpeech ? "等待语音结束" : "等待静音确认")
     }

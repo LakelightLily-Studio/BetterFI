@@ -34,7 +34,7 @@ final class AutoStoryTrigger {
     private let vision = AutoStoryVision()
     private let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "AutoStory")
     private var lastTalkRecognition: Bool?
-    private var loggedInput = false
+    private var lastInputKind: String?
     private var prepared = false
     private var nextCheck = ContinuousClock.now
     private var nextHangout = ContinuousClock.now
@@ -45,6 +45,7 @@ final class AutoStoryTrigger {
     private var closePageSince: ContinuousClock.Instant?
     private var pendingOption: PendingOption?
     private var pendingAdvance: ContinuousClock.Instant?
+    private var lastChoiceSignal: ContinuousClock.Instant?
     private var followUp: FollowUp?
     private var earliestAction = ContinuousClock.now
     private var followUpExpires = ContinuousClock.now
@@ -121,10 +122,10 @@ final class AutoStoryTrigger {
                 && PlayCoverGame.windowBounds(source.windowID, processID: app.processIdentifier) == bounds
         }
 
-        func logInput() {
-            guard !loggedInput else { return }
-            loggedInput = true
-            logger.notice("自动剧情已向前台原神发送输入。")
+        func logInput(_ kind: String) {
+            guard lastInputKind != kind else { return }
+            lastInputKind = kind
+            logger.notice("自动剧情已向前台原神发送输入：\(kind, privacy: .public)。")
         }
 
         @discardableResult
@@ -147,7 +148,7 @@ final class AutoStoryTrigger {
                 if PlayCoverGame.isForeground(app) { up.post(tap: .cghidEventTap) }
                 else if !app.isTerminated { up.postToPid(app.processIdentifier) }
             }
-            logInput()
+            logInput("鼠标点击")
             report("自动剧情：\(message)")
             try await Task.sleep(for: .milliseconds(32))
             return true
@@ -166,7 +167,7 @@ final class AutoStoryTrigger {
         func tap(_ code: Int, _ message: String) async throws -> Bool {
             guard valid() else { return false }
             try await PlayCoverGame.tap(code, in: app, holdDuration: .milliseconds(32))
-            logInput()
+            logInput(code == kVK_Space ? "空格推进" : "剧情按键")
             report("自动剧情：\(message)")
             return true
         }
@@ -218,6 +219,19 @@ final class AutoStoryTrigger {
                try await click(frame.point(confirm), "交付物品") { followUp = nil }
             return true
         case nil: break
+        }
+
+        let voiceMaximum = voiceWaitMaximum
+        let showsChoice = observation.talk && (
+            !observation.options.isEmpty || observation.exclamation != nil || observation.interaction
+                || !observation.hangout.isEmpty
+        )
+        if showsChoice { lastChoiceSignal = now }
+        if voiceMaximum > .zero, !showsChoice,
+           lastChoiceSignal.map({ now - $0 < .milliseconds(700) }) == true {
+            // 选项淡入或短暂漏识别时保留正在等待的目标，防止空格选中游戏默认回复。
+            pendingAdvance = nil
+            return true
         }
 
         if observation.talk {
@@ -272,18 +286,20 @@ final class AutoStoryTrigger {
             }
 
             if settings.enabled(.hangout), !observation.hangout.isEmpty {
-                clearOption()
                 pendingAdvance = nil
                 let options = try await vision.options(in: frame, hangout: true)
                 guard valid(), settings.enabled(.hangout), let chosen = chooseHangout(from: options) else { return true }
                 let delay = settings.duration(.hangoutDelay)
                 let target = Target(box: chosen.box, text: chosen.text)
+                let voiceReady = canChoose(target, now: now, fallbackDelay: .zero)
                 if delay > .zero {
                     if pendingHangout?.target != target { pendingHangout = (target, now) }
                     guard let pendingHangout, now - pendingHangout.since >= delay else { return true }
                 }
+                guard voiceReady else { return true }
                 if try await click(frame.point(chosen.box), "邀约 · \(chosen.text.isEmpty ? "选择分支" : chosen.text)") {
                     pendingHangout = nil
+                    clearOption()
                     hangoutCoolingUntil = .now + .milliseconds(1200)
                 }
                 return true
@@ -298,6 +314,7 @@ final class AutoStoryTrigger {
             if settings.enabled(.quick), now >= hangoutCoolingUntil {
                 pendingAdvance = pendingAdvance ?? now
                 if let pendingAdvance, now - pendingAdvance >= settings.duration(.confirmDelay),
+                   voiceAllowsAdvance(since: pendingAdvance, maximum: voiceMaximum),
                    try await tap(kVK_Space, "推进对话") {
                     self.pendingAdvance = nil
                 }
@@ -398,10 +415,23 @@ final class AutoStoryTrigger {
         return target ?? options.first { !$0.box.selected } ?? options.first
     }
 
-    private func canChoose(_ target: Target, now: ContinuousClock.Instant) -> Bool {
-        let maximum = settings.duration(.voiceTimeout)
-        let voice = settings.enabled(.waitForVoice) && maximum > .zero
-        let delay = settings.duration(.optionDelay)
+    private var voiceWaitMaximum: Duration {
+        settings.enabled(.waitForVoice) ? settings.duration(.voiceTimeout) : .zero
+    }
+
+    /// 开启语音等待后，快速推进同样会等待正在播放的台词，纯文本只用较短的起播宽限。
+    private func voiceAllowsAdvance(since start: ContinuousClock.Instant, maximum: Duration) -> Bool {
+        guard maximum > .zero else { return true }
+        if case .waiting = audio.waitResult(since: start, maximum: maximum, speechStartGrace: .seconds(1)) {
+            return false
+        }
+        return true
+    }
+
+    private func canChoose(_ target: Target, now: ContinuousClock.Instant, fallbackDelay: Duration? = nil) -> Bool {
+        let maximum = voiceWaitMaximum
+        let voice = maximum > .zero
+        let delay = fallbackDelay ?? settings.duration(.optionDelay)
         if pendingOption?.target != target || pendingOption?.voice != voice {
             pendingOption = PendingOption(target: target, since: now, voice: voice)
         }
@@ -429,10 +459,11 @@ final class AutoStoryTrigger {
     func reset() {
         lastTalk = nil
         lastTalkRecognition = nil
-        loggedInput = false
+        lastInputKind = nil
         closePageSince = nil
         clearOption()
         pendingAdvance = nil
+        lastChoiceSignal = nil
         pendingHangout = nil
         followUp = nil
         followUpBounds = nil

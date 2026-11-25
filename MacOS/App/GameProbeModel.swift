@@ -369,11 +369,19 @@ final class GameProbeModel {
             } catch is CancellationError {
                 // 停止截图或进入独立任务时保留调用方设置的状态。
             } catch {
-                status = error.localizedDescription
-                storyRunRequested = false
+                if !app.isTerminated {
+                    status = error.localizedDescription
+                    storyRunRequested = false
+                }
             }
             await story.close()
             await recognizer.close()
+            if app.isTerminated, !Task.isCancelled {
+                // PlayCover 应用分辨率设置时会重启游戏。保留用户开关，待监视器连接新进程。
+                autoPickRestorePending = autoPickRestorePending || (autoPickEnabled && isAutoPicking)
+                if gameCaptureSource?.window.target.processID == app.processIdentifier { gameCaptureSource = nil }
+                status = "正在等待原神重新启动，实时触发会自动恢复。"
+            }
             isAutoPicking = false
             realtimeTask = nil
             updateStoryAudio()
@@ -519,11 +527,6 @@ final class GameProbeModel {
             }
             story.reset()
             gameCaptureSource = nil
-        }
-        if app.isTerminated {
-            hasGame = false
-            storyRunRequested = false
-            status = "原神已退出，实时触发已停止。"
         }
     }
 
@@ -1129,8 +1132,8 @@ final class GameProbeModel {
 
     /// 普通窗口仍可手动连接。拾取只参考同一原神进程的窗口。
     private var preferredGameWindowID: CGWindowID? {
-        guard let window = captureConnection?.window, window.isGame else { return nil }
-        return window.id
+        guard let connection = captureConnection, connection.window.isGame, !connection.app.isTerminated else { return nil }
+        return connection.window.id
     }
 
     /// 窗口偏好和所属进程未变化时，回退到的主窗口也可以复用。
@@ -1144,15 +1147,22 @@ final class GameProbeModel {
     private func refreshGameCaptureSource(in app: NSRunningApplication) async throws -> PlayCoverGame.WindowSource? {
         let preferredID = preferredGameWindowID
         let source = try await PlayCoverGame.findWindow(processID: app.processIdentifier, preferredGameWindowID: preferredID)
-        guard preferredID == preferredGameWindowID else { return nil }
-        gameCaptureSource = source.map { (window: $0, preferredID: preferredID) }
+        guard !app.isTerminated, preferredID == preferredGameWindowID else { return nil }
+        // 手动连接过原神时，用重启后同一服务器版本的新主窗口更新截图器目标。
+        if let source, let connection = captureConnection, connection.window.isGame,
+           connection.app.isTerminated, connection.app.bundleIdentifier == app.bundleIdentifier {
+            captureConnection = (source.target, app)
+        }
+        gameCaptureSource = source.map { (window: $0, preferredID: preferredGameWindowID) }
         return source
     }
 
     /// 通用截图窗口不会改变拾取的原神目标。剧情始终使用截图器明确选中的原神窗口。
     private var realtimeApplication: NSRunningApplication? {
         if let connection = captureConnection, connection.window.isGame {
-            return connection.app.isTerminated ? nil : connection.app
+            if !connection.app.isTerminated { return connection.app }
+            guard let bundleIdentifier = connection.app.bundleIdentifier else { return nil }
+            return NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first { !$0.isTerminated }
         }
         return PlayCoverGame.running
     }

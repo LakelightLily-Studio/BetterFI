@@ -63,7 +63,7 @@ enum PlayCoverGame {
 
     static var running: NSRunningApplication? {
         for identifier in gameBundleIDs {
-            if let app = NSRunningApplication.runningApplications(withBundleIdentifier: identifier).first {
+            if let app = NSRunningApplication.runningApplications(withBundleIdentifier: identifier).first(where: { !$0.isTerminated }) {
                 return app
             }
         }

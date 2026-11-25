@@ -10,6 +10,7 @@ struct AutoStoryBox: Decodable, Hashable, Sendable {
     let height: Int
     let selected: Bool
     let orange: Bool
+    var service: AutoStoryService?
 
     var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
 }
@@ -90,6 +91,8 @@ actor AutoStoryVision {
         let box: AutoStoryBox
         let text: String
         let orange: Bool
+
+        var service: AutoStoryService? { box.service ?? AutoStoryService.recognize(text, orange: orange) }
     }
 
     /// 同一选项的像素未变化时，延迟和语音等待期间可直接复用之前的 OCR。

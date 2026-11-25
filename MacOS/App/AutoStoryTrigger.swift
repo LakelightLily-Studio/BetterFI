@@ -223,37 +223,41 @@ final class AutoStoryTrigger {
         if observation.talk {
             lastTalk = now
             closePageSince = nil
-            if let exclamation = observation.exclamation, settings.choice != .manual {
-                pendingAdvance = nil
-                pendingHangout = nil
-                let target = Target(box: exclamation, text: "任务选项")
-                if canChoose(target, now: now), try await click(frame.point(exclamation), target.text) { clearOption() }
-                return true
-            }
-            if !observation.options.isEmpty {
+            if !observation.options.isEmpty || observation.exclamation != nil {
                 pendingAdvance = nil
                 pendingHangout = nil
                 guard now >= nextDialog else { return true }
                 let options = try await vision.options(in: frame, hangout: false)
                 guard valid() else { return true }
-                guard let option = chooseOption(from: options) else { clearOption(); return true }
+                let option = chooseOption(from: options)
+                let service = option?.service.flatMap { settings.enabled($0.setting) ? $0 : nil }
+                if let exclamation = observation.exclamation, service == nil, settings.choice != .manual {
+                    let target = Target(box: exclamation, text: "任务选项")
+                    if canChoose(target, now: now), try await click(frame.point(exclamation), target.text) { clearOption() }
+                    return true
+                }
+                guard let option else { clearOption(); return true }
                 let target = Target(box: option.box, text: option.text)
                 guard canChoose(target, now: now) else { return true }
-                let label = option.text.isEmpty ? "点击对话选项" : option.text
+                let label = service?.title ?? (option.text.isEmpty ? "点击对话选项" : option.text)
                 let point = CGPoint(x: (option.box.rect.minX + min(30, option.box.rect.width / 2)) / frame.size.width,
                                     y: option.box.rect.midY / frame.size.height)
                 if try await click(point, label) {
                     clearOption()
                     nextDialog = .now + .milliseconds(200)
-                    if option.orange && Self.dailyOption(option.text) && settings.enabled(.daily) {
-                        move(to: .daily(confirmed: false), after: .milliseconds(800), timeout: .seconds(10))
-                    } else if option.orange && Self.expeditionOption(option.text) && settings.enabled(.expedition) {
-                        move(to: .collect, after: .milliseconds(800), timeout: .seconds(4))
+                    if let service {
+                        logger.notice("自动剧情选择凯瑟琳的\(service.title, privacy: .public)选项。")
+                        switch service {
+                        case .daily:
+                            move(to: .daily(confirmed: false), after: .milliseconds(800), timeout: .seconds(10))
+                        case .expedition:
+                            move(to: .collect, after: .milliseconds(800), timeout: .seconds(4))
+                        }
                     }
                 }
                 return true
             }
-            if observation.interaction || observation.exclamation != nil {
+            if observation.interaction {
                 pendingAdvance = nil
                 pendingHangout = nil
                 guard settings.choice != .manual else { clearOption(); return true }
@@ -350,22 +354,24 @@ final class AutoStoryTrigger {
             if rules.select.contains(where: { option.text.contains($0) }) { return option }
             if rules.pause.contains(where: { option.text.contains($0) }) { return nil }
         }
-        if let special = options.first(where: \.orange) {
-            if Self.dailyOption(special.text), !settings.enabled(.daily) { return nil }
-            if Self.expeditionOption(special.text), !settings.enabled(.expedition) { return nil }
-            return special
+        if let service = options.first(where: { option in
+            option.service.map { settings.enabled($0.setting) } == true
+        }) {
+            return service
         }
+        let replies = options.filter { $0.service == nil }
+        if let highlighted = replies.first(where: \.orange) { return highlighted }
         if options.contains(where: { option in rules.defaultPause.contains(where: { option.text.contains($0) }) }) {
             return nil
         }
         switch settings.choice {
-        case .first: return options.first
-        case .last: return options.last
+        case .first: return replies.first
+        case .last: return replies.last
         case .random:
             // 延迟期间维持随机决定，直到同一选项消失或被点选。
-            return options.first { option in
+            return replies.first { option in
                 pendingOption?.target == Target(box: option.box, text: option.text)
-            } ?? options.randomElement()
+            } ?? replies.randomElement()
         case .manual: return nil
         }
     }
@@ -433,7 +439,5 @@ final class AutoStoryTrigger {
 
     func close() async { reset(); await vision.close() }
 
-    private static func dailyOption(_ text: String) -> Bool { text.contains("每日") || text.contains("委托") }
-    private static func expeditionOption(_ text: String) -> Bool { text.contains("探索") || text.contains("派遣") }
     private nonisolated static func normalize(_ text: String) -> String { text.filter { !$0.isWhitespace && !$0.isPunctuation } }
 }

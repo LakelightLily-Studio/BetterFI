@@ -61,13 +61,23 @@ internal sealed class AutoStoryVision(string directory) : IDisposable
 
         frame.SetTo(new Scalar(62, 56, 53, 255));
         Place("disabled_ui", 100, 46);
+        Place("icon_option", 1100, 520);
+        Place("icon_daily_reward", 1100, 565);
+        Place("icon_explore", 1100, 632);
+        var services = vision.Recognize(frame, 0, 'F').Options.OrderBy(option => option.Y).ToArray();
+        if (services.Length != 3 || services[0].Service != null || services[1].Service != "daily" ||
+            services[2].Service != "expedition" || services[1].Orange || services[2].Orange)
+            throw new InvalidOperationException("凯瑟琳服务图标未与普通对话选项区分。");
+
+        frame.SetTo(new Scalar(62, 56, 53, 255));
+        Place("disabled_ui", 100, 46);
         Place("hangout_unselected", 650, 540);
         Place("hangout_selected", 1100, 460);
         var hangout = vision.Recognize(frame, Checks.Hangout, 'F');
         if (hangout.Hangout.Count != 2 || hangout.Hangout.Count(option => option.Selected) != 1)
             throw new InvalidOperationException("自动邀约未区分已选和未选分支。");
 
-        Console.WriteLine("自动剧情 16:10 缩放、选项识别和邀约分支检查通过。");
+        Console.WriteLine("自动剧情 16:10 缩放、凯瑟琳选项识别和邀约分支检查通过。");
         return;
 
         void Place(string name, int x, int y)
@@ -101,11 +111,18 @@ internal sealed class AutoStoryVision(string directory) : IDisposable
     }
 
     /// <summary>所有位置以缩放后的截图像素表示。</summary>
-    private sealed record Box(int X, int Y, int Width, int Height, bool Selected = false, bool Orange = false)
+    /// <param name="X">左边界。</param>
+    /// <param name="Y">上边界。</param>
+    /// <param name="Width">区域宽度。</param>
+    /// <param name="Height">区域高度。</param>
+    /// <param name="Selected">邀约选项是否已选择过。</param>
+    /// <param name="Orange">对话选项是否含橙色像素。</param>
+    /// <param name="Service">由凯瑟琳图标识别出的服务类型。</param>
+    private sealed record Box(int X, int Y, int Width, int Height, bool Selected = false, bool Orange = false, string? Service = null)
     {
         /// <summary>将 OpenCV 识别矩形转换为管道响应。</summary>
-        public static Box From(Rect rect, bool selected = false, bool orange = false) =>
-            new(rect.X, rect.Y, rect.Width, rect.Height, selected, orange);
+        public static Box From(Rect rect, bool selected = false, bool orange = false, string? service = null) =>
+            new(rect.X, rect.Y, rect.Width, rect.Height, selected, orange, service);
     }
 
     /// <summary>一帧的识别结果。界面和动作的先后顺序由 Swift 运行时决定。</summary>
@@ -192,18 +209,7 @@ internal sealed class AutoStoryVision(string directory) : IDisposable
             {
                 var choiceArea = new Rect(w / 2, h / 12, w / 3, h - h / 12);
                 result.Exclamation = ToBox(Find("icon_exclamation", choiceArea, atScale: layoutScale));
-                foreach (var (icon, _) in Match("icon_option", choiceArea, 0.82, layoutScale, limit: 8))
-                {
-                    var textArea = new Rect(icon.Right + (int)(6 * layoutScale), icon.Y - (int)(15 * layoutScale),
-                        (int)(535 * layoutScale), icon.Height + (int)(30 * layoutScale));
-                    textArea &= bounds;
-                    if (textArea.Width < 10 || textArea.Height < 5)
-                        continue;
-
-                    using var text = new Mat(GetColor(), textArea);
-                    using var orange = text.InRange(new Scalar(38, 180, 235), new Scalar(70, 214, 255));
-                    result.Options.Add(Box.From(textArea, orange: Cv2.CountNonZero(orange) > textArea.Width * textArea.Height * 0.006));
-                }
+                ReadOptions(choiceArea);
 
                 if (result.Options.Count == 0 && result.Exclamation is null)
                 {
@@ -299,6 +305,40 @@ internal sealed class AutoStoryVision(string directory) : IDisposable
                 suppressed.SetTo(Scalar.All(-1));
             }
             return matches;
+        }
+
+        // 凯瑟琳的服务图标可能直接替换普通气泡，也可能和气泡出现在同一行。
+        void ReadOptions(Rect area)
+        {
+            var rows = Match("icon_option", area, 0.82, layoutScale, limit: 8)
+                .Select(hit => (Icon: hit.Rect, Service: (string?)null)).ToList();
+            foreach (var (name, service) in new[] { ("icon_daily_reward", "daily"), ("icon_explore", "expedition") })
+            {
+                if (Find(name, area, threshold: 0.88) is not { } icon)
+                    continue;
+
+                var index = rows.FindIndex(row => row.Service is null &&
+                    Math.Abs(row.Icon.Y + row.Icon.Height / 2 - icon.Y - icon.Height / 2) <= 22 * layoutScale &&
+                    Math.Abs(row.Icon.X - icon.X) <= 100 * layoutScale);
+                if (index >= 0)
+                    rows[index] = (rows[index].Icon, service);
+                else
+                    rows.Add((icon, service));
+            }
+
+            foreach (var (icon, service) in rows)
+            {
+                var height = (int)(40 * layoutScale);
+                var textArea = new Rect(icon.Right + (int)(6 * layoutScale), icon.Y + (icon.Height - height) / 2,
+                    (int)(535 * layoutScale), height) & bounds;
+                if (textArea.Width < 10 || textArea.Height < 5)
+                    continue;
+
+                using var text = new Mat(GetColor(), textArea);
+                using var orange = text.InRange(new Scalar(38, 180, 235), new Scalar(70, 214, 255));
+                result.Options.Add(Box.From(textArea, service: service,
+                    orange: Cv2.CountNonZero(orange) > textArea.Width * textArea.Height * 0.006));
+            }
         }
 
         void ReadHangout()

@@ -10,6 +10,7 @@ import ImageIO
 struct RecognitionBenchmark {
     @MainActor static func main() async throws {
         checkMusicNotes()
+        try await checkAlbumTitleBounds()
         var presses = 0
         let ready = PickPrompt(detected: true, score: 1, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1, isTransitioning: false, isExcludedIcon: false)
         let sent = try await PickFrameRunner.run(prompt: ready, isForeground: { true }) {
@@ -298,6 +299,27 @@ struct RecognitionBenchmark {
             print("识别超时检查通过")
         }
         await stalled.close()
+    }
+
+    /// 复现专辑图标贴近顶部时的 OCR 区域，并确认裁剪后仍可识别标题。
+    private static func checkAlbumTitleBounds() async throws {
+        let context = CGContext(data: nil, width: 1000, height: 600, bitsPerComponent: 8, bytesPerRow: 1000,
+                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        context.setFillColor(gray: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 1000, height: 600))
+        context.textPosition = CGPoint(x: 65, y: 554)
+        let text = NSAttributedString(string: "All Songs", attributes: [
+            .font: CTFontCreateWithName("Helvetica" as CFString, 30, nil), .foregroundColor: NSColor.white
+        ])
+        CTLineDraw(CTLineCreateWithAttributedString(text), context)
+        let reader = MapTextReader()
+        let image = context.makeImage()!
+        let clipped = try await reader.find(["All Songs"], in: image,
+                                            region: CGRect(x: 0.04, y: 0.888333, width: 0.32, height: 0.13))
+        let outside = try await reader.find(["All Songs"], in: image,
+                                            region: CGRect(x: 0.04, y: 1.05, width: 0.32, height: 0.13))
+        guard clipped != nil, outside == nil else { fatalError("专辑标题 OCR 边界裁剪错误") }
+        print("千音雅集专辑标题 OCR 越界回归通过")
     }
 
     /// 用合成 BGRA 帧验证坐标、通道、和弦和长按，不捕获游戏也不发送按键。

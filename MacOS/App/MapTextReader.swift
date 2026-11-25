@@ -6,10 +6,12 @@ import Vision
 actor MapTextReader {
     func find(_ names: [String], in image: CGImage, region: CGRect) throws -> MapScreenPoint? {
         try Task.checkCancellation()
+        let clipped = region.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !clipped.isEmpty else { return nil }
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
-        request.regionOfInterest = region
+        request.regionOfInterest = clipped
         try VNImageRequestHandler(cgImage: image, orientation: .up).perform([request])
         let normalized = names.map(Self.normalize).filter { !$0.isEmpty }
         let matches = request.results?.compactMap { observation -> (MapScreenPoint, Bool, Float)? in

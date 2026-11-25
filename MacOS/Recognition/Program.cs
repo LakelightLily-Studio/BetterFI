@@ -18,6 +18,15 @@ try
     if (args is ["--story-vad", var voiceModel])
         return AutoStoryVad.Run(voiceModel);
 
+    if (args is ["--music-stream", var musicAssets])
+        return MusicGameVision.Run(musicAssets);
+
+    if (args is ["--music-self-test", var musicTestAssets])
+    {
+        MusicGameVision.SelfTest(musicTestAssets);
+        return 0;
+    }
+
     if (args is ["--map-stream", var mapAssetDirectory, var mapUiDirectory, var scene, var method])
         return MapRecognitionStream.Run(mapAssetDirectory, mapUiDirectory, scene, method);
 

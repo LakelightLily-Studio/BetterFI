@@ -134,6 +134,8 @@ enum WindowsViews {
             adaptScriptControlSidebar(in: document)
         } else if path == "View/Pages/TriggerSettingsPage" {
             adaptTriggerSettings(in: document)
+        } else if path == "View/Pages/TaskSettingsPage" {
+            adaptMusicGameSettings(in: document)
         } else if path.hasPrefix("View/Windows/AutoPick") && path.hasSuffix("ConfigWindow") {
             adaptPickRuleWindow(in: document)
         }
@@ -350,6 +352,15 @@ enum WindowsViews {
             }
             return nil
         }
+    }
+
+    /// macOS 始终使用原生截图流，移除 Windows 专用的管线开关整行。
+    private static func adaptMusicGameSettings(in document: XamlElement) {
+        let binding = "Config.AutoMusicGameConfig.UseCapturePipeline"
+        guard let container = document.first(where: { $0.name == "StackPanel" && $0.children.contains(where: { row in
+            row.name == "Grid" && row.children.contains(where: { XamlElement.binding($0["IsChecked"]) == binding })
+        }) }) else { return }
+        removeStartRows(in: container, toggleBindings: [binding], elementBindings: [])
     }
 
     /// 独立规则窗口使用自绘标题栏，并把底部按钮固定为原版尺寸。

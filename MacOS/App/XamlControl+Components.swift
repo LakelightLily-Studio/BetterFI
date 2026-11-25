@@ -207,11 +207,12 @@ extension XamlControl {
             return (presentation.raw(options[prefix + "Content"]), options[prefix + "Icon"], false,
                     session.action(path, page: page))
         case "SoloTaskButton":
-            let isMusic = XamlElement.binding(options["State"]) == "SoloTaskStates[auto_music_game]"
-            let running = isMusic && session.model.isMusicPlaying
-            let available = isMusic && (!session.model.isBusy || running)
-            let operation: (() -> Void)? = available ? {
-                if running { session.model.cancel() } else { session.model.startMusicGame() }
+            guard let mode = XamlElement.binding(options["State"]).flatMap(MusicAlbumTask.Mode.init(rawValue:)) else {
+                return ("启动", "{ui:SymbolIcon Play24}", false, nil)
+            }
+            let running = session.model.musicMode == mode
+            let operation: (() -> Void)? = running ? session.model.cancel : !session.model.isBusy ? {
+                session.model.startMusicGame(mode)
             } : nil
             return (running ? "停止" : "启动", running ? "{ui:SymbolIcon Dismiss24}" : "{ui:SymbolIcon Play24}",
                     false, operation)
@@ -325,6 +326,13 @@ extension XamlControl {
             FluentKeyPicker(keys: GameProbeModel.autoPickKeys, selection: session.model.autoPickKey) { key in
                 session.model.setAutoPickKey(key)
             }
+        } else if selectedBinding == "Config.AutoMusicGameConfig.MusicLevel" {
+            let settings = session.model.musicAlbumSettings
+            FluentComboBox(title: "专辑目标难度", options: MusicAlbumSettings.Difficulty.allCases.map(\.rawValue),
+                           selection: settings.difficulty.rawValue, placeholder: "传说", style: buttonStyle(options)) {
+                settings.difficulty = MusicAlbumSettings.Difficulty(rawValue: $0) ?? .legendary
+            }
+            .disabled(session.model.musicMode == .album)
         } else {
             Button {} label: {
                 HStack(spacing: 0) {

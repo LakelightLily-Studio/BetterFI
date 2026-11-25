@@ -7,11 +7,15 @@ actor AutoStoryProcess {
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
     private let arguments: [String]
+    private let feature: String
     private var process: Process?
     private var input: FileHandle?
     private var output: FileHandle?
 
-    init(arguments: [String]) { self.arguments = arguments }
+    init(arguments: [String], feature: String = "自动剧情") {
+        self.arguments = arguments
+        self.feature = feature
+    }
 
     /// 大帧通过非阻塞管道传递，使用专用队列等待可写或可读。
     func request<Reply: Decodable & Sendable>(_ type: Reply.Type, payload: Data) throws -> Reply {
@@ -95,6 +99,6 @@ actor AutoStoryProcess {
     }
 
     private func failure(_ message: String) -> NSError {
-        PlayCoverGame.failure("自动剧情：\(message)。")
+        PlayCoverGame.failure("\(feature)：\(message)。")
     }
 }

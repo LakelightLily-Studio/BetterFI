@@ -75,6 +75,11 @@ for rule in default_pause pause select; do
 done
 test -s "$contents/Resources/Recognition/StoryVoice/silero_vad.onnx"
 "$contents/Resources/Recognition/BetterFI.Mac.Recognition" --story-self-test "$story_assets"
+music_assets="$contents/Resources/MusicGame"
+mkdir -p "$music_assets"
+cp "$ui_source/GameTask/AutoMusicGame/Assets/1920x1080/"*.png "$music_assets/"
+cp "$element_templates/btn_white_confirm.png" "$music_assets/"
+"$contents/Resources/Recognition/BetterFI.Mac.Recognition" --music-self-test "$music_assets"
 cp "$story_assets/icon_option.png" "$contents/Resources/icon_option.png"
 for key in F E G; do
     "$contents/Resources/Recognition/BetterFI.Mac.Recognition" --self-test "$contents/Resources/$key.png"

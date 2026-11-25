@@ -11,16 +11,10 @@ enum AutoMusicGameTask {
     private static let keyNames = ["A", "S", "D", "J", "K", "L"]
     private static let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "MusicGame")
 
-    /// 独占运行直到停止、游戏失焦或窗口不再产出画面。
-    static func run(in app: NSRunningApplication, windowID: CGWindowID?, reportArmed: () -> Void) async throws {
-        guard let window = try await PlayCoverGame.findWindow(processID: app.processIdentifier, windowID: windowID) else {
-            throw PlayCoverGame.CaptureUnavailable()
-        }
+    /// 并行识别结算界面，使演奏循环独立于低频界面检测。
+    static func run(in app: NSRunningApplication, window: PlayCoverGame.WindowSource,
+                    waitForResult: @escaping @MainActor () async throws -> Void, reportArmed: () -> Void) async throws {
         let size = "\(Int(window.width.rounded())) × \(Int(window.height.rounded()))"
-        let captureRatio = CGFloat(MusicNoteDetector.width) / CGFloat(MusicNoteDetector.height)
-        guard abs(window.width - window.height * captureRatio) <= 2 else {
-            throw PlayCoverGame.failure("自动千音雅集需要 16:10 游戏画面，当前为 \(size)。")
-        }
         try Task.checkCancellation()
 
         let configuration = SCStreamConfiguration()
@@ -38,9 +32,20 @@ enum AutoMusicGameTask {
         try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: DispatchQueue(label: "BetterFI.MusicCapture", qos: .userInteractive))
         try await setCapture(stream, running: true)
         logger.notice("千音雅集已启动画面捕获，游戏窗口 \(size, privacy: .public)。")
+        var result: Result<Void, any Error>?
+        let observer = Task { @MainActor in
+            do {
+                try await waitForResult()
+                result = .success(())
+            } catch {
+                result = .failure(error)
+            }
+        }
         do {
-            try await play(in: app, output: output, reportArmed: reportArmed)
+            try await play(in: app, output: output, result: { result }, reportArmed: reportArmed)
         } catch {
+            observer.cancel()
+            await observer.value
             if !(error is CancellationError) {
                 logger.notice("千音雅集停止：\(error.localizedDescription, privacy: .public)")
             }
@@ -63,7 +68,8 @@ enum AutoMusicGameTask {
     }
 
     /// 对每个实际按下的键保留对应释放事件，保证取消、失焦和异常路径都能清理。
-    private static func play(in app: NSRunningApplication, output: MusicFrameOutput, reportArmed: () -> Void) async throws {
+    private static func play(in app: NSRunningApplication, output: MusicFrameOutput,
+                             result: () -> Result<Void, any Error>?, reportArmed: () -> Void) async throws {
         guard let source = CGEventSource(stateID: .combinedSessionState) else {
             throw PlayCoverGame.failure("系统无法创建演奏键盘事件。")
         }
@@ -81,6 +87,7 @@ enum AutoMusicGameTask {
 
         while true {
             try Task.checkCancellation()
+            if let completed = result() { return try completed.get() }
             guard PlayCoverGame.isForeground(app) else {
                 throw PlayCoverGame.failure("原神已失焦，自动演奏已停止。")
             }

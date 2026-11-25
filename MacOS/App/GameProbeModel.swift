@@ -24,6 +24,7 @@ final class GameProbeModel {
     let maps = MapWorkspace()
     let storySettings = AutoStorySettings()
     let storyAudio = AutoStoryAudio()
+    let musicAlbumSettings = MusicAlbumSettings()
     let storyShortcuts = AutoStoryShortcuts()
     @ObservationIgnored private var realtimeTask: Task<Void, Never>?
     private var storyRunRequested = false
@@ -67,7 +68,7 @@ final class GameProbeModel {
     private(set) var gameAvailability = GameAvailability.notRunning
     private(set) var isAutoPicking = false
     /// 千音雅集占用当前任务槽时，页面可以直接停止演奏。
-    private(set) var isMusicPlaying = false
+    private(set) var musicMode: MusicAlbumTask.Mode?
     private(set) var interactionCount = 0
     private(set) var recognitionMilliseconds = 0
     /// 最近一次名称 OCR 耗时，命中同画面缓存时接近 0。
@@ -339,18 +340,23 @@ final class GameProbeModel {
         return nil
     }
 
-    /// 连接原神前台后启动单曲演奏，与自动拾取共用任务互斥和停止入口。
-    func startMusicGame() {
+    /// 单曲与专辑共用原神前台窗口、任务互斥和停止入口。
+    func startMusicGame(_ mode: MusicAlbumTask.Mode) {
+        guard captureConnection?.window.isGame != false else {
+            status = "请在截图器中选择原神窗口，再启动自动千音雅集。"
+            return
+        }
         run { app in
             try self.requireScreenAccess()
             try self.requireInputAccess()
-            self.isMusicPlaying = true
-            defer { self.isMusicPlaying = false }
+            self.musicMode = mode
+            defer { self.musicMode = nil }
             let windowID = self.captureConnection?.window.id
+            let difficulty = self.musicAlbumSettings.difficulty
+            let mustCanorus = self.musicAlbumSettings.mustCanorus
             try await self.prepareInput(in: app)
-            self.status = "正在等待千音雅集判定点…"
-            try await AutoMusicGameTask.run(in: app, windowID: windowID) {
-                self.status = "千音雅集演奏中。离开乐曲前请停止任务。"
+            try await MusicAlbumTask.run(mode, in: app, windowID: windowID, difficulty: difficulty, mustCanorus: mustCanorus) {
+                self.status = $0
             }
         }
     }

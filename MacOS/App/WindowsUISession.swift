@@ -112,6 +112,8 @@ final class WindowsUISession {
         case "InferenceRuntimeStatusText": return "Apple Vision"
         case "Config.CaptureMode", "Config.GameCaptureConfig.CaptureMode": return "ScreenCaptureKit"
         case "Config.AutoPickConfig.PickKey": return model.autoPickKey
+        case "Config.AutoMusicGameConfig.MustCanorusLevel": return String(model.musicAlbumSettings.mustCanorus)
+        case "Config.AutoMusicGameConfig.MusicLevel": return model.musicAlbumSettings.difficulty.rawValue
         case "GameAvailabilityText": return model.gameAvailabilityText
         case "Config.TriggerInterval": return String(model.triggerInterval)
         case "Config.GenshinStartConfig.LinkedStartEnabled": return String(model.linkedStartEnabled)
@@ -175,6 +177,9 @@ final class WindowsUISession {
             return Binding(get: { self.model.linkedStartEnabled }, set: { self.model.linkedStartEnabled = $0 })
         case "Config.AutoPickConfig.Enabled":
             return Binding(get: { self.model.autoPickEnabled }, set: { self.model.setAutoPickEnabled($0) })
+        case "Config.AutoMusicGameConfig.MustCanorusLevel":
+            return Binding(get: { self.model.musicAlbumSettings.mustCanorus },
+                           set: { self.model.musicAlbumSettings.mustCanorus = $0 })
         case "PickEnabled": return Binding(get: { self.pickDraft.pickEnabled }, set: { self.pickDraft.pickEnabled = $0 })
         case "DoNotPickEnabled": return Binding(get: { self.pickDraft.excludeEnabled }, set: { self.pickDraft.excludeEnabled = $0 })
         default: return nil

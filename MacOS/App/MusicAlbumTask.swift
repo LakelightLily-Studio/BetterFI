@@ -1,0 +1,161 @@
+import AppKit
+import os
+
+/// 将主题专辑的菜单识别和单曲演奏串起来，每次点击都使用刚确认的画面。
+@MainActor
+enum MusicAlbumTask {
+    enum Mode: String {
+        case song = "SoloTaskStates[auto_music_game]"
+        case album = "SoloTaskStates[auto_album]"
+    }
+
+    private static let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "MusicGame")
+
+    static func run(_ mode: Mode, in app: NSRunningApplication, windowID: CGWindowID?,
+                    difficulty: MusicAlbumSettings.Difficulty, mustCanorus: Bool,
+                    report: @escaping @MainActor (String) -> Void) async throws {
+        guard let window = try await PlayCoverGame.findWindow(processID: app.processIdentifier, windowID: windowID) else {
+            throw PlayCoverGame.CaptureUnavailable()
+        }
+        let game = try await MapGameSession(app: app, windowID: window.windowID)
+        let image = try await game.capture()
+        let ratio = Double(image.width) / Double(image.height)
+        guard abs(ratio - 1.6) < 0.02 else {
+            throw PlayCoverGame.failure("自动千音雅集需要 16:10 游戏画面，当前为 \(image.width) × \(image.height)。")
+        }
+
+        let vision = MusicGameVision()
+        do {
+            switch mode {
+            case .song:
+                report("正在等待千音雅集判定点…")
+                try await playSong(in: app, window: window, game: game, vision: vision) {
+                    report("千音雅集演奏中…")
+                }
+                report("千音雅集乐曲已结算。")
+            case .album:
+                let screen = try await vision.inspect(image)
+                guard let album = screen.album else {
+                    throw PlayCoverGame.failure("请先进入千音雅集中的主题专辑，再启动专辑演奏。")
+                }
+                let reader = MapTextReader()
+                let titleRegion = CGRect(x: album.x, y: max(0, 1 - album.y - 0.07), width: 0.32, height: 0.13)
+                if try await reader.find(["全部", "All Songs"], in: image, region: titleRegion) != nil {
+                    throw PlayCoverGame.failure("请选用主题专辑。全部歌曲列表不支持连续演奏。")
+                }
+                try await playAlbum(in: app, window: window, game: game, vision: vision, difficulty: difficulty,
+                                    mustCanorus: mustCanorus, report: report)
+            }
+        } catch {
+            await vision.close()
+            throw error
+        }
+        await vision.close()
+    }
+
+    /// 每个难度从当前曲目遍历一圈，结算后返回专辑并切换下一首。
+    private static func playAlbum(in app: NSRunningApplication, window: PlayCoverGame.WindowSource,
+                                  game: MapGameSession, vision: MusicGameVision,
+                                  difficulty: MusicAlbumSettings.Difficulty, mustCanorus: Bool,
+                                  report: @escaping @MainActor (String) -> Void) async throws {
+        var played = 0
+        var skipped = 0
+        var (screen, title) = try await waitForAlbum(game, vision)
+        let firstSong = title
+        for level in difficulty.tracks {
+            guard let scoreIndex = level.scoreIndex else { continue }
+            var visited: Set<String> = []
+            repeat {
+                guard visited.count < 100, visited.insert(title).inserted else {
+                    throw PlayCoverGame.failure("无法确认专辑是否已轮转一圈，已停止演奏。")
+                }
+                let label = "\(level.rawValue) · \(title)"
+                let complete = mustCanorus ? screen.canorus.indices.contains(scoreIndex) && screen.canorus[scoreIndex]
+                    : screen.rewardsClaimed
+                if complete {
+                    skipped += 1
+                    report("\(label)，已完成，跳过。")
+                } else {
+                    report("\(label)，正在选择难度…")
+                    guard let button = screen.confirm else {
+                        throw PlayCoverGame.failure("未识别到\(label)的前往演奏按钮。")
+                    }
+                    try await game.click(button.location)
+                    try await Task.sleep(for: .milliseconds(650))
+
+                    _ = try await waitForScreen(game, vision, name: "难度选择界面") {
+                        $0.album == nil && $0.confirm != nil
+                    }
+                    try await game.click(CGPoint(x: level.selectionX, y: 600.0 / 1080))
+                    try await Task.sleep(for: .milliseconds(250))
+                    let selection = try await waitForScreen(game, vision, name: "开始演奏按钮") {
+                        $0.album == nil && $0.confirm != nil
+                    }
+                    if let button = selection.confirm { try await game.click(button.location) }
+
+                    try await playSong(in: app, window: window, game: game, vision: vision) {
+                        report("\(label)，演奏中…")
+                    }
+                    let result = try await waitForScreen(game, vision, name: "返回列表按钮") { $0.results != nil }
+                    if let button = result.results { try await game.click(button.location) }
+                    played += 1
+                    try await Task.sleep(for: .milliseconds(650))
+                    (screen, title) = try await waitForAlbum(game, vision, returningTo: title)
+                }
+
+                try await game.click(CGPoint(x: 310.0 / 1920, y: 220.0 / 1080))
+                try await Task.sleep(for: .milliseconds(450))
+                (screen, title) = try await waitForAlbum(game, vision, changingFrom: title)
+            } while title != firstSong
+        }
+        report("千音雅集专辑结束，演奏 \(played) 首，跳过 \(skipped) 首。")
+        logger.notice("千音雅集专辑结束，演奏 \(played) 首，跳过 \(skipped) 首。")
+    }
+
+    /// 核对曲名，适配曲目数不同的专辑并避免重复播放。
+    private static func waitForAlbum(_ game: MapGameSession, _ vision: MusicGameVision,
+                                     returningTo: String? = nil, changingFrom: String? = nil) async throws
+        -> (MusicGameVision.Screen, String) {
+        let deadline = ContinuousClock.now + .seconds(6)
+        repeat {
+            let image = try await game.capture()
+            let screen = try await vision.inspect(image)
+            if screen.album != nil, let title = try await vision.albumTitle(in: image),
+               returningTo.map({ $0 == title }) != false, changingFrom != title {
+                return (screen, title)
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        } while ContinuousClock.now < deadline
+        throw PlayCoverGame.failure("无法确认主题专辑的当前曲目，已停止演奏。")
+    }
+
+    private static func playSong(in app: NSRunningApplication, window: PlayCoverGame.WindowSource,
+                                 game: MapGameSession, vision: MusicGameVision, reportArmed: () -> Void) async throws {
+        _ = try await waitForScreen(game, vision, name: "乐曲演奏界面", timeout: .seconds(10)) { $0.playing }
+        try await AutoMusicGameTask.run(in: app, window: window, waitForResult: {
+            let deadline = ContinuousClock.now + .seconds(600)
+            var lastPlaying = ContinuousClock.now
+            while ContinuousClock.now < deadline {
+                let screen = try await vision.inspect(game.capture())
+                if screen.results != nil { return }
+                if screen.playing { lastPlaying = .now }
+                if lastPlaying.duration(to: .now) > .seconds(5) { break }
+                try await Task.sleep(for: .milliseconds(400))
+            }
+            throw PlayCoverGame.failure("未检测到乐曲结算，已停止自动演奏。")
+        }, reportArmed: reportArmed)
+    }
+
+    /// 等待游戏响应和过场，超时后停止，避免向未确认的界面继续发输入。
+    private static func waitForScreen(_ game: MapGameSession, _ vision: MusicGameVision, name: String,
+                                      timeout: Duration = .seconds(5),
+                                      matches: (MusicGameVision.Screen) -> Bool) async throws -> MusicGameVision.Screen {
+        let deadline = ContinuousClock.now + timeout
+        repeat {
+            let screen = try await vision.inspect(game.capture())
+            if matches(screen) { return screen }
+            try await Task.sleep(for: .milliseconds(180))
+        } while ContinuousClock.now < deadline
+        throw PlayCoverGame.failure("未识别到\(name)，已停止自动千音雅集。")
+    }
+}

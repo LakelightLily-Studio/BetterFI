@@ -1,7 +1,7 @@
 import CoreVideo
 import Foundation
 
-/// 按 macOS 16:10 实测判定点取色，沿用原版的蓝色阈值和最短按住时间。
+/// 按 macOS 16:10 实测判定点取色，用空闲亮度和两道阈值区分音符与波动。
 struct MusicNoteDetector {
     /// 积累的按键状态以轨道索引区分，支持同一帧触发多键。
     enum Transition: Equatable {
@@ -17,35 +17,37 @@ struct MusicNoteDetector {
         (325, 1027), (582, 1027), (836, 1030), (1088, 1030), (1339, 1028), (1591, 1030)
     ]
     private static let idleBlue: UInt8 = 220
-    private static let minimumHold = Duration.milliseconds(80)
+    private static let minimumHold = Duration.milliseconds(36)
 
     private var pressedAt = [Duration?](repeating: nil, count: lanePositions.count)
-    /// 每条轨道各自见过一次空闲亮点，允许已经开始下落的乐曲完成就绪检查。
-    private var idleSeen = [Bool](repeating: false, count: lanePositions.count)
+    /// 各轨独立校准，因此不要求六键同时亮起。
+    private var idleLevel = [UInt8](repeating: 0, count: lanePositions.count)
     private(set) var isArmed = false
 
     /// 返回还未识别到空闲判定点的轨道，用于报告就绪超时。
-    var missingIdleLanes: [Int] { idleSeen.indices.filter { !idleSeen[$0] } }
+    var missingIdleLanes: [Int] { idleLevel.indices.filter { idleLevel[$0] < Self.idleBlue } }
 
     /// 每条轨道至少出现一次空闲亮点后再开始；六条轨道无需在同一帧都空闲。
     mutating func update(blue: [UInt8], at time: Duration) -> [Transition] {
         guard blue.count == Self.lanePositions.count else { return [] }
         guard isArmed else {
-            for index in blue.indices where blue[index] >= Self.idleBlue {
-                idleSeen[index] = true
+            for index in blue.indices {
+                idleLevel[index] = max(idleLevel[index], blue[index])
             }
-            isArmed = idleSeen.allSatisfy { $0 }
+            isArmed = missingIdleLanes.isEmpty
             return []
         }
 
         var transitions: [Transition] = []
         for index in blue.indices {
+            let pressBelow = min(Self.idleBlue, idleLevel[index] - 7)
+            let releaseAt = min(Self.idleBlue + 3, idleLevel[index] - 2)
             if let start = pressedAt[index] {
-                if blue[index] >= Self.idleBlue && time - start >= Self.minimumHold {
+                if blue[index] >= releaseAt && time - start >= Self.minimumHold {
                     pressedAt[index] = nil
                     transitions.append(.release(index))
                 }
-            } else if blue[index] < Self.idleBlue {
+            } else if blue[index] < pressBelow {
                 pressedAt[index] = time
                 transitions.append(.press(index))
             }
@@ -53,7 +55,7 @@ struct MusicNoteDetector {
         return transitions
     }
 
-    /// 先排除 ScreenCaptureKit 的透明留边，再按实际游戏区域读取六个蓝色分量。
+    /// 排除透明留边后，对每个判定点使用五个像素的中位数过滤单点异常。
     static func sample(_ buffer: CVPixelBuffer) -> [UInt8]? {
         guard CVPixelBufferGetWidth(buffer) == width, CVPixelBufferGetHeight(buffer) == height,
               CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
@@ -68,7 +70,14 @@ struct MusicNoteDetector {
         return lanePositions.map { point in
             let column = region.columns.lowerBound + Int((Double(point.column) * scaleX).rounded())
             let row = region.rows.lowerBound + Int((Double(point.row) * scaleY).rounded())
-            return bytes[row * bytesPerRow + column * 4]
+            let center = bytes.advanced(by: row * bytesPerRow + column * 4)
+            let left = center[-4]
+            let right = center[4]
+            let above = center[-bytesPerRow]
+            let below = center[bytesPerRow]
+            let middleLow = max(min(left, right), min(above, below))
+            let middleHigh = min(max(left, right), max(above, below))
+            return max(min(middleLow, middleHigh), min(center[0], max(middleLow, middleHigh)))
         }
     }
 

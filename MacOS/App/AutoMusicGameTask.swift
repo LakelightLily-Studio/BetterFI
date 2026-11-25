@@ -32,18 +32,18 @@ enum AutoMusicGameTask {
         try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: DispatchQueue(label: "BetterFI.MusicCapture", qos: .userInteractive))
         try await setCapture(stream, running: true)
         logger.notice("千音雅集已启动画面捕获，游戏窗口 \(size, privacy: .public)。")
-        var result: Result<Void, any Error>?
         let observer = Task { @MainActor in
             do {
                 try await waitForResult()
-                result = .success(())
+                output.finish()
             } catch {
-                result = .failure(error)
+                output.finish(throwing: error)
             }
         }
         do {
-            try await play(in: app, output: output, result: { result }, reportArmed: reportArmed)
+            try await play(in: app, output: output, reportArmed: reportArmed)
         } catch {
+            output.finish()
             observer.cancel()
             await observer.value
             if !(error is CancellationError) {
@@ -68,80 +68,84 @@ enum AutoMusicGameTask {
     }
 
     /// 对每个实际按下的键保留对应释放事件，保证取消、失焦和异常路径都能清理。
-    private static func play(in app: NSRunningApplication, output: MusicFrameOutput,
-                             result: () -> Result<Void, any Error>?, reportArmed: () -> Void) async throws {
+    private static func play(in app: NSRunningApplication, output: MusicFrameOutput, reportArmed: () -> Void) async throws {
         guard let source = CGEventSource(stateID: .combinedSessionState) else {
             throw PlayCoverGame.failure("系统无法创建演奏键盘事件。")
         }
+        let events = try keys.map { code -> (down: CGEvent, up: CGEvent) in
+            let key = CGKeyCode(code)
+            guard let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else {
+                throw PlayCoverGame.failure("系统无法创建演奏键盘事件。")
+            }
+            down.flags = []
+            up.flags = []
+            return (down, up)
+        }
         let started = ContinuousClock.now
-        var lastFrame = started
         var detector = MusicNoteDetector()
-        var releases: [Int: CGEvent] = [:]
+        var held = [Bool](repeating: false, count: keys.count)
         var brightest = [UInt8](repeating: 0, count: keys.count)
         var receivedFrames = 0
+        var lateFrames = 0
+        var totalAge: Duration = .zero
         var postedKeys = 0
+
+        let watchdog = Task { @MainActor in
+            while !Task.isCancelled, !output.isFinished {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                if !PlayCoverGame.isForeground(app) {
+                    output.finish(throwing: PlayCoverGame.failure("原神已失焦，自动演奏已停止。"))
+                } else if !output.isReceiving {
+                    output.finish(throwing: PlayCoverGame.failure("持续未收到游戏画面，已停止自动演奏。"))
+                } else if !detector.isArmed, ContinuousClock.now - started >= .seconds(8) {
+                    let missing = detector.missingIdleLanes.map { "\(keyNames[$0])=\(brightest[$0])" }.joined(separator: "、")
+                    output.finish(throwing: PlayCoverGame.failure("判定点就绪超时。未检测到空闲亮点的键及蓝色峰值：\(missing)。"))
+                }
+            }
+        }
         defer {
-            for event in releases.values { release(event, in: app) }
-            logger.notice("千音雅集处理了 \(receivedFrames) 帧，发送 \(postedKeys) 次按下事件。")
+            watchdog.cancel()
+            for index in held.indices where held[index] { release(events[index].up, in: app) }
+            let average = (totalAge / max(1, receivedFrames)).components
+            let meanAge = average.seconds * 1000 + average.attoseconds / 1_000_000_000_000_000
+            logger.notice("千音雅集处理了 \(receivedFrames) 帧，发送 \(postedKeys) 次按下事件，平均帧龄 \(meanAge) 毫秒，丢弃过期帧 \(lateFrames) 张。")
         }
 
-        while true {
+        for try await frame in output.frames {
             try Task.checkCancellation()
-            if let completed = result() { return try completed.get() }
+            guard !output.isFinished else { continue }
             guard PlayCoverGame.isForeground(app) else {
                 throw PlayCoverGame.failure("原神已失焦，自动演奏已停止。")
             }
-            switch output.takeLatest() {
-            case let .frame(blue, time):
-                lastFrame = time
-                let now = ContinuousClock.now
-                if time.duration(to: now) < .milliseconds(100) {
-                    receivedFrames += 1
-                    let wasArmed = detector.isArmed
-                    if !wasArmed {
-                        for index in brightest.indices { brightest[index] = max(brightest[index], blue[index]) }
-                    }
-                    for transition in detector.update(blue: blue, at: started.duration(to: now)) {
-                        switch transition {
-                        case let .press(index):
-                            guard PlayCoverGame.isForeground(app) else {
-                                throw PlayCoverGame.failure("原神已失焦，自动演奏已停止。")
-                            }
-                            let key = CGKeyCode(keys[index])
-                            guard let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
-                                  let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else {
-                                throw PlayCoverGame.failure("系统无法创建演奏键盘事件。")
-                            }
-                            down.flags = []
-                            up.flags = []
-                            releases[index] = up
-                            down.post(tap: .cghidEventTap)
-                            postedKeys += 1
-                        case let .release(index):
-                            if let event = releases.removeValue(forKey: index) { release(event, in: app) }
-                        }
-                    }
-                    if !wasArmed && detector.isArmed {
-                        logger.notice("千音雅集六键已就绪，开始演奏。")
-                        reportArmed()
-                    }
-                }
-            case let .stopped(reason):
-                throw PlayCoverGame.failure(reason)
-            case nil:
-                break
-            }
-
             let now = ContinuousClock.now
-            guard lastFrame.duration(to: now) < .seconds(1) else {
-                throw PlayCoverGame.failure("持续未收到游戏画面，已停止自动演奏。")
+            let age = now - frame.displayedAt
+            guard age < .milliseconds(70) else { lateFrames += 1; continue }
+            receivedFrames += 1
+            totalAge += age
+            let wasArmed = detector.isArmed
+            if !wasArmed {
+                for index in brightest.indices { brightest[index] = max(brightest[index], frame.blue[index]) }
             }
-            guard detector.isArmed || started.duration(to: now) < .seconds(8) else {
-                let missing = detector.missingIdleLanes.map { "\(keyNames[$0])=\(brightest[$0])" }.joined(separator: "、")
-                throw PlayCoverGame.failure("判定点就绪超时。未检测到空闲亮点的键及蓝色峰值：\(missing)。")
+            for transition in detector.update(blue: frame.blue, at: now - started) {
+                switch transition {
+                case let .press(index):
+                    let event = events[index].down
+                    event.timestamp = DispatchTime.now().uptimeNanoseconds
+                    event.post(tap: .cghidEventTap)
+                    held[index] = true
+                    postedKeys += 1
+                case let .release(index):
+                    release(events[index].up, in: app)
+                    held[index] = false
+                }
             }
-            try await Task.sleep(for: .milliseconds(4))
+            if !wasArmed && detector.isArmed {
+                logger.notice("千音雅集六键已就绪，开始演奏。")
+                reportArmed()
+            }
         }
+        try Task.checkCancellation()
     }
 
     private static func release(_ event: CGEvent, in app: NSRunningApplication) {

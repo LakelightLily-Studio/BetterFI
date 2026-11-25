@@ -302,11 +302,14 @@ struct RecognitionBenchmark {
 
     /// 用合成 BGRA 帧验证坐标、通道、和弦和长按，不捕获游戏也不发送按键。
     private static func checkMusicNotes() {
-        let playing: [UInt8] = [219, 230, 210, 255, 230, 250]
+        let playing: [UInt8] = [208, 230, 210, 255, 230, 250]
         let fullFrame = makeMusicFrame(region: CGRect(x: 0, y: 0, width: 1920, height: 1200), blue: playing)
         let paddedFrame = makeMusicFrame(region: CGRect(x: 0, y: 56, width: 1831, height: 1144), blue: playing)
-        guard MusicNoteDetector.sample(fullFrame) == playing, MusicNoteDetector.sample(paddedFrame) == playing else {
-            fatalError("音游六键取色或透明留边坐标换算错误")
+        let noisyFrame = makeMusicFrame(region: CGRect(x: 0, y: 56, width: 1831, height: 1144),
+                                        blue: playing, centerNoise: [255, 30, 255, 30, 30, 30])
+        guard MusicNoteDetector.sample(fullFrame) == playing, MusicNoteDetector.sample(paddedFrame) == playing,
+              MusicNoteDetector.sample(noisyFrame) == playing else {
+            fatalError("音游六键取色、单像素异常过滤或透明留边坐标换算错误")
         }
 
         var detector = MusicNoteDetector()
@@ -314,8 +317,8 @@ struct RecognitionBenchmark {
         guard detector.update(blue: playing, at: .zero).isEmpty, !detector.isArmed,
               detector.update(blue: idle, at: .milliseconds(5)).isEmpty, detector.isArmed,
               detector.update(blue: playing, at: .milliseconds(10)) == [.press(0), .press(2)],
-              detector.update(blue: idle, at: .milliseconds(89)).isEmpty,
-              detector.update(blue: playing, at: .milliseconds(90)).isEmpty,
+              detector.update(blue: idle, at: .milliseconds(45)).isEmpty,
+              detector.update(blue: playing, at: .milliseconds(46)).isEmpty,
               detector.update(blue: idle, at: .milliseconds(180)) == [.release(0), .release(2)],
               detector.update(blue: playing, at: .milliseconds(210)) == [.press(0), .press(2)] else {
             fatalError("音游空闲校验、和弦、长按或重复触发状态错误")
@@ -329,11 +332,22 @@ struct RecognitionBenchmark {
               staggered.update(blue: playing, at: .milliseconds(20)) == [.press(0), .press(2)] else {
             fatalError("各轨道在不同帧空闲时应能完成就绪检查")
         }
-        print("千音雅集 16:10 透明留边、六键取色、和弦与长按检查通过")
+        var dense = MusicNoteDetector()
+        let hit: [UInt8] = [205, 220, 220, 220, 220, 220]
+        let jitter: [UInt8] = [216, 220, 220, 220, 220, 220]
+        guard dense.update(blue: idle, at: .zero).isEmpty,
+              dense.update(blue: jitter, at: .milliseconds(5)).isEmpty,
+              dense.update(blue: hit, at: .milliseconds(10)) == [.press(0)],
+              dense.update(blue: jitter, at: .milliseconds(46)).isEmpty,
+              dense.update(blue: idle, at: .milliseconds(48)) == [.release(0)],
+              dense.update(blue: hit, at: .milliseconds(60)) == [.press(0)] else {
+            fatalError("判定点亮度抖动导致误触，或相隔 50 毫秒的同轨音符未分别触发")
+        }
+        print("千音雅集 16:10 透明留边、取色抗噪、和弦、长按和 50 毫秒间隔连音检查通过")
     }
 
     /// 按给定区域生成不透明游戏内容，缓冲区的其余位置保持透明。
-    private static func makeMusicFrame(region: CGRect, blue: [UInt8]) -> CVPixelBuffer {
+    private static func makeMusicFrame(region: CGRect, blue: [UInt8], centerNoise: [UInt8]? = nil) -> CVPixelBuffer {
         var buffer: CVPixelBuffer?
         let width = 1920
         let height = 1200
@@ -347,11 +361,12 @@ struct RecognitionBenchmark {
             firstPixel.initializeMemory(as: UInt8.self, repeating: 255, count: Int(region.width) * 4)
         }
         let positions = [(325.0, 1027.0), (582.0, 1027.0), (836.0, 1030.0), (1088.0, 1030.0), (1339.0, 1028.0), (1591.0, 1030.0)]
-        for ((calibratedX, calibratedY), value) in zip(positions, blue) {
+        for (index, (calibratedX, calibratedY)) in positions.enumerated() {
             let column = Int((region.minX + calibratedX * region.width / 1920).rounded())
             let row = Int((region.minY + calibratedY * region.height / 1200).rounded())
             let pixel = base.advanced(by: row * bytesPerRow + column * 4).assumingMemoryBound(to: UInt8.self)
-            pixel[0] = value
+            for offset in [-bytesPerRow, -4, 0, 4, bytesPerRow] { pixel[offset] = blue[index] }
+            if let centerNoise { pixel[0] = centerNoise[index] }
         }
         CVPixelBufferUnlockBaseAddress(buffer, [])
         return buffer

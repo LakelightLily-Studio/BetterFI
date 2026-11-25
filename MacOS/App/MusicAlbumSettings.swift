@@ -24,17 +24,6 @@ final class MusicAlbumSettings {
             case .all: nil
             }
         }
-
-        /// 原版的难度选择按钮中心，供 16:10 的归一化点击使用。
-        var selectionX: CGFloat {
-            switch self {
-            case .normal: 480 / 1920
-            case .hard: 800 / 1920
-            case .master: 1150 / 1920
-            case .legendary: 1400 / 1920
-            case .all: 0.5
-            }
-        }
     }
 
     private static let difficultyKey = "MusicAlbumDifficulty"

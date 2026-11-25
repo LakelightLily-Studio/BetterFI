@@ -6,7 +6,6 @@ actor MusicGameVision {
     struct Screen: Decodable, Sendable {
         let album: MapScreenPoint?
         let results: MapScreenPoint?
-        let confirm: MapScreenPoint?
         let playing: Bool
         let rewardsClaimed: Bool
         let canorus: [Bool]

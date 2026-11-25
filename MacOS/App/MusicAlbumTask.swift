@@ -77,28 +77,24 @@ enum MusicAlbumTask {
                     skipped += 1
                     report("\(label)，已完成，跳过。")
                 } else {
-                    report("\(label)，正在选择难度…")
-                    let button: MapScreenPoint?
-                    if let template = MusicAlbumEntry.acceptTemplate(screen.confirm) {
-                        button = template
-                    } else {
-                        button = try await waitForAlbumEntry(game, vision, reader: entryReader, title: title)
+                    report("\(label)，正在进入难度选择…")
+                    try await clickControl("前往演奏", game: game) { image in
+                        guard let entry = try await MusicAlbumEntry.findText(in: image, using: entryReader),
+                              try await vision.albumTitle(in: image) == title else { return nil }
+                        return entry
                     }
-                    guard let button else {
-                        throw PlayCoverGame.failure("未识别到\(label)的前往演奏按钮。")
-                    }
-                    try await game.click(button.location)
-                    try await Task.sleep(for: .milliseconds(650))
-
-                    _ = try await waitForScreen(game, vision, name: "难度选择界面") {
-                        $0.album == nil && $0.confirm != nil
-                    }
-                    try await game.click(CGPoint(x: level.selectionX, y: 600.0 / 1080))
                     try await Task.sleep(for: .milliseconds(250))
-                    let selection = try await waitForScreen(game, vision, name: "开始演奏按钮") {
-                        $0.album == nil && $0.confirm != nil
+
+                    try await clickControl("\(level.rawValue)难度", game: game) { image in
+                        guard let card = try await MusicAlbumEntry.findDifficulty(level, in: image, using: entryReader),
+                              try await MusicAlbumEntry.findStart(in: image, using: entryReader) != nil else { return nil }
+                        return card
                     }
-                    if let button = selection.confirm { try await game.click(button.location) }
+                    try await Task.sleep(for: .milliseconds(250))
+
+                    try await clickControl("开始演奏", game: game) { image in
+                        try await MusicAlbumEntry.findStart(in: image, using: entryReader)
+                    }
 
                     try await playSong(in: app, window: window, game: game, vision: vision) {
                         report("\(label)，演奏中…")
@@ -119,24 +115,20 @@ enum MusicAlbumTask {
         logger.notice("千音雅集专辑结束，演奏 \(played) 首，跳过 \(skipped) 首。")
     }
 
-    /// 过场或模板漏识时检查后续帧，图标或按钮文字命中后再核对当前曲名。
-    private static func waitForAlbumEntry(_ game: MapGameSession, _ vision: MusicGameVision,
-                                          reader: MapTextReader, title: String) async throws -> MapScreenPoint? {
-        let deadline = ContinuousClock.now + .seconds(4)
+    /// 每一步都在新截图上定位控件，避免页面过场和窗口布局变化导致点偏。
+    private static func clickControl(_ name: String, game: MapGameSession,
+                                     locate: (CGImage) async throws -> MapScreenPoint?) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
         repeat {
             let image = try await game.capture()
-            let screen = try await vision.inspect(image)
-            if screen.album != nil {
-                let button = if let template = MusicAlbumEntry.acceptTemplate(screen.confirm) {
-                    Optional(template)
-                } else {
-                    try await MusicAlbumEntry.findText(in: image, using: reader)
-                }
-                if let button, try await vision.albumTitle(in: image) == title { return button }
+            if let point = try await locate(image) {
+                try await game.click(point.location)
+                logger.notice("千音雅集已点击「\(name, privacy: .public)」，画面位置 \(point.x, format: .fixed(precision: 3)), \(point.y, format: .fixed(precision: 3))。")
+                return
             }
             try await Task.sleep(for: .milliseconds(180))
         } while ContinuousClock.now < deadline
-        return nil
+        throw PlayCoverGame.failure("未识别到「\(name)」，已停止自动千音雅集。")
     }
 
     /// 核对曲名，适配曲目数不同的专辑并避免重复播放。

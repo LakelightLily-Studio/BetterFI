@@ -4,7 +4,7 @@ import Vision
 
 /// 识别地图区域列表及传送面板文字，返回相对截图的位置。
 actor MapTextReader {
-    func find(_ names: [String], in image: CGImage, region: CGRect) throws -> MapScreenPoint? {
+    func find(_ names: [String], in image: CGImage, region: CGRect, exact: Bool = false) throws -> MapScreenPoint? {
         try Task.checkCancellation()
         let clipped = region.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
         guard !clipped.isEmpty else { return nil }
@@ -17,11 +17,12 @@ actor MapTextReader {
         let matches = request.results?.compactMap { observation -> (MapScreenPoint, Bool, Float)? in
             guard let found = observation.topCandidates(1).first, found.confidence >= 0.45 else { return nil }
             let text = Self.normalize(found.string)
-            guard normalized.contains(where: { text == $0 || text.contains($0) }) else { return nil }
+            let exactMatch = normalized.contains(text)
+            guard exactMatch || (!exact && normalized.contains(where: { text.contains($0) })) else { return nil }
             let box = observation.boundingBox
             let center = CGPoint(x: clipped.minX + box.midX * clipped.width, y: clipped.minY + box.midY * clipped.height)
             return (MapScreenPoint(x: center.x, y: 1 - Double(center.y)),
-                    normalized.contains(text), found.confidence)
+                    exactMatch, found.confidence)
         }
         return matches?.max { left, right in
             if left.1 != right.1 { return right.1 }

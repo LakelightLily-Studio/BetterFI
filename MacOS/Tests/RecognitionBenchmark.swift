@@ -12,6 +12,7 @@ struct RecognitionBenchmark {
         checkMusicNotes()
         try await checkAlbumTitleBounds()
         try await checkAlbumPlayEntry()
+        try await checkAlbumDifficultyAndStart()
         var presses = 0
         let ready = PickPrompt(detected: true, score: 1, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1, isTransitioning: false, isExcludedIcon: false)
         let sent = try await PickFrameRunner.run(prompt: ready, isForeground: { true }) {
@@ -323,7 +324,7 @@ struct RecognitionBenchmark {
         print("千音雅集专辑标题 OCR 越界回归通过")
     }
 
-    /// 同时复现图标缺失、同页其他按钮和右下角演奏按钮的文字回退。
+    /// 复现图标缺失的专辑画面，以及搜索范围内外的同名文字。
     private static func checkAlbumPlayEntry() async throws {
         let context = CGContext(data: nil, width: 1200, height: 750, bitsPerComponent: 8, bytesPerRow: 1200,
                                 space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
@@ -342,12 +343,45 @@ struct RecognitionBenchmark {
         context.textPosition = CGPoint(x: 955, y: 54)
         CTLineDraw(play, context)
         let entry = try await MusicAlbumEntry.findText(in: context.makeImage()!, using: reader)
-        guard outside == nil, let entry, (0.79...0.92).contains(entry.x), (0.85...0.96).contains(entry.y),
-              MusicAlbumEntry.acceptTemplate(MapScreenPoint(x: 0.59, y: 0.93)) == nil,
-              MusicAlbumEntry.acceptTemplate(MapScreenPoint(x: 0.83, y: 0.93)) != nil else {
+        guard outside == nil, let entry, (0.79...0.92).contains(entry.x), (0.85...0.96).contains(entry.y) else {
             fatalError("千音雅集专辑未定位右下角的前往演奏按钮")
         }
-        print("千音雅集专辑前往演奏按钮的模板范围和文字回退检查通过")
+        print("千音雅集专辑前往演奏按钮文字定位通过")
+    }
+
+    /// 改变控件位置并放入相似标签，验证点击点随实际布局移动。
+    private static func checkAlbumDifficultyAndStart() async throws {
+        let reader = MapTextReader()
+        for offset in [CGFloat.zero, 105] {
+            let context = CGContext(data: nil, width: 1200, height: 750, bitsPerComponent: 8, bytesPerRow: 1200,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+            context.setFillColor(gray: 0, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 1200, height: 750))
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: CTFontCreateWithName("PingFang SC" as CFString, 35, nil), .foregroundColor: NSColor.white
+            ]
+            func draw(_ text: String, x: CGFloat, y: CGFloat) {
+                context.textPosition = CGPoint(x: x, y: y)
+                CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes)), context)
+            }
+            draw("传说故事", x: 200, y: 500)
+            draw("传说", x: 760 + offset, y: 420 + offset / 3)
+            draw("大师", x: 580, y: 420 + offset / 3)
+            draw("开始演奏设置", x: 300, y: 110)
+            let readerImage = context.makeImage()!
+            let startOnSettings = try await MusicAlbumEntry.findStart(in: readerImage, using: reader)
+            draw("开始演奏", x: 550 + offset, y: 43)
+            let image = context.makeImage()!
+            let difficulty = try await MusicAlbumEntry.findDifficulty(.legendary, in: image, using: reader)
+            let start = try await MusicAlbumEntry.findStart(in: image, using: reader)
+            guard startOnSettings == nil, let difficulty, let start,
+                  abs(difficulty.x - Double((795 + offset) / 1200)) < 0.026,
+                  abs(difficulty.y - (1 - Double((437 + offset / 3) / 750))) < 0.027,
+                  abs(start.x - Double((620 + offset) / 1200)) < 0.031, (0.89...0.96).contains(start.y) else {
+                fatalError("千音雅集难度和开始按钮未按实际文字位置定位")
+            }
+        }
+        print("千音雅集难度和开始演奏按钮的布局变化回归通过")
     }
 
     /// 用合成 BGRA 帧验证坐标、通道、和弦和长按，不捕获游戏也不发送按键。

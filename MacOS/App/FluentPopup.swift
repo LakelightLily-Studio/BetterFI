@@ -18,6 +18,7 @@ final class FluentPopupCenter: ObservableObject {
     }
 
     @Published private(set) var presentation: Presentation?
+    private(set) var rootFrame = CGRect.zero
     private var bounds: CGRect?
     private var monitor: Any?
     private var installed = false
@@ -28,7 +29,6 @@ final class FluentPopupCenter: ObservableObject {
                                 estimatedWidth: CGFloat, estimatedHeight: CGFloat,
                                 onClose: @escaping () -> Void,
                                 @ViewBuilder content: () -> Content) {
-        FluentContextMenuCenter.shared.close()
         if presentation != nil { close() }
         let value = Presentation(
             anchor: anchor,
@@ -58,6 +58,13 @@ final class FluentPopupCenter: ObservableObject {
 
     func updateBounds(_ rect: CGRect) {
         bounds = rect
+    }
+
+    func updateRootFrame(_ rect: CGRect) {
+        if abs(rect.minX - rootFrame.minX) > 0.25 || abs(rect.minY - rootFrame.minY) > 0.25 ||
+            abs(rect.width - rootFrame.width) > 0.25 || abs(rect.height - rootFrame.height) > 0.25 {
+            rootFrame = rect
+        }
     }
 
     private func installMonitor() {
@@ -146,7 +153,7 @@ struct FluentPopupHost: View {
     var body: some View {
         GeometryReader { proxy in
             if let presentation = center.presentation {
-                let root = FluentContextMenuCenter.shared.rootFrame
+                let root = center.rootFrame
                 let frame = root.width > 0 ? root : CGRect(origin: .zero, size: proxy.size)
                 let localX = presentation.anchor.x - frame.minX
                 let localY = frame.maxY - presentation.anchor.y
@@ -166,6 +173,34 @@ struct FluentPopupHost: View {
             }
         }
         .allowsHitTesting(center.presentation != nil)
+    }
+}
+
+/// 标记主窗口根视图在窗口中的位置，供窗口级下拉菜单换算坐标。
+struct FluentPopupRootProbe: NSViewRepresentable {
+    func makeNSView(context: Context) -> ProbeView { ProbeView() }
+
+    func updateNSView(_ view: ProbeView, context: Context) {
+        view.report()
+    }
+
+    final class ProbeView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            report()
+        }
+
+        override func layout() {
+            super.layout()
+            report()
+        }
+
+        func report() {
+            guard window != nil else { return }
+            FluentPopupCenter.shared.updateRootFrame(convert(bounds, to: nil))
+        }
     }
 }
 

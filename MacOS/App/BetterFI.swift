@@ -10,7 +10,6 @@ struct BetterFI: App {
     init() {
         FluentTheme.registerFonts()
         FluentFocusMonitor.install()
-        FluentContextMenuCenter.shared.installMonitor()
     }
 
     var body: some Scene {
@@ -89,11 +88,6 @@ struct BetterFI: App {
             Button("尝试拾取一次", action: model.pickOnce).disabled(model.isBusy)
             Button("拾取过滤设置") {
                 openWindow(id: "pick-filter")
-                NSApp.activate()
-            }
-            Button("测试 Fluent 右键菜单") {
-                model.showsFluentMenuTester = true
-                openWindow(id: "game-probe")
                 NSApp.activate()
             }
             Divider()

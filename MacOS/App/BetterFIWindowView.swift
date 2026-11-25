@@ -51,7 +51,7 @@ struct BetterFIWindowView: View {
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 760, minHeight: 520)
         .background {
-            FluentContextMenuRootProbe()
+            FluentPopupRootProbe()
                 .allowsHitTesting(false)
         }
         .overlay(alignment: .bottomTrailing) {
@@ -64,21 +64,9 @@ struct BetterFIWindowView: View {
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.toast?.id)
-        .overlay {
-            if model.showsFluentMenuTester {
-                FluentContextMenuTester(theme: theme) {
-                    model.showsFluentMenuTester = false
-                }
-                .zIndex(250)
-            }
-        }
         .overlay(alignment: .topLeading) {
             FluentPopupHost()
                 .zIndex(290)
-        }
-        .overlay(alignment: .topLeading) {
-            FluentContextMenuHost(theme: theme)
-                .zIndex(300)
         }
         .task { model.refreshPermissions() }
         .task(id: model.toast?.id) { await dismissToastAfterDelay() }

@@ -12,6 +12,11 @@ enum PlayCoverGame {
         }
     }
 
+    /// 全屏切换时截图接口可能暂时没有可用的窗口或显示器。
+    nonisolated static func isTransientCaptureError(_ error: SCStreamError) -> Bool {
+        [.noWindowList, .noDisplayList, .noCaptureSource, .failedApplicationConnectionInterrupted].contains(error.code)
+    }
+
     nonisolated static let syntheticInputTag: Int64 = 0x4246_495F_494E_5054
     static let gameBundleIDs = ["com.miHoYo.Yuanshen", "com.miHoYo.GenshinImpact"]
 
@@ -156,8 +161,7 @@ enum PlayCoverGame {
             }
             try Task.checkCancellation()
             return try await capture(source: source)
-        } catch let error as SCStreamError where [.noWindowList, .noDisplayList, .noCaptureSource,
-                                                   .failedApplicationConnectionInterrupted].contains(error.code) {
+        } catch let error as SCStreamError where isTransientCaptureError(error) {
             throw CaptureUnavailable()
         }
     }
@@ -166,8 +170,7 @@ enum PlayCoverGame {
     static func capture(source: WindowSource) async throws -> CGImage {
         do {
             return try await source.screenshot()
-        } catch let error as SCStreamError where [.noWindowList, .noDisplayList, .noCaptureSource,
-                                                   .failedApplicationConnectionInterrupted].contains(error.code) {
+        } catch let error as SCStreamError where isTransientCaptureError(error) {
             throw CaptureUnavailable()
         }
     }

@@ -1,4 +1,5 @@
 import AppKit
+import ScreenCaptureKit
 import os
 
 /// 将主题专辑的菜单识别和单曲演奏串起来，每次点击都使用刚确认的画面。
@@ -14,11 +15,8 @@ enum MusicAlbumTask {
     static func run(_ mode: Mode, in app: NSRunningApplication, windowID: CGWindowID?,
                     difficulty: MusicAlbumSettings.Difficulty, mustCanorus: Bool,
                     report: @escaping @MainActor (String) -> Void) async throws {
-        guard let window = try await PlayCoverGame.findWindow(processID: app.processIdentifier, windowID: windowID) else {
-            throw PlayCoverGame.CaptureUnavailable()
-        }
-        let game = try await MapGameSession(app: app, windowID: window.windowID)
-        let image = try await game.capture()
+        report("等待原神窗口可截图…")
+        let (window, game, image) = try await prepareWindow(in: app, preferredID: windowID)
         let ratio = Double(image.width) / Double(image.height)
         guard abs(ratio - 1.6) < 0.02 else {
             throw PlayCoverGame.failure("自动千音雅集需要 16:10 游戏画面，当前为 \(image.width) × \(image.height)。")
@@ -51,6 +49,40 @@ enum MusicAlbumTask {
             throw error
         }
         await vision.close()
+    }
+
+    /// 原神成为前台后，仍需等待全屏空间和游戏窗口的几何都稳定下来。
+    private static func prepareWindow(in app: NSRunningApplication, preferredID: CGWindowID?) async throws
+        -> (PlayCoverGame.WindowSource, MapGameSession, CGImage) {
+        let deadline = ContinuousClock.now + .seconds(8)
+        let processID = app.processIdentifier
+        repeat {
+            try Task.checkCancellation()
+            if app.isTerminated { break }
+            if PlayCoverGame.isForeground(app) {
+                do {
+                    if let window = try await PlayCoverGame.findWindow(processID: processID, preferredGameWindowID: preferredID),
+                       let bounds = PlayCoverGame.windowBounds(window.windowID, processID: processID) {
+                        try await Task.sleep(for: .milliseconds(350))
+                        if PlayCoverGame.isForeground(app),
+                           let settled = try await PlayCoverGame.findWindow(processID: processID, preferredGameWindowID: preferredID),
+                           settled.windowID == window.windowID,
+                           PlayCoverGame.windowBounds(settled.windowID, processID: processID) == bounds {
+                            let game = MapGameSession(app: app, source: settled)
+                            let image = try await game.capture()
+                            if PlayCoverGame.windowBounds(settled.windowID, processID: processID) == bounds {
+                                return (settled, game, image)
+                            }
+                        }
+                    }
+                } catch is MapGameSession.WindowMoved {
+                } catch is PlayCoverGame.CaptureUnavailable {
+                } catch let error as SCStreamError where PlayCoverGame.isTransientCaptureError(error) {
+                }
+            }
+            try await Task.sleep(for: .milliseconds(150))
+        } while ContinuousClock.now < deadline
+        throw PlayCoverGame.CaptureUnavailable()
     }
 
     /// 每个难度从当前曲目遍历一圈，结算后返回专辑并切换下一首。

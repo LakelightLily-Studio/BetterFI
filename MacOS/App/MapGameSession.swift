@@ -6,6 +6,11 @@ import CoreGraphics
 /// 只对本次用户启动的原神前台窗口截图并发送路线操作。
 @MainActor
 final class MapGameSession {
+    /// 截图跨越窗口移动或全屏动画时，丢弃这帧及其点击位置。
+    struct WindowMoved: LocalizedError {
+        var errorDescription: String? { "游戏窗口在截图时发生了移动。" }
+    }
+
     private let app: NSRunningApplication
     private let filter: SCContentFilter
     private let configuration: SCStreamConfiguration
@@ -13,11 +18,16 @@ final class MapGameSession {
     private var lastWindowBounds: CGRect?
     private var contentBounds = CGRect(x: 0, y: 0, width: 1, height: 1)
 
-    init(app: NSRunningApplication, windowID: CGWindowID? = nil) async throws {
-        self.app = app
+    convenience init(app: NSRunningApplication, windowID: CGWindowID? = nil) async throws {
         guard let window = try await PlayCoverGame.findWindow(processID: app.processIdentifier, windowID: windowID) else {
             throw PlayCoverGame.CaptureUnavailable()
         }
+        self.init(app: app, source: window)
+    }
+
+    /// 使用调用方已验证的窗口，避免全屏过场中按旧 ID 再查一次。
+    init(app: NSRunningApplication, source window: PlayCoverGame.WindowSource) {
+        self.app = app
         filter = window.filter
         self.windowID = window.windowID
         let scale = min(1920 / window.width, 1)
@@ -34,10 +44,16 @@ final class MapGameSession {
     /// 捕获已选择的窗口。识别和点击共用这次捕获的坐标基准。
     func capture() async throws -> CGImage {
         try checkForeground()
+        lastWindowBounds = nil
         let bounds = try windowBounds()
-        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+        let image: CGImage
+        do {
+            image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+        } catch let error as SCStreamError where PlayCoverGame.isTransientCaptureError(error) {
+            throw PlayCoverGame.CaptureUnavailable()
+        }
         try checkForeground()
-        guard try windowBounds() == bounds else { throw MapRouteError("游戏窗口在截图时发生了移动。") }
+        guard try windowBounds() == bounds else { throw WindowMoved() }
         let content = MapCaptureContent.crop(image)
         lastWindowBounds = bounds
         contentBounds = content.rectangle
@@ -227,11 +243,9 @@ final class MapGameSession {
     }
 
     private func windowBounds() throws -> CGRect {
-        guard let windows = CGWindowListCopyWindowInfo(.optionIncludingWindow, windowID) as? [[String: Any]],
-              let owner = windows.first?[kCGWindowOwnerPID as String] as? pid_t, owner == app.processIdentifier,
-              let raw = windows.first?[kCGWindowBounds as String] as? [String: CGFloat],
-              let x = raw["X"], let y = raw["Y"], let width = raw["Width"], let height = raw["Height"],
-              width > 0, height > 0 else { throw PlayCoverGame.CaptureUnavailable() }
-        return CGRect(x: x, y: y, width: width, height: height)
+        guard let bounds = PlayCoverGame.windowBounds(windowID, processID: app.processIdentifier) else {
+            throw PlayCoverGame.CaptureUnavailable()
+        }
+        return bounds
     }
 }

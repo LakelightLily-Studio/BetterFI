@@ -164,12 +164,20 @@ struct FluentPopupHost: View {
                 let y = localY + presentation.estimatedHeight > proxy.size.height
                     ? max(0, localY - presentation.estimatedHeight)
                     : max(0, localY)
-                presentation.content
-                    .frame(width: presentation.width, alignment: .leading)
-                    .background { FluentPopupBoundsProbe() }
-                    .offset(x: x, y: y)
-                    .transition(.asymmetric(insertion: .offset(y: -90), removal: .identity))
-                    .id(presentation.id)
+                ZStack(alignment: .topLeading) {
+                    Color.clear
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .onTapGesture { center.close() }
+                        .accessibilityHidden(true)
+
+                    presentation.content
+                        .frame(width: presentation.width, alignment: .leading)
+                        .background { FluentPopupBoundsProbe() }
+                        .offset(x: x, y: y)
+                        .transition(.asymmetric(insertion: .offset(y: -90), removal: .identity))
+                        .id(presentation.id)
+                }
             }
         }
         .allowsHitTesting(center.presentation != nil)

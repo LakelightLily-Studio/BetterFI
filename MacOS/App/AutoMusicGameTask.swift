@@ -224,6 +224,7 @@ enum AutoMusicGameTask {
         guard let note = observation.evidence else { return "\(key) 校准 蓝=\(blue) 基准=\(baseline)" }
         let signals = [(note.leading, "上"), (note.center, "中"), (note.trailing, "下"),
                        (note.crossed, "跨线"), (note.sustained, "长按"),
+                       (note.waitingForBody, "等长音主体"),
                        (note.fadingTogether, "同步变暗")].compactMap { $0.0 ? $0.1 : nil }
         let position = signals.isEmpty ? "空闲" : signals.joined(separator: "+")
         return "\(key) \(position) 蓝=\(blue) 基准=\(baseline) 阈=\(note.pressBelow)/\(note.releaseAt)"

@@ -24,6 +24,7 @@ struct MusicNoteDetector {
             let trailing: Bool
             let crossed: Bool
             let sustained: Bool
+            let waitingForBody: Bool
             let fadingTogether: Bool
             let pressBelow: UInt8
             let releaseAt: UInt8
@@ -42,7 +43,8 @@ struct MusicNoteDetector {
     ]
     private static let idleBlue: UInt8 = 220
     private static let minimumTapHold = Duration.milliseconds(14)
-    private static let minimumLongHold = Duration.milliseconds(36)
+    /// 六十帧实机中，长音头部到主体之间最多观察到约 100 毫秒。
+    private static let longHeadGrace = Duration.milliseconds(110)
     private static let sustainedAfter = Duration.milliseconds(50)
     private static let bandOffsets = SIMD4<Double>(7, 12, 22, 34)
 
@@ -53,6 +55,7 @@ struct MusicNoteDetector {
         var wasTrailing = false
         var pressedAt: Duration?
         var sustained = false
+        var sawBody = false
         var sawClearFrame = false
         var previousSample: Sample?
 
@@ -88,25 +91,29 @@ struct MusicNoteDetector {
             let longHead = centerCovered && Self.isCovered(sample.leading[2], idle: idle.leading[2]) &&
                 Self.isCovered(sample.leading[3], idle: idle.leading[3])
             defer {
+                let heldLong = pressedAt != nil && sustained
                 observations?.append(Observation(idle: reference, evidence: .init(
                     leading: leading, center: centerCovered, trailing: trailing, crossed: crossed,
-                    sustained: pressedAt != nil && sustained, fadingTogether: fadingTogether,
+                    sustained: heldLong, waitingForBody: heldLong && !sawBody,
+                    fadingTogether: fadingTogether,
                     pressBelow: pressBelow, releaseAt: releaseAt
                 )))
             }
 
             if let pressedAt {
+                let heldFor = time - pressedAt
                 if sample.center < releaseAt {
-                    if span || longHead || (centerCovered && time - pressedAt >= MusicNoteDetector.sustainedAfter) {
+                    if span || longHead || (centerCovered && heldFor >= MusicNoteDetector.sustainedAfter) {
                         sustained = true
                     }
+                    if centerCovered && heldFor >= MusicNoteDetector.sustainedAfter { sawBody = true }
                     sawClearFrame = false
                     return nil
                 }
-                let confirmed = !sustained || sawClearFrame
+                // 长音头部经过后判定线可能亮几帧。主体出现后仍用两个亮帧确认尾部。
+                let confirmed = !sustained || (sawClearFrame && (sawBody || heldFor >= MusicNoteDetector.longHeadGrace))
                 sawClearFrame = true
-                let minHold = sustained ? MusicNoteDetector.minimumLongHold : MusicNoteDetector.minimumTapHold
-                guard confirmed, time - pressedAt >= minHold else { return nil }
+                guard confirmed, heldFor >= MusicNoteDetector.minimumTapHold else { return nil }
                 self.pressedAt = nil
                 return .release(index)
             }
@@ -115,6 +122,7 @@ struct MusicNoteDetector {
             if !fadingTogether && (newCenterCover || crossed) {
                 pressedAt = time
                 sustained = span || longHead || (crossed && leading)
+                sawBody = false
                 sawClearFrame = false
                 return .press(index)
             }

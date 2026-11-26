@@ -504,9 +504,9 @@ struct RecognitionBenchmark {
               tapToHold.update(samples: samples(idle), at: .milliseconds(32)) == [.release(0)],
               tapToHold.update(samples: longBody, at: .milliseconds(48)) == [.press(0)],
               tapToHold.update(samples: samples(idle), at: .milliseconds(64)).isEmpty,
-              tapToHold.update(samples: longBody, at: .milliseconds(80)).isEmpty,
-              tapToHold.update(samples: samples(idle), at: .milliseconds(96)).isEmpty,
-              tapToHold.update(samples: samples(idle), at: .milliseconds(112)) == [.release(0)] else {
+              tapToHold.update(samples: longBody, at: .milliseconds(100)).isEmpty,
+              tapToHold.update(samples: samples(idle), at: .milliseconds(112)).isEmpty,
+              tapToHold.update(samples: samples(idle), at: .milliseconds(128)) == [.release(0)] else {
             fatalError("短音松键后应能立刻按下同轨长音，并抗住中途亮帧")
         }
         // 实机 L 轨采样：上一键的亮光消退期间越过绝对阈值，下一帧才出现新的音符。
@@ -525,6 +525,33 @@ struct RecognitionBenchmark {
               fading.update(samples: afterThreshold, at: .milliseconds(48)).isEmpty,
               fading.update(samples: nextHead, at: .milliseconds(64)) == [.press(0)] else {
             fatalError("应过滤键效消退及其重复帧，并及时按下同轨随后到来的音符")
+        }
+        // 实机 A 轨长音头部后出现三个亮帧，随后才是持续的长音主体。
+        var headGap = MusicNoteDetector()
+        let bright = onFirstLane(.init(leading: .init(repeating: 255), center: 235, trailing: .init(repeating: 255)))
+        let head = onFirstLane(.init(leading: .init(160, 159, 156, 161), center: 156,
+                                     trailing: .init(156, 132, 71, 70)))
+        let body = onFirstLane(.init(leading: .init(157, 157, 163, 115), center: 156,
+                                     trailing: .init(165, 156, 151, 102)))
+        guard headGap.update(samples: bright, at: .zero).isEmpty,
+              headGap.update(samples: head, at: .milliseconds(16)) == [.press(0)],
+              headGap.update(samples: head, at: .milliseconds(33)).isEmpty,
+              headGap.update(samples: bright, at: .milliseconds(50)).isEmpty,
+              headGap.update(samples: bright, at: .milliseconds(66)).isEmpty,
+              headGap.update(samples: bright, at: .milliseconds(83)).isEmpty,
+              headGap.update(samples: body, at: .milliseconds(100)).isEmpty,
+              headGap.update(samples: body, at: .milliseconds(749)).isEmpty,
+              headGap.update(samples: bright, at: .milliseconds(766)).isEmpty,
+              headGap.update(samples: bright, at: .milliseconds(783)) == [.release(0)] else {
+            fatalError("长音头部和主体之间的短暂亮帧不应松键，主体结束后应正常松键")
+        }
+        var noBody = MusicNoteDetector()
+        guard noBody.update(samples: bright, at: .zero).isEmpty,
+              noBody.update(samples: head, at: .milliseconds(16)) == [.press(0)],
+              noBody.update(samples: bright, at: .milliseconds(33)).isEmpty,
+              noBody.update(samples: bright, at: .milliseconds(116)).isEmpty,
+              noBody.update(samples: bright, at: .milliseconds(133)) == [.release(0)] else {
+            fatalError("疑似长音的主体未出现时应按时松键")
         }
         print("千音雅集多高度取样、高速长音、松键确认、和弦与同轨短音接长音检查通过")
     }

@@ -4,12 +4,14 @@ import SwiftUI
 /// macOS 窗口由原版主窗口的导航结构驱动。
 struct BetterFIWindowView: View {
     @State private var session: WindowsUISession
-    @State private var window = FluentWindowBridge()
+    @State private var window: FluentWindowBridge
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(model: GameProbeModel, openCapturePicker: @escaping (CaptureWindowPicker.Purpose) -> Void,
-         openPickRules: @escaping (PickNameFilter.Mode) -> Void) {
+         openPickRules: @escaping (PickNameFilter.Mode) -> Void,
+         onAttachWindow: @escaping (NSWindow) -> Void) {
+        _window = State(initialValue: FluentWindowBridge(onAttach: onAttachWindow))
         _session = State(initialValue: WindowsUISession(
             model: model,
             openCapturePicker: openCapturePicker,

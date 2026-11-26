@@ -9,6 +9,11 @@ final class FluentWindowBridge {
     weak var window: NSWindow?
     private(set) var isZoomed = false
     private var restoreFrame: NSRect?
+    private let onAttach: ((NSWindow) -> Void)?
+
+    init(onAttach: ((NSWindow) -> Void)? = nil) {
+        self.onAttach = onAttach
+    }
 
     /// 最小化标题栏所属窗口。
     func minimize() {
@@ -44,6 +49,7 @@ final class FluentWindowBridge {
         for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
             window.standardWindowButton(button)?.isHidden = true
         }
+        onAttach?(window)
     }
 }
 

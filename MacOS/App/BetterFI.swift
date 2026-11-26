@@ -3,6 +3,7 @@ import SwiftUI
 
 @main
 struct BetterFI: App {
+    @NSApplicationDelegateAdaptor(BetterFIApplicationDelegate.self) private var appDelegate
     @State private var model = GameProbeModel()
     @State private var capturePreview: (id: UUID, target: PlayCoverGame.WindowTarget)?
     @Environment(\.openWindow) private var openWindow
@@ -23,7 +24,8 @@ struct BetterFI: App {
                 openPickRules: { mode in
                     let purpose: PickRuleWindow.Purpose = mode == .blacklist ? .blacklist : .whitelist
                     openWindow(id: purpose.sceneID)
-                }
+                },
+                onAttachWindow: { appDelegate.mainWindow = $0 }
             )
             .onDisappear(perform: model.stopCapture)
         }
@@ -77,7 +79,7 @@ struct BetterFI: App {
 
         MenuBarExtra("BetterFI", systemImage: model.canStopTask ? "play.circle.fill" : "play.circle") {
             Button("显示 BetterFI") {
-                openWindow(id: "game-probe")
+                if !appDelegate.showMainWindow() { openWindow(id: "game-probe") }
                 NSApp.activate()
             }
             Divider()

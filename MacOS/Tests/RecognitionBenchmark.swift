@@ -441,7 +441,7 @@ struct RecognitionBenchmark {
         var fastHold = MusicNoteDetector()
         guard fastHold.update(samples: samples(idle), at: .zero).isEmpty,
               fastHold.update(samples: samples(idle, leading: 120), at: .milliseconds(16)).isEmpty,
-              fastHold.update(samples: samples(idle, leading: 120, trailing: 140), at: .milliseconds(32)) == [.press(0)],
+              fastHold.update(samples: samples(jitter, leading: 120, trailing: 140), at: .milliseconds(32)) == [.press(0)],
               fastHold.update(samples: samples(hit), at: .milliseconds(48)).isEmpty,
               fastHold.update(samples: samples(hit), at: .milliseconds(64)).isEmpty,
               fastHold.update(samples: samples(idle), at: .milliseconds(80)).isEmpty,
@@ -479,9 +479,13 @@ struct RecognitionBenchmark {
         guard background.update(samples: samples(idle), at: .zero).isEmpty,
               background.update(samples: onFirstLane(.init(leading: farAbove, center: 220, trailing: idleTrailing)),
                                 at: .milliseconds(16)).isEmpty,
-              background.update(samples: onFirstLane(.init(leading: idleLeading, center: 220, trailing: farBelow)),
-                                at: .milliseconds(32)).isEmpty else {
-            fatalError("判定线未变且远处背景交替变暗时不应按键")
+              background.update(samples: onFirstLane(.init(leading: farAbove, center: 220, trailing: farBelow)),
+                                at: .milliseconds(32)).isEmpty,
+              background.update(samples: onFirstLane(.init(leading: farAbove, center: 220, trailing: idleTrailing)),
+                                at: .milliseconds(48)).isEmpty,
+              background.update(samples: onFirstLane(.init(leading: farAbove, center: 220, trailing: farBelow)),
+                                at: .milliseconds(64)).isEmpty else {
+            fatalError("判定线未变时，上下采样带反复合并不应按键")
         }
         var farNoise = MusicNoteDetector()
         let oneDarkRow = SIMD4<UInt8>(180, 180, 180, 120)

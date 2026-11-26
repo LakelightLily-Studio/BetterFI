@@ -70,9 +70,10 @@ struct MusicNoteDetector {
             let pressBelow = min(MusicNoteDetector.idleBlue, idle.center - 7)
             let releaseAt = min(MusicNoteDetector.idleBlue + 3, idle.center - 2)
             let centerCovered = sample.center < pressBelow
+            // 背景和命中特效会同时改变上下采样带。高速补判也须看到判定线变暗。
             let crossed = trailing && !wasTrailing && leadingAt.map {
                 displayedAt > $0 && displayedAt - $0 <= .milliseconds(45)
-            } == true && (sample.center < releaseAt || leading)
+            } == true && sample.center < releaseAt
             leadingAt = leading ? displayedAt : nil
             wasTrailing = trailing
             let span = Self.isCovered(sample.leading[1], idle: idle.leading[1]) &&

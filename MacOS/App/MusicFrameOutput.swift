@@ -7,6 +7,8 @@ import os
 /// 采集回调直接唤醒演奏循环，最多缓存两帧以保留短暂亮灭的变化。
 final class MusicFrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, Sendable {
     struct Frame: Sendable {
+        /// 保留捕获顺序，演奏侧可从跳号看出缓冲区丢帧。
+        let number: Int
         let samples: [MusicNoteDetector.Sample]
         let displayedAt: ContinuousClock.Instant
     }
@@ -15,6 +17,7 @@ final class MusicFrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, Sendab
         var lastActivity = ContinuousClock.now
         var hasSample = false
         var finished = false
+        var frameNumber = 0
         var nextResultFrame = ContinuousClock.now
         var resultFrame: CGImage?
     }
@@ -74,15 +77,16 @@ final class MusicFrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, Sendab
             let age = (CMClockGetTime(CMClockGetHostTimeClock()) - CMClockMakeHostTimeFromSystemUnits(ticks)).seconds
             return ticks > 0 && age.isFinite && age >= 0 ? ContinuousClock.now - .seconds(age) : nil
         } ?? now
-        let (shouldYield, shouldInspect) = state.withLock { state in
-            guard !state.finished else { return (false, false) }
+        let (number, shouldInspect) = state.withLock { state -> (Int?, Bool) in
+            guard !state.finished else { return (nil, false) }
             state.lastActivity = now
             state.hasSample = true
+            state.frameNumber += 1
             let shouldInspect = now >= state.nextResultFrame
             if shouldInspect { state.nextResultFrame = now + .milliseconds(350) }
-            return (true, shouldInspect)
+            return (state.frameNumber, shouldInspect)
         }
-        if shouldYield { continuation.yield(Frame(samples: samples, displayedAt: displayedAt)) }
+        if let number { continuation.yield(Frame(number: number, samples: samples, displayedAt: displayedAt)) }
         if shouldInspect {
             var image: CGImage?
             if VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &image) == noErr, let image {

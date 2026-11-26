@@ -9,7 +9,8 @@ import os
 enum AutoMusicGameTask {
     private static let keys = [kVK_ANSI_A, kVK_ANSI_S, kVK_ANSI_D, kVK_ANSI_J, kVK_ANSI_K, kVK_ANSI_L]
     private static let keyNames = ["A", "S", "D", "J", "K", "L"]
-    private static let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "MusicGame")
+    private static let log = OSLog(subsystem: "io.bettergi.mac.prototype", category: "MusicGame")
+    private static let logger = Logger(log)
 
     /// 并行识别结算界面，使演奏循环独立于低频界面检测。
     static func run(in app: NSRunningApplication, window: PlayCoverGame.WindowSource, marker: MusicPlayMarker,
@@ -95,10 +96,13 @@ enum AutoMusicGameTask {
         var postedKeys = 0
         var missingMarkerFrames = 0
         var armingSince = started
+        var lastFrameNumber = 0
+        var droppedFrames = 0
 
-        func releaseHeldKeys() {
+        func releaseHeldKeys(reason: String) {
             for index in held.indices where held[index] {
-                release(events[index].up, in: app)
+                let route = release(events[index].up, in: app)
+                logger.debug("千音雅集清理（\(reason, privacy: .public)），预期=\(keyNames[index], privacy: .public)↑，实际=\(route, privacy: .public)。")
                 held[index] = false
             }
         }
@@ -118,10 +122,10 @@ enum AutoMusicGameTask {
         }
         defer {
             watchdog.cancel()
-            releaseHeldKeys()
+            releaseHeldKeys(reason: "演奏结束")
             let average = (totalAge / max(1, receivedFrames)).components
             let meanAge = average.seconds * 1000 + average.attoseconds / 1_000_000_000_000_000
-            logger.notice("千音雅集处理了 \(receivedFrames) 帧，发送 \(postedKeys) 次按下事件，平均帧龄 \(meanAge) 毫秒，丢弃过期帧 \(lateFrames) 张。")
+            logger.notice("千音雅集处理了 \(receivedFrames) 帧，发送 \(postedKeys) 次按下事件，平均帧龄 \(meanAge) 毫秒，丢弃过期帧 \(lateFrames) 张，缓冲区跳过 \(droppedFrames) 张。")
         }
 
         for try await frame in output.frames {
@@ -132,11 +136,19 @@ enum AutoMusicGameTask {
             }
             let now = ContinuousClock.now
             let age = now - frame.displayedAt
-            guard age < .milliseconds(70) else { lateFrames += 1; continue }
+            let gap = frame.number - lastFrameNumber - 1
+            droppedFrames += gap
+            lastFrameNumber = frame.number
+            guard age < .milliseconds(70) else {
+                lateFrames += 1
+                logger.debug("千音雅集帧#\(frame.number) 帧龄=\(milliseconds(age), format: .fixed(precision: 1))ms 跳帧=\(gap) 画面已过期，预期=无 实际=无。")
+                continue
+            }
             if frame.samples.isEmpty {
                 missingMarkerFrames += 1
+                logger.debug("千音雅集帧#\(frame.number) 帧龄=\(milliseconds(age), format: .fixed(precision: 1))ms 跳帧=\(gap) 未匹配演奏标记（连续 \(missingMarkerFrames) 帧），暂停判定。")
                 if missingMarkerFrames == 2 {
-                    releaseHeldKeys()
+                    releaseHeldKeys(reason: "演奏标记丢失")
                     detector = MusicNoteDetector()
                     armingSince = now
                 }
@@ -149,7 +161,12 @@ enum AutoMusicGameTask {
             if !wasArmed {
                 for index in brightest.indices { brightest[index] = max(brightest[index], frame.samples[index].center) }
             }
-            for transition in detector.update(samples: frame.samples, at: now - started, displayedAt: frame.displayedAt - started) {
+            let tracing = log.isEnabled(type: .debug)
+            var observations: [MusicNoteDetector.Observation]? = tracing ? [] : nil
+            var actual: [String]? = tracing ? [] : nil
+            let transitions = detector.update(samples: frame.samples, at: now - started,
+                                              displayedAt: frame.displayedAt - started, observations: &observations)
+            for transition in transitions {
                 switch transition {
                 case let .press(index):
                     let event = events[index].down
@@ -157,10 +174,16 @@ enum AutoMusicGameTask {
                     event.post(tap: .cghidEventTap)
                     held[index] = true
                     postedKeys += 1
+                    actual?.append("\(keyNames[index])↓(HID)")
                 case let .release(index):
-                    release(events[index].up, in: app)
+                    let route = release(events[index].up, in: app)
                     held[index] = false
+                    actual?.append("\(keyNames[index])↑(\(route))")
                 }
+            }
+            if let observations, let actual {
+                trace(frame, since: started, age: age, gap: gap, observations: observations,
+                      expected: transitions, actual: actual, held: held)
             }
             if !wasArmed && detector.isArmed {
                 logger.notice("千音雅集六键已就绪，开始演奏。")
@@ -170,9 +193,62 @@ enum AutoMusicGameTask {
         try Task.checkCancellation()
     }
 
-    private static func release(_ event: CGEvent, in app: NSRunningApplication) {
+    /// 事件提交后记录结果，以帧号、演奏时间和六轨判定依据关联。
+    private static func trace(_ frame: MusicFrameOutput.Frame, since started: ContinuousClock.Instant,
+                              age: Duration, gap: Int, observations: [MusicNoteDetector.Observation],
+                              expected: [MusicNoteDetector.Transition], actual: [String], held: [Bool]) {
+        let time = milliseconds(frame.displayedAt - started)
+        let actions = expected.map { transition in
+            switch transition {
+            case let .press(index): "\(keyNames[index])↓"
+            case let .release(index): "\(keyNames[index])↑"
+            }
+        }
+        let heldKeys = held.indices.compactMap { held[$0] ? keyNames[$0] : nil }
+        let actionText = actions.isEmpty ? "无" : actions.joined(separator: " ")
+        let actualText = actual.isEmpty ? "无" : actual.joined(separator: " ")
+        let heldText = heldKeys.isEmpty ? "无" : heldKeys.joined(separator: " ")
+        logger.debug("千音雅集帧#\(frame.number) 演奏时间=\(time, format: .fixed(precision: 1))ms 帧龄=\(milliseconds(age), format: .fixed(precision: 1))ms 跳帧=\(gap) 预期=\(actionText, privacy: .public) 实际=\(actualText, privacy: .public) 按住=\(heldText, privacy: .public)")
+        let lanes = observations.enumerated().map { index, observation in
+            describeLane(key: keyNames[index], sample: frame.samples[index], observation: observation)
+        }.joined(separator: " | ")
+        logger.debug("千音雅集帧#\(frame.number) 音符与蓝值（上/中/下） \(lanes, privacy: .public)")
+    }
+
+    /// 记录判定位置和采样值，便于把中心变暗与真正的跨线信号区分开。
+    private static func describeLane(key: String, sample: MusicNoteDetector.Sample,
+                                     observation: MusicNoteDetector.Observation) -> String {
+        let blue = "\(bandText(sample.leading))/\(sample.center)/\(bandText(sample.trailing))"
+        let idle = observation.idle
+        let baseline = "\(bandText(idle.leading))/\(idle.center)/\(bandText(idle.trailing))"
+        guard let note = observation.evidence else { return "\(key) 校准 蓝=\(blue) 基准=\(baseline)" }
+        let signals = [(note.leading, "上"), (note.center, "中"), (note.trailing, "下"),
+                       (note.crossed, "跨线"), (note.sustained, "长按")].compactMap { $0.0 ? $0.1 : nil }
+        let position = signals.isEmpty ? "空闲" : signals.joined(separator: "+")
+        return "\(key) \(position) 蓝=\(blue) 基准=\(baseline) 阈=\(note.pressBelow)/\(note.releaseAt)"
+    }
+
+    /// 四个值依次对应离判定线 7、12、22、34 像素的采样。
+    private static func bandText(_ band: SIMD4<UInt8>) -> String {
+        "\(band[0]),\(band[1]),\(band[2]),\(band[3])"
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Double {
+        let parts = duration.components
+        return Double(parts.seconds) * 1000 + Double(parts.attoseconds) / 1e15
+    }
+
+    /// 返回实际选择的投递路径。Quartz 发出事件后没有游戏接收回执。
+    private static func release(_ event: CGEvent, in app: NSRunningApplication) -> String {
         event.timestamp = DispatchTime.now().uptimeNanoseconds
-        if PlayCoverGame.isForeground(app) { event.post(tap: .cghidEventTap) }
-        else if !app.isTerminated { event.postToPid(app.processIdentifier) }
+        if PlayCoverGame.isForeground(app) {
+            event.post(tap: .cghidEventTap)
+            return "HID"
+        }
+        if !app.isTerminated {
+            event.postToPid(app.processIdentifier)
+            return "PID"
+        }
+        return "游戏已退出，未发出"
     }
 }

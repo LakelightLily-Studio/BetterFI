@@ -16,6 +16,22 @@ struct MusicNoteDetector {
         case release(Int)
     }
 
+    /// 诊断记录直接使用状态机本帧的判定依据，避免日志与发键各算一套。
+    struct Observation {
+        struct Evidence {
+            let leading: Bool
+            let center: Bool
+            let trailing: Bool
+            let crossed: Bool
+            let sustained: Bool
+            let pressBelow: UInt8
+            let releaseAt: UInt8
+        }
+
+        let idle: Sample
+        let evidence: Evidence?
+    }
+
     static let width = 1920
     static let height = 1200
 
@@ -40,12 +56,15 @@ struct MusicNoteDetector {
 
         var ready: Bool { idle.center >= MusicNoteDetector.idleBlue }
 
-        mutating func update(_ sample: Sample, at time: Duration, displayedAt: Duration, index: Int) -> Transition? {
+        mutating func update(_ sample: Sample, at time: Duration, displayedAt: Duration, index: Int,
+                             observations: inout [Observation]?) -> Transition? {
             guard ready else {
                 calibrate(with: sample, center: max(idle.center, sample.center))
+                observations?.append(Observation(idle: idle, evidence: nil))
                 return nil
             }
 
+            let reference = idle
             let leading = Self.isBandCovered(sample.leading, idle: idle.leading)
             let trailing = Self.isBandCovered(sample.trailing, idle: idle.trailing)
             let pressBelow = min(MusicNoteDetector.idleBlue, idle.center - 7)
@@ -60,6 +79,12 @@ struct MusicNoteDetector {
                 Self.isCovered(sample.trailing[1], idle: idle.trailing[1])
             let longHead = centerCovered && Self.isCovered(sample.leading[2], idle: idle.leading[2]) &&
                 Self.isCovered(sample.leading[3], idle: idle.leading[3])
+            defer {
+                observations?.append(Observation(idle: reference, evidence: .init(
+                    leading: leading, center: centerCovered, trailing: trailing, crossed: crossed,
+                    sustained: pressedAt != nil && sustained, pressBelow: pressBelow, releaseAt: releaseAt
+                )))
+            }
 
             if let pressedAt {
                 if sample.center < releaseAt {
@@ -122,10 +147,18 @@ struct MusicNoteDetector {
 
     /// 已校准的轨道立即可用，并用上下两帧补足跨过中心的高速音符。
     mutating func update(samples: [Sample], at time: Duration, displayedAt: Duration? = nil) -> [Transition] {
+        var observations: [Observation]?
+        return update(samples: samples, at: time, displayedAt: displayedAt ?? time, observations: &observations)
+    }
+
+    /// 传入空数组时，按轨道记录本帧判定；传入 nil 时跳过记录。
+    mutating func update(samples: [Sample], at time: Duration, displayedAt: Duration,
+                         observations: inout [Observation]?) -> [Transition] {
         guard samples.count == lanes.count else { return [] }
         var transitions: [Transition] = []
         for index in samples.indices {
-            if let transition = lanes[index].update(samples[index], at: time, displayedAt: displayedAt ?? time, index: index) {
+            if let transition = lanes[index].update(samples[index], at: time, displayedAt: displayedAt,
+                                                    index: index, observations: &observations) {
                 transitions.append(transition)
             }
         }

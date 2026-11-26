@@ -1,7 +1,9 @@
+import AppKit
+import Carbon.HIToolbox
 import CoreGraphics
 import os
 
-/// 从实时帧判断传送状态，在投递鼠标事件前重新截取同一窗口并复核。
+/// 从实时帧判断传送状态，在发送输入前重新截取同一窗口并复核。
 @MainActor
 final class QuickTeleportTrigger {
     private struct Interface: Decodable, Sendable {
@@ -53,7 +55,8 @@ final class QuickTeleportTrigger {
 
     /// 返回当前是否独占地图帧，避免拾取或剧情在同一帧同时输入。
     func process(_ image: CGImage, displayedAt: ContinuousClock.Instant, maxAge: Duration,
-                 game: MapGameSession, isCurrent: @MainActor () -> Bool, windowSizeIsCurrent: @MainActor () -> Bool,
+                 game: MapGameSession, app: NSRunningApplication,
+                 isCurrent: @MainActor () -> Bool, windowSizeIsCurrent: @MainActor () -> Bool,
                  report: @MainActor (String) -> Void) async throws -> Bool {
         guard isCurrent() else { reset(); return false }
         let now = ContinuousClock.now
@@ -84,9 +87,9 @@ final class QuickTeleportTrigger {
             guard isCurrent(), windowSizeIsCurrent(), ContinuousClock.now - started <= .milliseconds(350),
                   let confirmed = latest.teleport,
                   abs(confirmed.x - point.x) < 0.02, abs(confirmed.y - point.y) < 0.02 else { return true }
-            try await game.click(confirmed.location)
+            try await PlayCoverGame.tap(kVK_ANSI_F, in: app, holdDuration: .milliseconds(60))
             nextProbeAt = .now + .milliseconds(550)
-            let message = "快速传送已点击「传送」。"
+            let message = "快速传送已发送 F 键。"
             logger.notice("\(message, privacy: .public)")
             report(message)
             return true

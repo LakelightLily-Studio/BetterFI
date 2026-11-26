@@ -536,7 +536,7 @@ final class GameProbeModel {
                     if let teleportGame {
                         do {
                             let inMap = try await quickTeleport.process(image, displayedAt: displayedAt, maxAge: maxAge,
-                                                                        game: teleportGame, isCurrent: {
+                                                                        game: teleportGame, app: app, isCurrent: {
                                 canConsume() && self.quickTeleportCanInput
                             }, windowSizeIsCurrent: sourceIsCurrent, report: {
                                 if canConsume() { self.status = $0 }

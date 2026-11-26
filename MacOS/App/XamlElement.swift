@@ -330,6 +330,16 @@ enum WindowsViews {
         if let container = document.first(where: { $0.children.contains(where: { $0.name == "QuestVoiceCard" }) }) {
             container.children.removeAll { $0.name == "QuestVoiceCard" }
         }
+        if let maskSettings = document.first(where: {
+            $0.name == "StackPanel" && XamlElement.binding($0["IsEnabled"]) == "Config.MapMaskConfig.Enabled"
+        }) {
+            maskSettings.children.append(XamlElement(id: maskSettings.id * -1, name: "ui:Button", attributes: [
+                "Content": "{i18n:T 地图点位设置}",
+                "Command": "{Binding OpenMapMaskSettingsCommand}",
+                "Margin": "16,0,16,16",
+                "HorizontalAlignment": "Left"
+            ]))
+        }
         updateDescendants(in: document) { element in
             if element.name == "ComboBox",
                XamlElement.binding(element["SelectedItem"]) == "Config.AutoPickConfig.OcrEngine" {

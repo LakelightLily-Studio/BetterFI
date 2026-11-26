@@ -18,6 +18,8 @@ actor MapRecognitionWorker {
         case fish = 7
         case heading = 8
         case quickTeleport = 9
+        case mapMask = 10
+        case mapMaskWithMiniMap = 11
     }
 
     private let scene: MapRouteScene

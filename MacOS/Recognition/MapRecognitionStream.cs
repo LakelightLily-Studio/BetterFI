@@ -81,6 +81,8 @@ internal sealed class MapRecognitionStream : IDisposable
                 7 => worker.FindFish(image),
                 8 => worker.ReadHeading(image),
                 9 => worker.FindQuickTeleport(image),
+                10 => worker.FindMapMask(image, showMiniMap: false),
+                11 => worker.FindMapMask(image, showMiniMap: true),
                 _ => throw new ArgumentException("未知地图识别命令。")
             };
             Console.WriteLine(JsonSerializer.Serialize(result, options));
@@ -177,6 +179,12 @@ internal sealed class MapRecognitionStream : IDisposable
         var ui = FindUi(frame);
         if (ui.MapControl is null && ui.Close is null)
             return null;
+        return ProjectMap(frame);
+    }
+
+    /// <summary>从已确认的大地图画面定位四边，供路线与遮罩共用。</summary>
+    private object? ProjectMap(Mat frame)
+    {
         using var gray = new Mat();
         Cv2.CvtColor(frame, gray, ColorConversionCodes.BGR2GRAY);
         var resize = _scene == "Teyvat" ? 0.25 : 0.65;
@@ -221,21 +229,10 @@ internal sealed class MapRecognitionStream : IDisposable
     /// <summary>只在大地图上识别直接传送按钮或已展开的候选列表。</summary>
     private QuickTeleportUi FindQuickTeleport(Mat frame)
     {
-        using var gray = frame.CvtColor(ColorConversionCodes.BGR2GRAY);
-        const int referenceWidth = 1920;
-        if (gray.Width > referenceWidth)
-        {
-            // 共用拾取流时会收到原生像素。以同一比例缩放两个轴，归一化坐标可直接映射回原帧。
-            var normalizedHeight = (int)Math.Round(gray.Height * (referenceWidth / (double)gray.Width));
-            Cv2.Resize(gray, gray, new Size(referenceWidth, normalizedHeight), interpolation: InterpolationFlags.Area);
-        }
-        var w = gray.Width;
-        var h = gray.Height;
-        var s = w / (double)referenceWidth;
-        // 缩放图标连同四周轮廓一起匹配，防止掩膜匹配把纯色画面当作大地图。
-        var map = FindIcon(gray, "MapScaleButton", 26 * s, 400 * s, 48 * s, 280 * s, s, 0.79, false) is not null
-            || FindIcon(gray, "MapSettingsButton", 20 * s, h - 104 * s, 70 * s, 84 * s, s, 0.85, false) is not null;
-        if (!map)
+        using var normalized = NormalizeMapMaskFrame(frame);
+        using var gray = normalized.CvtColor(ColorConversionCodes.BGR2GRAY);
+        var (w, h, s) = (gray.Width, gray.Height, gray.Width / 1920d);
+        if (!IsBigMap(gray))
             return new QuickTeleportUi(false, null, []);
 
         var teleport = FindIcon(gray, "GoTeleport", w - 500 * s, h - 120 * s, 160 * s, 115 * s, s, 0.85, false);
@@ -245,6 +242,43 @@ internal sealed class MapRecognitionStream : IDisposable
             return new QuickTeleportUi(true, teleport, []);
 
         return new QuickTeleportUi(true, null, FindTeleportLabels(gray, s));
+    }
+
+    /// <summary>使用原版地图控件和派蒙图标区分两种遮罩，其他界面返回空。</summary>
+    private object FindMapMask(Mat frame, bool showMiniMap)
+    {
+        using var normalized = NormalizeMapMaskFrame(frame);
+        using var gray = normalized.CvtColor(ColorConversionCodes.BGR2GRAY);
+        if (IsBigMap(gray))
+        {
+            return new { Map = ProjectMap(normalized), Mini = (object?)null };
+        }
+        var scale = gray.Width / 1920d;
+        var mini = showMiniMap && normalized.Height >= 231 * scale
+            && FindIcon(gray, "paimon_menu", 0, 0, 108 * scale, 110 * scale, scale, 0.82, false) is not null
+            ? Locate(normalized, reset: false)
+            : null;
+        return new { Map = (object?)null, Mini = mini };
+    }
+
+    /// <summary>按比例缩放原生像素，传送和遮罩都用 1920 像素宽的基准。</summary>
+    private static Mat NormalizeMapMaskFrame(Mat frame)
+    {
+        const int referenceWidth = 1920;
+        if (frame.Width <= referenceWidth)
+            return new Mat(frame, new Rect(0, 0, frame.Width, frame.Height));
+        var normalized = new Mat();
+        var height = (int)Math.Round(frame.Height * (referenceWidth / (double)frame.Width));
+        Cv2.Resize(frame, normalized, new Size(referenceWidth, height), interpolation: InterpolationFlags.Area);
+        return normalized;
+    }
+
+    /// <summary>按图标轮廓判断大地图，防止背景纯色造成掩膜匹配误报。</summary>
+    private bool IsBigMap(Mat gray)
+    {
+        var s = gray.Width / 1920d;
+        return FindIcon(gray, "MapScaleButton", 26 * s, 400 * s, 48 * s, 280 * s, s, 0.79, false) is not null
+            || FindIcon(gray, "MapSettingsButton", 20 * s, gray.Height - 104 * s, 70 * s, 84 * s, s, 0.85, false) is not null;
     }
 
     /// <summary>将候选图标右方的文字区域按从上到下的顺序交给 OCR。</summary>

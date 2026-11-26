@@ -11,6 +11,7 @@ final class AutoStoryShortcuts {
         case hangout
         case quickTeleportToggle
         case quickTeleportHold
+        case mapMask
 
         var id: String { rawValue }
         var title: String {
@@ -19,6 +20,7 @@ final class AutoStoryShortcuts {
             case .hangout: "自动邀约开关"
             case .quickTeleportToggle: "快速传送开关"
             case .quickTeleportHold: "手动触发快速传送（按住起效）"
+            case .mapMask: "地图遮罩开关"
             }
         }
     }
@@ -176,6 +178,9 @@ final class AutoStoryShortcuts {
             model.setQuickTeleportEnabled(enabled)
         case .quickTeleportHold:
             return
+        case .mapMask:
+            enabled = !model.mapMask.enabled
+            model.setMapMaskEnabled(enabled)
         }
         model.presentMessage("\(item.title)已\(enabled ? "开启" : "关闭")")
     }

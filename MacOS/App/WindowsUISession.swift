@@ -7,7 +7,7 @@ import SwiftUI
 @Observable
 final class WindowsUISession {
     enum Dialog: String, Identifiable {
-        case routes, routeSettings, scripts, dispatcher
+        case routes, routeSettings, scripts, dispatcher, mapMask
         var id: String { rawValue }
     }
 
@@ -111,6 +111,8 @@ final class WindowsUISession {
         case "Config.AutoPickConfig.Enabled": return String(model.autoPickEnabled)
         case "Config.QuickTeleportConfig.Enabled": return String(model.quickTeleportSettings.enabled)
         case "Config.QuickTeleportConfig.HotkeyTpEnabled": return String(model.quickTeleportSettings.requiresHeldShortcut)
+        case "Config.MapMaskConfig.Enabled": return String(model.mapMask.enabled)
+        case "Config.MapMaskConfig.MiniMapMaskEnabled": return String(model.mapMask.miniMapEnabled)
         case "Config.AutoPickConfig.OcrEngine": return "PaddleOCR"
         case "InferenceRuntimeStatusText": return "Apple Vision"
         case "Config.CaptureMode", "Config.GameCaptureConfig.CaptureMode": return "ScreenCaptureKit"
@@ -185,6 +187,10 @@ final class WindowsUISession {
         case "Config.QuickTeleportConfig.HotkeyTpEnabled":
             return Binding(get: { self.model.quickTeleportSettings.requiresHeldShortcut },
                            set: { self.model.setQuickTeleportRequiresHeldShortcut($0) })
+        case "Config.MapMaskConfig.Enabled":
+            return Binding(get: { self.model.mapMask.enabled }, set: { self.model.setMapMaskEnabled($0) })
+        case "Config.MapMaskConfig.MiniMapMaskEnabled":
+            return Binding(get: { self.model.mapMask.miniMapEnabled }, set: { self.model.mapMask.miniMapEnabled = $0 })
         case "Config.AutoMusicGameConfig.MustCanorusLevel":
             return Binding(get: { self.model.musicAlbumSettings.mustCanorus },
                            set: { self.model.musicAlbumSettings.mustCanorus = $0 })
@@ -212,6 +218,8 @@ final class WindowsUISession {
             return model.storyAudio.toggleRecording
         case "GoToHotKeyPageCommand" where page == "TriggerSettingsPage":
             return { self.selectedPage = "HotKeyPage" }
+        case "OpenMapMaskSettingsCommand" where page == "TriggerSettingsPage":
+            return { self.dialog = .mapMask }
         case "StartCaptureTestCommand":
             return { self.openCapturePicker(.test) }
         case "ManualPickWindowCommand":

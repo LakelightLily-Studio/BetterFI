@@ -32,6 +32,7 @@ struct MapRouteChecks {
         let bounds = MapScreenBounds(left: 210, right: 10, top: 90, bottom: -10)
         let projected = bounds.project(x: 160, y: 20)
         precondition(projected?.x == 0.25 && projected?.y == 0.7)
+        try checkMapMask()
         let position = MapPlayerPosition(x: 10, y: 10, heading: 0, confidence: 1)
         precondition(position.bearing(to: MapRoutePoint(x: 9, y: 10)) == 0)
         precondition(position.bearing(to: MapRoutePoint(x: 10, y: 9)) == 90)
@@ -40,6 +41,29 @@ struct MapRouteChecks {
         precondition(combat.count == 4 && combat[0].slot == 2 && combat[0].seconds == 0.8 && combat[2].slot == nil)
         try checkScript(executable: URL(fileURLWithPath: CommandLine.arguments[2]))
         print("原版路线 JSON、坐标轴、透明留边、战斗策略和 JavaScript 路线入口校验通过。")
+    }
+
+    private static func checkMapMask() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let label = try decoder.decode(MapMaskAPI.Label.self, from: Data(#"{"id":1,"name":"传送点","icon":""}"#.utf8))
+        precondition(label.iconURL == nil)
+        let payload = Data(#"{"id":5,"label_id":41,"x_pos":-909.75,"y_pos":2302}"#.utf8)
+        let point = try decoder.decode(MapMaskAPI.Point.self, from: payload)
+        precondition(point.x == 160 && point.y == 20)
+        let world = MapScreenBounds(left: 210, right: 10, top: 90, bottom: -10)
+        let area = CGRect(x: 20, y: 40, width: 800, height: 500)
+        precondition(MapMaskProjection.location(x: point.x, y: point.y, in: world, drawingArea: area, circle: false)
+                     == CGPoint(x: 220, y: 390))
+        precondition(MapMaskProjection.location(x: 211, y: 20, in: world, drawingArea: area, circle: false) == nil)
+
+        let (mini, rect) = MapMaskProjection.miniViewport(centerX: point.x, centerY: point.y,
+                                                         imageSize: CGSize(width: 2880, height: 1800))
+        let center = MapMaskProjection.location(x: point.x, y: point.y, in: mini, drawingArea: rect, circle: true)
+        precondition(center.map { hypot($0.x - rect.midX, $0.y - rect.midY) < 0.001 } == true)
+        precondition(abs(rect.width * 2880 - 318) < 0.01 && abs(rect.height * 1800 - 318) < 0.01)
+        precondition(MapMaskProjection.location(x: mini.left, y: mini.top, in: mini, drawingArea: rect, circle: true) == nil)
+        print("地图遮罩网页坐标转换、大地图和圆形小地图投影校验通过。")
     }
 
     private static func checkCapturePadding() throws {

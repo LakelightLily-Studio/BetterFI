@@ -222,9 +222,16 @@ internal sealed class MapRecognitionStream : IDisposable
     private QuickTeleportUi FindQuickTeleport(Mat frame)
     {
         using var gray = frame.CvtColor(ColorConversionCodes.BGR2GRAY);
-        var s = Math.Min(frame.Width / 1920d, 1d);
-        var w = frame.Width;
-        var h = frame.Height;
+        const int referenceWidth = 1920;
+        if (gray.Width > referenceWidth)
+        {
+            // 共用拾取流时会收到原生像素。以同一比例缩放两个轴，归一化坐标可直接映射回原帧。
+            var normalizedHeight = (int)Math.Round(gray.Height * (referenceWidth / (double)gray.Width));
+            Cv2.Resize(gray, gray, new Size(referenceWidth, normalizedHeight), interpolation: InterpolationFlags.Area);
+        }
+        var w = gray.Width;
+        var h = gray.Height;
+        var s = w / (double)referenceWidth;
         // 缩放图标连同四周轮廓一起匹配，防止掩膜匹配把纯色画面当作大地图。
         var map = FindIcon(gray, "MapScaleButton", 26 * s, 400 * s, 48 * s, 280 * s, s, 0.79, false) is not null
             || FindIcon(gray, "MapSettingsButton", 20 * s, h - 104 * s, 70 * s, 84 * s, s, 0.85, false) is not null;
@@ -462,7 +469,7 @@ internal sealed class MapRecognitionStream : IDisposable
         Console.WriteLine("原版鱼类 ONNX 模型前向推理通过。");
     }
 
-    /// <summary>用打包模板检查地图门控、直传和候选排序，覆盖缩放后的 16:10 帧。</summary>
+    /// <summary>用打包模板检查地图门控、直传和候选排序，覆盖原生及缩小的 16:10 帧。</summary>
     public static void QuickTeleportSelfTest(string mapAssetDirectory, string uiDirectory)
     {
         using var worker = new MapRecognitionStream(mapAssetDirectory, uiDirectory, "Teyvat", "SIFT");
@@ -479,10 +486,14 @@ internal sealed class MapRecognitionStream : IDisposable
 
         Put("MapSettingsButton", 31, 1110);
         using var scaled = new Mat();
-        Cv2.Resize(frame, scaled, new Size(1600, 1000), interpolation: InterpolationFlags.Area);
-        var button = worker.FindQuickTeleport(scaled);
-        if (!button.InMap || button.Teleport is not { } point || Math.Abs(point.X * 1920 - 1484.5) > 3)
-            throw new InvalidOperationException("16:10 帧中的传送按钮位置异常。");
+        foreach (var size in new[] { new Size(1600, 1000), new Size(2880, 1800) })
+        {
+            Cv2.Resize(frame, scaled, size, interpolation: InterpolationFlags.Linear);
+            var button = worker.FindQuickTeleport(scaled);
+            if (!button.InMap || button.Teleport is not { } point
+                || Math.Abs(point.X * 1920 - 1484.5) > 3 || Math.Abs(point.Y * 1200 - 1133) > 3)
+                throw new InvalidOperationException($"16:10 帧中的传送按钮位置异常：{size}");
+        }
 
         frame.SetTo(Scalar.All(96));
         Put("MapScaleButton", 34, 502);

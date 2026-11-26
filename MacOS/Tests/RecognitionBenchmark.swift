@@ -520,19 +520,24 @@ struct RecognitionBenchmark {
         let full = CGRect(x: 0, y: 0, width: 1920, height: 1200)
         let padded = CGRect(x: 0, y: 56, width: 1831, height: 1144)
         let source = makeMusicFrame(region: full, blue: values, pauseRect: rect)
-        let image: CGImage = {
-            CVPixelBufferLockBaseAddress(source, .readOnly)
-            defer { CVPixelBufferUnlockBaseAddress(source, .readOnly) }
-            let context = CGContext(data: CVPixelBufferGetBaseAddress(source), width: 1920, height: 1200,
-                                    bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(source),
+        let faded = makeMusicFrame(region: full, blue: values, pauseRect: rect, pauseBrightness: 0.4)
+        let withoutMarker = makeMusicFrame(region: full, blue: values)
+        func image(of buffer: CVPixelBuffer) -> CGImage {
+            CVPixelBufferLockBaseAddress(buffer, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+            let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: 1920, height: 1200,
+                                    bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
                                     space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                     bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
             return context.makeImage()!
-        }()
-        guard let marker = MusicPlayMarker(image: image, bounds: normalized),
+        }
+        guard let marker = MusicPlayMarker(image: image(of: source), bounds: normalized),
               MusicNoteDetector.sample(source, marker: marker)?.count == 6,
               MusicNoteDetector.sample(makeMusicFrame(region: padded, blue: values, pauseRect: rect), marker: marker)?.count == 6,
-              MusicNoteDetector.sample(makeMusicFrame(region: full, blue: values), marker: marker)?.isEmpty == true else {
+              MusicNoteDetector.sample(withoutMarker, marker: marker)?.isEmpty == true,
+              let fadedMarker = MusicPlayMarker(image: image(of: faded), bounds: normalized),
+              MusicNoteDetector.sample(source, marker: fadedMarker)?.count == 6,
+              MusicNoteDetector.sample(withoutMarker, marker: fadedMarker)?.isEmpty == true else {
             fatalError("千音雅集未正确区分演奏、透明留边和离开演奏页面")
         }
         print("千音雅集逐帧演奏界面校验通过")
@@ -540,7 +545,7 @@ struct RecognitionBenchmark {
 
     /// 按给定区域生成不透明游戏内容，缓冲区的其余位置保持透明。
     private static func makeMusicFrame(region: CGRect, blue: [UInt8], centerNoise: [UInt8]? = nil,
-                                       pauseRect: CGRect? = nil) -> CVPixelBuffer {
+                                       pauseRect: CGRect? = nil, pauseBrightness: Double = 1) -> CVPixelBuffer {
         var buffer: CVPixelBuffer?
         let width = 1920
         let height = 1200
@@ -565,7 +570,8 @@ struct RecognitionBenchmark {
                     let isBar = (4..<28).contains(row * 32 / markerHeight) &&
                         ((7..<12).contains(column * 32 / markerWidth) || (20..<25).contains(column * 32 / markerWidth))
                     let pixel = base.advanced(by: (firstY + row) * bytesPerRow + (firstX + column) * 4)
-                    pixel.initializeMemory(as: UInt8.self, repeating: isBar ? 50 : 235, count: 3)
+                    let value = UInt8((isBar ? 50 : 235) * pauseBrightness)
+                    pixel.initializeMemory(as: UInt8.self, repeating: value, count: 3)
                 }
             }
         }

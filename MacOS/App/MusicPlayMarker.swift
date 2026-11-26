@@ -60,7 +60,9 @@ struct MusicPlayMarker: Sendable {
             }
             let count = reference.count
             let currentVariance = count * squares - currentSum * currentSum
-            guard currentVariance > variance / 4, abs(currentSum - sum) <= count * 55 else { return false }
+            // 首次截图可能仍在淡入。对比度变强时，用下面的形状相关性校验亮起后的图标。
+            guard currentVariance > variance / 4,
+                  currentVariance > variance || abs(currentSum - sum) <= count * 55 else { return false }
             let correlation = Double(count * product - sum * currentSum)
             return correlation >= 0.68 * (Double(variance) * Double(currentVariance)).squareRoot()
         }

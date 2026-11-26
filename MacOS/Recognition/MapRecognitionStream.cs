@@ -19,6 +19,13 @@ internal sealed class MapRecognitionStream : IDisposable
     private readonly double _miniScale;
     private readonly MiniMapPreprocessor _preprocessor = new();
     private readonly Dictionary<string, Mat> _uiTemplates = new();
+    // 与 Windows QuickTeleportAssets 的候选传送图标一致。
+    private static readonly string[] QuickTeleportIcons =
+    [
+        "TeleportWaypoint", "StatueOfTheSeven", "Domain", "Domain2", "ObsidianTotemPole",
+        "PortableWaypoint", "Mansion", "SubSpaceWaypoint", "NodKraiMeetingPoint", "TabletOfTona",
+        "MarkTransPointMoonTower", "SnezhnayaMeetingPoint", "StygianOnslaught", "TheCatsTail", "Train"
+    ];
     private MapFeatureMatcher? _miniFeatures;
     private MapFeatureMatcher[]? _undergroundFeatures;
     private MapFeatureMatcher? _bigFeatures;
@@ -73,6 +80,7 @@ internal sealed class MapRecognitionStream : IDisposable
                 6 => worker.FindFishingUi(image),
                 7 => worker.FindFish(image),
                 8 => worker.ReadHeading(image),
+                9 => worker.FindQuickTeleport(image),
                 _ => throw new ArgumentException("未知地图识别命令。")
             };
             Console.WriteLine(JsonSerializer.Serialize(result, options));
@@ -210,6 +218,80 @@ internal sealed class MapRecognitionStream : IDisposable
             FindIcon(gray, "MapUndergroundToGroundButton", w - 140 * s, 220 * s, 130 * s, 650 * s, s, 0.82, false));
     }
 
+    /// <summary>只在大地图上识别直接传送按钮或已展开的候选列表。</summary>
+    private QuickTeleportUi FindQuickTeleport(Mat frame)
+    {
+        using var gray = frame.CvtColor(ColorConversionCodes.BGR2GRAY);
+        var s = Math.Min(frame.Width / 1920d, 1d);
+        var w = frame.Width;
+        var h = frame.Height;
+        // 缩放图标连同四周轮廓一起匹配，防止掩膜匹配把纯色画面当作大地图。
+        var map = FindIcon(gray, "MapScaleButton", 26 * s, 400 * s, 48 * s, 280 * s, s, 0.79, false) is not null
+            || FindIcon(gray, "MapSettingsButton", 20 * s, h - 104 * s, 70 * s, 84 * s, s, 0.85, false) is not null;
+        if (!map)
+            return new QuickTeleportUi(false, null, []);
+
+        var teleport = FindIcon(gray, "GoTeleport", w - 500 * s, h - 120 * s, 160 * s, 115 * s, s, 0.85, false);
+        if (teleport is not null
+            || FindIcon(gray, "MapCloseButton", w - 114 * s, 12 * s, 72 * s, 72 * s, s, 0.83, false) is not null
+            || FindIcon(gray, "MapChoose", w - 490 * s, 0, 122 * s, 78 * s, s, 0.83, false) is not null)
+            return new QuickTeleportUi(true, teleport, []);
+
+        return new QuickTeleportUi(true, null, FindTeleportLabels(gray, s));
+    }
+
+    /// <summary>将候选图标右方的文字区域按从上到下的顺序交给 OCR。</summary>
+    private IReadOnlyList<UiRegion> FindTeleportLabels(Mat gray, double scale)
+    {
+        var s = scale;
+        var bounds = new Rect(0, 0, gray.Width, gray.Height);
+        var icons = new Rect(gray.Width - (int)(650 * s), (int)(100 * s),
+            (int)(50 * s), gray.Height - (int)(200 * s)) & bounds;
+        if (icons.Width < 2 || icons.Height < 2)
+            return [];
+        using var search = new Mat(gray, icons);
+        using var resized = new Mat();
+        using var scores = new Mat();
+        var matches = new List<(Rect Icon, double Score)>();
+        foreach (var name in QuickTeleportIcons)
+        {
+            var template = GetUiTemplate(name);
+            if (template.Empty())
+                continue;
+            Cv2.Resize(template, resized, default, s, s, InterpolationFlags.Area);
+            if (resized.Width > search.Width || resized.Height > search.Height)
+                continue;
+            Cv2.MatchTemplate(search, resized, scores, TemplateMatchModes.CCoeffNormed);
+            for (var attempt = 0; attempt < 16; attempt++)
+            {
+                Cv2.MinMaxLoc(scores, out _, out var score, out _, out var position);
+                if (score < 0.80 || !double.IsFinite(score))
+                    break;
+                matches.Add((new Rect(icons.X + position.X, icons.Y + position.Y, resized.Width, resized.Height), score));
+                var top = Math.Max(0, position.Y - resized.Height / 2);
+                var bottom = Math.Min(scores.Height, position.Y + resized.Height / 2 + 1);
+                using var row = scores.RowRange(top, bottom);
+                row.SetTo(Scalar.All(-1));
+            }
+        }
+
+        var rows = new List<Rect>();
+        foreach (var (icon, _) in matches.OrderByDescending(match => match.Score))
+        {
+            if (rows.All(row => Math.Abs(MidY(row) - MidY(icon)) > 18 * s))
+                rows.Add(icon);
+        }
+        return rows.OrderBy(MidY).Take(16).Select(icon =>
+        {
+            var label = new Rect(icon.Right, icon.Y - (int)(8 * s), (int)(200 * s), icon.Height + (int)(16 * s)) & bounds;
+            return new UiRegion(label.X / (double)gray.Width, label.Y / (double)gray.Height,
+                label.Width / (double)gray.Width, label.Height / (double)gray.Height);
+        }).ToArray();
+    }
+
+    /// <summary>候选图标用中心行去重，不受图标本身的高矮影响。</summary>
+    private static double MidY(Rect icon) => icon.Y + icon.Height / 2d;
+
     /// <summary>使用原版菜单、确认和加载模板核验带界面跳转的路线动作。</summary>
     private object FindActionUi(Mat frame)
     {
@@ -313,11 +395,7 @@ internal sealed class MapRecognitionStream : IDisposable
         double scale, double threshold, bool masked)
     {
         var region = new Rect((int)x, (int)y, (int)width, (int)height) & new Rect(0, 0, frame.Width, frame.Height);
-        if (!_uiTemplates.TryGetValue(name, out var template))
-        {
-            template = Cv2.ImRead(Path.Combine(_uiDirectory, name + ".png"), ImreadModes.Grayscale);
-            _uiTemplates.Add(name, template);
-        }
+        var template = GetUiTemplate(name);
         if (template.Empty())
             return null;
 
@@ -335,6 +413,17 @@ internal sealed class MapRecognitionStream : IDisposable
             return null;
         return new UiPoint((region.X + point.X + resized.Width / 2d) / frame.Width,
             (region.Y + point.Y + resized.Height / 2d) / frame.Height);
+    }
+
+    /// <summary>在同一识别进程内复用原版灰度模板。</summary>
+    private Mat GetUiTemplate(string name)
+    {
+        if (!_uiTemplates.TryGetValue(name, out var template))
+        {
+            template = Cv2.ImRead(Path.Combine(_uiDirectory, name + ".png"), ImreadModes.Grayscale);
+            _uiTemplates.Add(name, template);
+        }
+        return template;
     }
 
     /// <summary>打开当前地图的原版特征资源。</summary>
@@ -371,6 +460,51 @@ internal sealed class MapRecognitionStream : IDisposable
         using var blank = new Mat(850, 1280, MatType.CV_8UC3, Scalar.All(114));
         _ = fishing.Recognize(blank);
         Console.WriteLine("原版鱼类 ONNX 模型前向推理通过。");
+    }
+
+    /// <summary>用打包模板检查地图门控、直传和候选排序，覆盖缩放后的 16:10 帧。</summary>
+    public static void QuickTeleportSelfTest(string mapAssetDirectory, string uiDirectory)
+    {
+        using var worker = new MapRecognitionStream(mapAssetDirectory, uiDirectory, "Teyvat", "SIFT");
+        foreach (var icon in QuickTeleportIcons)
+        {
+            if (worker.GetUiTemplate(icon).Empty())
+                throw new InvalidOperationException($"缺少快速传送模板：{icon}");
+        }
+
+        using var frame = new Mat(1200, 1920, MatType.CV_8UC3, Scalar.All(96));
+        Put("GoTeleport", 1464, 1112);
+        if (worker.FindQuickTeleport(frame).InMap)
+            throw new InvalidOperationException("地图外的传送按钮被误识别。");
+
+        Put("MapSettingsButton", 31, 1110);
+        using var scaled = new Mat();
+        Cv2.Resize(frame, scaled, new Size(1600, 1000), interpolation: InterpolationFlags.Area);
+        var button = worker.FindQuickTeleport(scaled);
+        if (!button.InMap || button.Teleport is not { } point || Math.Abs(point.X * 1920 - 1484.5) > 3)
+            throw new InvalidOperationException("16:10 帧中的传送按钮位置异常。");
+
+        frame.SetTo(Scalar.All(96));
+        Put("MapScaleButton", 34, 502);
+        Put("Domain", 1278, 360);
+        Put("TeleportWaypoint", 1278, 280);
+        var list = worker.FindQuickTeleport(frame);
+        if (!list.InMap || list.Teleport is not null || list.Labels.Count != 2
+            || Math.Abs(list.Labels[0].Y * 1200 - 272) > 3 || Math.Abs(list.Labels[1].Y * 1200 - 352) > 3)
+            throw new InvalidOperationException("候选传送项的文字区域或顺序异常。");
+
+        Put("MapCloseButton", 1822, 22);
+        if (worker.FindQuickTeleport(frame).Labels.Count != 0)
+            throw new InvalidOperationException("未选中点位时不应识别候选。");
+        Console.WriteLine("快速传送地图门控、按钮坐标与候选排序校验通过。");
+
+        // 按原版识别区域放置夹具，供缩放和候选排序检查共用。
+        void Put(string name, int x, int y)
+        {
+            var template = worker.GetUiTemplate(name);
+            using var target = new Mat(frame, new Rect(x, y, template.Width, template.Height));
+            Cv2.CvtColor(template, target, ColorConversionCodes.GRAY2BGR);
+        }
     }
 
     /// <summary>检查分层地图在坐标转换后能重新定位一次局部切片。</summary>
@@ -423,6 +557,12 @@ internal sealed class MapRecognitionStream : IDisposable
 
     /// <summary>一帧内识别到的传送界面控件。</summary>
     private sealed record MapUi(UiPoint? MapControl, UiPoint? Close, UiPoint? Teleport, UiPoint? Choose, UiPoint? Waypoint, UiPoint? Ground);
+
+    /// <summary>快速传送的一帧识别结果，候选区域仍需确认名称。</summary>
+    private sealed record QuickTeleportUi(bool InMap, UiPoint? Teleport, IReadOnlyList<UiRegion> Labels);
+
+    /// <summary>按有效截图尺寸归一化的候选名称区域。</summary>
+    private sealed record UiRegion(double X, double Y, double Width, double Height);
 
     /// <summary>图标的截图归一化坐标。</summary>
     private sealed record UiPoint(double X, double Y);

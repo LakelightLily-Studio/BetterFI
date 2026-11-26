@@ -215,6 +215,7 @@ final class MapGameSession {
               let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button) else {
             throw MapRouteError("无法发送游戏鼠标事件。")
         }
+        event.setIntegerValueField(.eventSourceUserData, value: PlayCoverGame.syntheticInputTag)
         return event
     }
 

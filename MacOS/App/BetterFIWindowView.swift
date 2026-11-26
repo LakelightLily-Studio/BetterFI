@@ -4,7 +4,6 @@ import SwiftUI
 /// macOS 窗口由原版主窗口的导航结构驱动。
 struct BetterFIWindowView: View {
     @State private var session: WindowsUISession
-    @State private var selection = "HomePage"
     @State private var window = FluentWindowBridge()
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -30,10 +29,10 @@ struct BetterFIWindowView: View {
             FluentTitleBar(source: source?.first("TitleBar"), bridge: window)
             HStack(spacing: 0) {
                 if let navigation = WindowsViews.document("MainNavigation") {
-                    FluentNavigationPane(source: navigation, selection: $selection)
+                    FluentNavigationPane(source: navigation, selection: $session.selectedPage)
                 }
-                WindowsPageView(name: selection, theme: theme, session: session)
-                    .id(selection)
+                WindowsPageView(name: session.selectedPage, theme: theme, session: session)
+                    .id(session.selectedPage)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background {
                         FluentWindowMaterial(role: .content).clipShape(contentShape)

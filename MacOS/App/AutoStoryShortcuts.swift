@@ -2,21 +2,30 @@ import AppKit
 import Carbon.HIToolbox
 import Observation
 
-/// 原版快捷键页中的两个实时触发开关。仅观察用户实际按下的键，不吞掉游戏事件。
+/// 原版快捷键页中的实时触发快捷键。仅观察用户在游戏中实际按下的键。
 @MainActor
 @Observable
 final class AutoStoryShortcuts {
     enum Item: String, CaseIterable, Identifiable {
         case story
         case hangout
+        case quickTeleportToggle
+        case quickTeleportHold
 
         var id: String { rawValue }
-        var title: String { self == .story ? "自动剧情开关" : "自动邀约开关" }
-        var setting: AutoStorySettings.Key { self == .story ? .enabled : .hangout }
+        var title: String {
+            switch self {
+            case .story: "自动剧情开关"
+            case .hangout: "自动邀约开关"
+            case .quickTeleportToggle: "快速传送开关"
+            case .quickTeleportHold: "手动触发快速传送（按住起效）"
+            }
+        }
     }
 
     /// 按物理键码保存，标签保留录入时的键盘布局。支持键盘与鼠标侧键。
     private struct Shortcut: Codable, Sendable {
+        private static let modifierMask: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
         let code: UInt16
         let modifiers: UInt
         let mouse: Bool
@@ -26,6 +35,15 @@ final class AutoStoryShortcuts {
             code == other.code && modifiers == other.modifiers && mouse == other.mouse
         }
 
+        var isHeld: Bool {
+            let flags = CGEventSource.flagsState(.hidSystemState).rawValue
+            guard flags & UInt64(Self.modifierMask.rawValue) == UInt64(modifiers) else { return false }
+            if mouse, let button = CGMouseButton(rawValue: UInt32(code)) {
+                return CGEventSource.buttonState(.hidSystemState, button: button)
+            }
+            return !mouse && CGEventSource.keyState(.hidSystemState, key: code)
+        }
+
         nonisolated init?(_ event: NSEvent) {
             let isMouse = event.type == .otherMouseDown
             guard isMouse || (event.type == .keyDown && !event.isARepeat) else { return nil }
@@ -33,7 +51,7 @@ final class AutoStoryShortcuts {
                source.getIntegerValueField(.eventSourceUserData) == PlayCoverGame.syntheticInputTag { return nil }
             mouse = isMouse
             code = isMouse ? UInt16(clamping: event.buttonNumber) : event.keyCode
-            let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            let flags = event.modifierFlags.intersection(Self.modifierMask)
             modifiers = flags.rawValue
             let key: String
             if isMouse {
@@ -79,6 +97,7 @@ final class AutoStoryShortcuts {
     }
 
     func label(for item: Item) -> String { values[item.rawValue]?.label ?? "未设置" }
+    var isTeleportShortcutHeld: Bool { values[Item.quickTeleportHold.rawValue]?.isHeld == true }
 
     func edit(_ item: Item) {
         editing = item
@@ -134,7 +153,7 @@ final class AutoStoryShortcuts {
         if escape { endEditing(); return true }
         guard let shortcut else { return false }
         if values.contains(where: { $0.key != editing.rawValue && $0.value.matches(shortcut) }) {
-            message = "该快捷键已用于另一个自动剧情开关。"
+            message = "该快捷键已用于另一个实时触发操作。"
             return true
         }
         values[editing.rawValue] = shortcut
@@ -146,8 +165,18 @@ final class AutoStoryShortcuts {
     private func handle(_ shortcut: Shortcut) {
         guard let model, model.gameWindowIsForeground,
               let item = Item.allCases.first(where: { values[$0.rawValue]?.matches(shortcut) == true }) else { return }
-        let enabled = !model.storySettings.enabled(item.setting)
-        model.setStorySetting(item.setting, value: String(enabled))
+        let enabled: Bool
+        switch item {
+        case .story, .hangout:
+            let setting: AutoStorySettings.Key = item == .story ? .enabled : .hangout
+            enabled = !model.storySettings.enabled(setting)
+            model.setStorySetting(setting, value: String(enabled))
+        case .quickTeleportToggle:
+            enabled = !model.quickTeleportSettings.enabled
+            model.setQuickTeleportEnabled(enabled)
+        case .quickTeleportHold:
+            return
+        }
         model.presentMessage("\(item.title)已\(enabled ? "开启" : "关闭")")
     }
 }

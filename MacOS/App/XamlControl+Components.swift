@@ -265,6 +265,7 @@ extension XamlControl {
         let binding = XamlElement.binding(options[key])
         let input = session.textBinding(binding)
         let numeric = storyNumberField(binding)
+        let teleportDelay = QuickTeleportSettings.Delay(binding: binding)
         let value = input ?? .constant(presentation.raw(options[key]) ?? "")
         let placeholder = presentation.raw(options["PlaceholderText"]) ?? ""
         let multiline = options["AcceptsReturn"] == "True" || node.name == "RichTextBox"
@@ -273,6 +274,11 @@ extension XamlControl {
             if binding == "Config.TriggerInterval" {
                 let interval = Binding(get: { session.model.triggerInterval }, set: { session.model.setTriggerInterval($0) })
                 TextField("触发器间隔（毫秒）", value: interval, format: .number.grouping(.never))
+                    .modifier(FluentFieldStyle())
+            } else if let teleportDelay {
+                @Bindable var settings = session.model.quickTeleportSettings
+                TextField(teleportDelay.label, value: $settings[teleportDelay], format: .number.grouping(.never))
+                    .multilineTextAlignment(.center)
                     .modifier(FluentFieldStyle())
             } else if let numeric {
                 let number = Binding(get: { Int(session.model.storySettings[numeric.key]) ?? 0 },
@@ -293,8 +299,8 @@ extension XamlControl {
             }
         }
         .font(typography(options))
-        .disabled((input == nil && numeric == nil && binding != "Config.TriggerInterval") || options["IsReadOnly"] == "True")
-        .help(input == nil && numeric == nil && binding != "Config.TriggerInterval" && options["IsReadOnly"] != "True" ? "未移植" : "")
+        .disabled((input == nil && numeric == nil && teleportDelay == nil && binding != "Config.TriggerInterval") || options["IsReadOnly"] == "True")
+        .help(input == nil && numeric == nil && teleportDelay == nil && binding != "Config.TriggerInterval" && options["IsReadOnly"] != "True" ? "未移植" : "")
     }
 
     /// 原版剧情文本框只接收非负数字，语音检测上限与运行时相同。

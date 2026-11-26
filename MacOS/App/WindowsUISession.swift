@@ -36,6 +36,7 @@ final class WindowsUISession {
     private let openCapturePicker: (CaptureWindowPicker.Purpose) -> Void
     private let openPickRules: (PickNameFilter.Mode) -> Void
     var closePickRules: (() -> Void)?
+    var selectedPage = "HomePage"
     var dialog: Dialog?
     var banner: URL?
     var selectedGroupID: UUID?
@@ -108,6 +109,8 @@ final class WindowsUISession {
         case "IsTriggerButtonChecked", "TaskDispatcherEnabled": return String(model.captureStarted)
         case "CanManuallyAttachCapture": return String(model.canStartCapture)
         case "Config.AutoPickConfig.Enabled": return String(model.autoPickEnabled)
+        case "Config.QuickTeleportConfig.Enabled": return String(model.quickTeleportSettings.enabled)
+        case "Config.QuickTeleportConfig.HotkeyTpEnabled": return String(model.quickTeleportSettings.requiresHeldShortcut)
         case "Config.AutoPickConfig.OcrEngine": return "PaddleOCR"
         case "InferenceRuntimeStatusText": return "Apple Vision"
         case "Config.CaptureMode", "Config.GameCaptureConfig.CaptureMode": return "ScreenCaptureKit"
@@ -177,6 +180,11 @@ final class WindowsUISession {
             return Binding(get: { self.model.linkedStartEnabled }, set: { self.model.linkedStartEnabled = $0 })
         case "Config.AutoPickConfig.Enabled":
             return Binding(get: { self.model.autoPickEnabled }, set: { self.model.setAutoPickEnabled($0) })
+        case "Config.QuickTeleportConfig.Enabled":
+            return Binding(get: { self.model.quickTeleportSettings.enabled }, set: { self.model.setQuickTeleportEnabled($0) })
+        case "Config.QuickTeleportConfig.HotkeyTpEnabled":
+            return Binding(get: { self.model.quickTeleportSettings.requiresHeldShortcut },
+                           set: { self.model.setQuickTeleportRequiresHeldShortcut($0) })
         case "Config.AutoMusicGameConfig.MustCanorusLevel":
             return Binding(get: { self.model.musicAlbumSettings.mustCanorus },
                            set: { self.model.musicAlbumSettings.mustCanorus = $0 })
@@ -202,6 +210,8 @@ final class WindowsUISession {
             return model.stopCapture
         case "ToggleVoiceDiagnosticRecordingCommand" where page == "TriggerSettingsPage":
             return model.storyAudio.toggleRecording
+        case "GoToHotKeyPageCommand" where page == "TriggerSettingsPage":
+            return { self.selectedPage = "HotKeyPage" }
         case "StartCaptureTestCommand":
             return { self.openCapturePicker(.test) }
         case "ManualPickWindowCommand":

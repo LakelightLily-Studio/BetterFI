@@ -26,8 +26,10 @@ final class GameProbeModel {
     let storyAudio = AutoStoryAudio()
     let musicAlbumSettings = MusicAlbumSettings()
     let storyShortcuts = AutoStoryShortcuts()
+    let quickTeleportSettings = QuickTeleportSettings()
     @ObservationIgnored private var realtimeTask: Task<Void, Never>?
     private var storyRunRequested = false
+    private var quickTeleportRunRequested = false
     private(set) var status = "正在检查连接…"
     private(set) var frame: CGImage?
     private(set) var hasGame = false
@@ -121,7 +123,7 @@ final class GameProbeModel {
     private let pickNameRules = Bundle.main.resourceURL.flatMap { try? PickNameRules(resources: $0) }
     var isBusy: Bool { operation != nil || isAutoPicking }
     var canStartCapture: Bool { !captureStarted && operation == nil }
-    var canStopTask: Bool { isBusy || maps.isRecording || storyActive }
+    var canStopTask: Bool { isBusy || maps.isRecording || storyActive || quickTeleportActive }
     /// 实时触发可以暂停，只有其他独立任务或路线录制会阻止演奏启动。
     var musicStartBlockReason: String? {
         if maps.isRecording { return "请先停止路线录制。" }
@@ -141,11 +143,20 @@ final class GameProbeModel {
         return storyRunRequested || isAutoPicking
     }
 
+    private var quickTeleportActive: Bool {
+        quickTeleportRunRequested && quickTeleportSettings.enabled && captureConnection?.window.isGame != false
+    }
+
+    private var quickTeleportCanInput: Bool {
+        quickTeleportActive && (!quickTeleportSettings.requiresHeldShortcut || storyShortcuts.isTeleportShortcutHeld)
+    }
+
     /// 启动时在后台预热 Vision 中文模型，避免第一次识别等待模型加载。
     init() {
         let savedInterval = UserDefaults.standard.integer(forKey: Self.triggerIntervalKey)
         if (1...Int(Int32.max)).contains(savedInterval) { triggerInterval = savedInterval }
         linkedStartEnabled = UserDefaults.standard.bool(forKey: Self.linkedStartEnabledKey)
+        quickTeleportRunRequested = quickTeleportSettings.enabled
         let storedAutoPickEnabled = UserDefaults.standard.bool(forKey: Self.autoPickEnabledKey)
         autoPickEnabled = storedAutoPickEnabled
         autoPickRestorePending = storedAutoPickEnabled
@@ -182,6 +193,7 @@ final class GameProbeModel {
         operation?.cancel()
         realtimeTask?.cancel()
         storyRunRequested = false
+        quickTeleportRunRequested = false
         autoPickRestorePending = false
         maps.stopRecording()
         updateStoryAudio()
@@ -203,7 +215,7 @@ final class GameProbeModel {
         guard enabled else {
             autoPickRestorePending = false
             isAutoPicking = false
-            if !storyActive { realtimeTask?.cancel() }
+            if !storyActive, !quickTeleportActive { realtimeTask?.cancel() }
             return
         }
         autoPickRestorePending = true
@@ -215,10 +227,24 @@ final class GameProbeModel {
         storySettings[key] = value
         if key == .enabled {
             storyRunRequested = value == "true"
-            if !storyActive, !isAutoPicking { realtimeTask?.cancel() }
+            if !storyActive, !isAutoPicking, !quickTeleportActive { realtimeTask?.cancel() }
             resumeRealtimeIfReady()
         }
         if [.enabled, .diagnostics, .waitForVoice, .voiceTimeout].contains(key) { updateStoryAudio() }
+    }
+
+    func setQuickTeleportEnabled(_ enabled: Bool) {
+        quickTeleportSettings.setEnabled(enabled)
+        quickTeleportRunRequested = enabled
+        if !quickTeleportActive, !storyActive, !isAutoPicking { realtimeTask?.cancel() }
+        resumeRealtimeIfReady()
+    }
+
+    func setQuickTeleportRequiresHeldShortcut(_ enabled: Bool) {
+        quickTeleportSettings.requiresHeldShortcut = enabled
+        if enabled, storyShortcuts.label(for: .quickTeleportHold) == "未设置" {
+            presentMessage("请在「快捷键」设置快速传送的按住键。")
+        }
     }
 
     /// 只接受自带模板支持的 F、E、G，并持久化到下次启动。
@@ -372,15 +398,16 @@ final class GameProbeModel {
         }
     }
 
-    /// 仅停止对应的演奏，保留自动拾取和自动剧情的运行请求。
+    /// 仅停止对应的演奏，保留其他实时触发的运行请求。
     func stopMusicGame(_ mode: MusicAlbumTask.Mode) {
         guard musicMode == mode else { return }
         operation?.cancel()
     }
 
-    /// 自动剧情与拾取共享一条窗口流，剧情占用画面时跳过拾取。
+    /// 实时触发共用一条窗口流，地图传送和剧情可以独占当前画面。
     private func startRealtime(in app: NSRunningApplication) {
         let story = AutoStoryTrigger(settings: storySettings, audio: storyAudio)
+        let quickTeleport = QuickTeleportTrigger(settings: quickTeleportSettings)
         isAutoPicking = autoPickEnabled && autoPickRestorePending
         autoPickRestorePending = false
         interactionCount = 0
@@ -388,16 +415,18 @@ final class GameProbeModel {
             do {
                 try requireScreenAccess()
                 try requireInputAccess()
-                try await runRealtime(in: app, story: story)
+                try await runRealtime(in: app, story: story, quickTeleport: quickTeleport)
             } catch is CancellationError {
                 // 停止截图或进入独立任务时保留调用方设置的状态。
             } catch {
                 if !app.isTerminated {
                     status = error.localizedDescription
                     storyRunRequested = false
+                    quickTeleportRunRequested = false
                 }
             }
             await story.close()
+            await quickTeleport.close()
             await recognizer.close()
             if app.isTerminated, !Task.isCancelled {
                 // PlayCover 应用分辨率设置时会重启游戏。保留用户开关，待监视器连接新进程。
@@ -412,10 +441,13 @@ final class GameProbeModel {
         }
     }
 
-    private func runRealtime(in app: NSRunningApplication, story: AutoStoryTrigger) async throws {
+    private func runRealtime(in app: NSRunningApplication, story: AutoStoryTrigger,
+                             quickTeleport: QuickTeleportTrigger) async throws {
         let storyLogger = Logger(subsystem: "io.bettergi.mac.prototype", category: "AutoStory")
+        let teleportLogger = Logger(subsystem: "io.bettergi.mac.prototype", category: "QuickTeleport")
         var lastInput: ContinuousClock.Instant?
         var storyCaptureIssue: String?
+        var teleportIssue: String?
 
         func showStoryCaptureIssue(_ message: String) {
             if storyCaptureIssue != message {
@@ -425,12 +457,13 @@ final class GameProbeModel {
             if status != message { status = message }
         }
 
-        while !app.isTerminated, isAutoPicking || storyActive {
+        while !app.isTerminated, !maps.isRecording, isAutoPicking || storyActive || quickTeleportActive {
             try Task.checkCancellation()
             if storyActive { await story.prepare() }
             guard PlayCoverGame.isForeground(app) else {
                 story.reset()
-                let message = storyActive
+                quickTeleport.reset()
+                let message = storyActive || quickTeleportActive
                     ? (storyCaptureIssue ?? "实时触发已暂停，切回原神后继续。") : "自动拾取已暂停，切回原神后继续。"
                 if status != message { status = message }
                 try await Task.sleep(for: .milliseconds(50))
@@ -439,23 +472,27 @@ final class GameProbeModel {
 
             let preferredID = preferredGameWindowID
             let runStory = storyActive
+            let runTeleport = quickTeleportActive
             let picking = isAutoPicking
             let pickKey = autoPickKey
             let isCurrent: @MainActor () -> Bool = {
                 !Task.isCancelled && PlayCoverGame.isForeground(app) && self.preferredGameWindowID == preferredID
                     && self.autoPickKey == pickKey && self.storyActive == runStory
-                    && self.isAutoPicking == picking && (picking || runStory) && self.operation == nil
+                    && self.isAutoPicking == picking && self.quickTeleportActive == runTeleport
+                    && (picking || runStory || runTeleport) && self.operation == nil && !self.maps.isRecording
             }
             do {
                 let cached = cachedGameCaptureSource(in: app)
                 let previousID = preferredID ?? cached?.windowID
-                let sizeBeforeLookup = runStory ? previousID.flatMap {
+                let sizeBeforeLookup = runStory || runTeleport ? previousID.flatMap {
                     PlayCoverGame.windowSize($0, processID: app.processIdentifier)
                 } : nil
                 let source: PlayCoverGame.WindowSource?
                 if runStory {
                     // 台前调度的缩略窗会沿用同一个窗口 ID。每次回到前台都重新读取尺寸。
                     source = try await PlayCoverGame.findWindow(processID: app.processIdentifier, windowID: preferredID)
+                } else if runTeleport {
+                    source = try await refreshGameCaptureSource(in: app)
                 } else if let cached {
                     source = cached
                 } else {
@@ -468,16 +505,23 @@ final class GameProbeModel {
                 let captureWindowSize: CGSize?
                 if runStory {
                     _ = try AutoStoryVision.recognitionSize(width: Int(source.width.rounded()), height: Int(source.height.rounded()))
+                }
+                if runStory || runTeleport {
                     guard let size = PlayCoverGame.windowSize(source.windowID, processID: app.processIdentifier),
                           previousID != source.windowID || sizeBeforeLookup == size else {
                         throw PlayCoverGame.CaptureUnavailable()
                     }
                     captureWindowSize = size
-                    status = "自动剧情已就绪，等待识别对话。"
-                    storyLogger.notice("自动剧情已接入实时取帧，窗口 \(source.windowID)，与拾取共用 \(picking)。")
                 } else {
                     captureWindowSize = nil
                 }
+                if runStory {
+                    status = "自动剧情已就绪，等待识别对话。"
+                    storyLogger.notice("自动剧情已接入实时取帧，窗口 \(source.windowID)，与拾取共用 \(picking)。")
+                } else if runTeleport, !picking {
+                    status = "快速传送已就绪，等待大地图中的传送点。"
+                }
+                let teleportGame = runTeleport ? MapGameSession(app: app, source: source) : nil
                 gameCaptureSource = (source, preferredID)
                 updateStoryAudio()
 
@@ -489,6 +533,25 @@ final class GameProbeModel {
 
                 func consume(_ image: CGImage, at displayedAt: ContinuousClock.Instant, maxAge: Duration,
                              repeated: Bool, canConsume: @MainActor () -> Bool) async throws {
+                    if let teleportGame {
+                        do {
+                            let inMap = try await quickTeleport.process(image, displayedAt: displayedAt, maxAge: maxAge,
+                                                                        game: teleportGame, isCurrent: {
+                                canConsume() && self.quickTeleportCanInput
+                            }, windowSizeIsCurrent: sourceIsCurrent, report: {
+                                if canConsume() { self.status = $0 }
+                            })
+                            if inMap { return }
+                        } catch {
+                            try Task.checkCancellation()
+                            quickTeleport.reset(retryAfter: .seconds(1))
+                            if canConsume(), self.quickTeleportCanInput, teleportIssue != error.localizedDescription {
+                                teleportIssue = error.localizedDescription
+                                self.status = "快速传送暂时无法运行：\(error.localizedDescription)"
+                                teleportLogger.error("\(error.localizedDescription, privacy: .public)")
+                            }
+                        }
+                    }
                     if runStory {
                         do {
                             if try await story.process(image, displayedAt: displayedAt, maxAge: maxAge, source: source,
@@ -509,7 +572,8 @@ final class GameProbeModel {
                         }
                     }
                     guard isAutoPicking, !repeated else { return }
-                    lastInput = try await processAutoPickFrame(image, displayedAt: displayedAt, maxAge: maxAge,
+                    let pickMaxAge = runTeleport && !runStory ? min(maxAge, .milliseconds(150)) : maxAge
+                    lastInput = try await processAutoPickFrame(image, displayedAt: displayedAt, maxAge: pickMaxAge,
                                                                 lastInput: lastInput, pickKey: pickKey, in: app,
                                                                 isCurrent: { canConsume() && self.isAutoPicking })
                 }
@@ -518,9 +582,9 @@ final class GameProbeModel {
                     try await PickFrameStream.run(source: source, isCurrent: isCurrent, sourceIsCurrent: sourceIsCurrent,
                                                   framesPerSecond: picking ? 60 : 20,
                                                   maximumSize: picking ? nil : CGSize(width: 1920, height: 1080),
-                                                  repeatIdleFrames: { runStory }) { frame, canConsume in
+                                                  repeatIdleFrames: { runStory || runTeleport }) { frame, canConsume in
                         try await consume(frame.image, at: frame.displayedAt,
-                                          maxAge: .milliseconds(runStory ? 200 : 150),
+                                          maxAge: .milliseconds(runStory || runTeleport ? 200 : 150),
                                           repeated: frame.repeated, canConsume: canConsume)
                     }
                 } catch is PickFrameStream.Unavailable {
@@ -549,6 +613,7 @@ final class GameProbeModel {
                 try await Task.sleep(for: .milliseconds(250))
             }
             story.reset()
+            quickTeleport.reset()
             gameCaptureSource = nil
         }
     }
@@ -646,7 +711,8 @@ final class GameProbeModel {
     private func resumeRealtimeIfReady() {
         guard operation == nil, !maps.isRecording, let app = realtimeApplication else { return }
         let wantsPick = autoPickEnabled && autoPickRestorePending && gameAvailability == .ready
-        guard storyActive || wantsPick else { return }
+        let wantsTeleport = quickTeleportActive && gameAvailability == .ready
+        guard storyActive || wantsPick || wantsTeleport else { return }
         if let realtimeTask {
             if wantsPick, !realtimeTask.isCancelled {
                 isAutoPicking = true
@@ -788,6 +854,7 @@ final class GameProbeModel {
         gameCaptureSource = (source, preferredGameWindowID)
         gameAvailability = .ready
         storyRunRequested = source.target.isGame
+        quickTeleportRunRequested = source.target.isGame && quickTeleportSettings.enabled
         dismissToast()
         hasGame = true
         frame = image
@@ -977,6 +1044,7 @@ final class GameProbeModel {
         guard maps.isRecording else { return }
         maps.stopRecording()
         operation?.cancel()
+        resumeRealtimeIfReady()
     }
 
     func showMapError(_ error: any Error) { status = error.localizedDescription }

@@ -17,6 +17,7 @@ actor MapRecognitionWorker {
         case fishingInterface = 6
         case fish = 7
         case heading = 8
+        case quickTeleport = 9
     }
 
     private let scene: MapRouteScene
@@ -52,7 +53,7 @@ actor MapRecognitionWorker {
             withUnsafeBytes(of: &length) { request.append(contentsOf: $0) }
             request.append(encoded as Data)
 
-            let deadline = ContinuousClock.now + .seconds(command == .interface ? 5 : 45)
+            let deadline = ContinuousClock.now + .seconds(command == .interface || command == .quickTeleport ? 5 : 45)
             var sent = 0
             while sent < request.count {
                 try check(deadline)

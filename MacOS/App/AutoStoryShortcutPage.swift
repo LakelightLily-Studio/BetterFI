@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 快捷键页中与实时触发自动剧情相关的两个设置项。
+/// 快捷键页中已接入的实时触发设置项。
 struct AutoStoryShortcutPage: View {
     let shortcuts: AutoStoryShortcuts
     let theme: FluentTheme

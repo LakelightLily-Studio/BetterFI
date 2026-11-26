@@ -36,6 +36,12 @@ try
         return 0;
     }
 
+    if (args is ["--quick-teleport-self-test", var teleportMapAssets, var teleportUiAssets])
+    {
+        MapRecognitionStream.QuickTeleportSelfTest(teleportMapAssets, teleportUiAssets);
+        return 0;
+    }
+
     if (args is ["--stream" or "--region-stream", var streamTemplatePath])
     {
         var cropped = args[0] == "--region-stream";

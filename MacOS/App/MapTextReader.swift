@@ -30,6 +30,28 @@ actor MapTextReader {
         }?.0
     }
 
+    /// 依次核对候选图标旁的文字，跳过空白、箭头和无法识别的行。
+    func firstTeleportLabel(in image: CGImage, regions: [CGRect]) throws -> (region: CGRect, text: String)? {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+        request.usesLanguageCorrection = false
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        for region in regions {
+            try Task.checkCancellation()
+            let pixels = CGRect(x: region.minX * bounds.width, y: region.minY * bounds.height,
+                                width: region.width * bounds.width, height: region.height * bounds.height)
+                .integral.intersection(bounds)
+            guard !pixels.isEmpty, let row = image.cropping(to: pixels) else { continue }
+            try VNImageRequestHandler(cgImage: row, orientation: .up).perform([request])
+            if let text = request.results?.compactMap({ $0.topCandidates(1).first })
+                .first(where: { $0.confidence >= 0.45 && Self.normalize($0.string).count > 1 })?.string {
+                return (region, text)
+            }
+        }
+        return nil
+    }
+
     private static func normalize(_ value: String) -> String {
         value.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
             .filter { $0.isLetter || $0.isNumber }

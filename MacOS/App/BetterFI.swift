@@ -3,6 +3,9 @@ import SwiftUI
 
 @main
 struct BetterFI: App {
+    // 避开旧 game-probe 窗口的恢复记录，同时保留应用身份与用户设置。
+    private static let mainWindowSceneID = "betterfi-main-window"
+
     @NSApplicationDelegateAdaptor(BetterFIApplicationDelegate.self) private var appDelegate
     @State private var model = GameProbeModel()
     @State private var capturePreview: (id: UUID, target: PlayCoverGame.WindowTarget)?
@@ -15,7 +18,7 @@ struct BetterFI: App {
 
     var body: some Scene {
         let mainWindow = WindowsViews.document("View/MainWindow")
-        Window(FluentTitleBar.applicationTitle, id: "game-probe") {
+        Window(FluentTitleBar.applicationTitle, id: Self.mainWindowSceneID) {
             BetterFIWindowView(
                 model: model,
                 openCapturePicker: { purpose in
@@ -79,7 +82,7 @@ struct BetterFI: App {
 
         MenuBarExtra("BetterFI", systemImage: model.canStopTask ? "play.circle.fill" : "play.circle") {
             Button("显示 BetterFI") {
-                if !appDelegate.showMainWindow() { openWindow(id: "game-probe") }
+                if !appDelegate.showMainWindow() { openWindow(id: Self.mainWindowSceneID) }
                 NSApp.activate()
             }
             Divider()

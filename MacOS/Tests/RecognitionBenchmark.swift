@@ -509,6 +509,23 @@ struct RecognitionBenchmark {
               tapToHold.update(samples: samples(idle), at: .milliseconds(112)) == [.release(0)] else {
             fatalError("短音松键后应能立刻按下同轨长音，并抗住中途亮帧")
         }
+        // 实机 L 轨采样：上一键的亮光消退期间越过绝对阈值，下一帧才出现新的音符。
+        var fading = MusicNoteDetector()
+        let trackIdle = onFirstLane(.init(leading: .init(238, 237, 104, 98), center: 236,
+                                          trailing: .init(236, 241, 88, 87)))
+        let beforeThreshold = onFirstLane(.init(leading: .init(223, 223, 127, 113), center: 221,
+                                                trailing: .init(221, 227, 98, 79)))
+        let afterThreshold = onFirstLane(.init(leading: .init(221, 221, 113, 95), center: 219,
+                                               trailing: .init(220, 226, 93, 77)))
+        let nextHead = onFirstLane(.init(leading: .init(180, 182, 139, 137), center: 159,
+                                         trailing: .init(159, 195, 89, 74)))
+        guard fading.update(samples: trackIdle, at: .zero).isEmpty,
+              fading.update(samples: beforeThreshold, at: .milliseconds(16)).isEmpty,
+              fading.update(samples: afterThreshold, at: .milliseconds(32)).isEmpty,
+              fading.update(samples: afterThreshold, at: .milliseconds(48)).isEmpty,
+              fading.update(samples: nextHead, at: .milliseconds(64)) == [.press(0)] else {
+            fatalError("应过滤键效消退及其重复帧，并及时按下同轨随后到来的音符")
+        }
         print("千音雅集多高度取样、高速长音、松键确认、和弦与同轨短音接长音检查通过")
     }
 

@@ -24,6 +24,7 @@ struct MusicNoteDetector {
             let trailing: Bool
             let crossed: Bool
             let sustained: Bool
+            let fadingTogether: Bool
             let pressBelow: UInt8
             let releaseAt: UInt8
         }
@@ -53,11 +54,14 @@ struct MusicNoteDetector {
         var pressedAt: Duration?
         var sustained = false
         var sawClearFrame = false
+        var previousSample: Sample?
 
         var ready: Bool { idle.center >= MusicNoteDetector.idleBlue }
 
         mutating func update(_ sample: Sample, at time: Duration, displayedAt: Duration, index: Int,
                              observations: inout [Observation]?) -> Transition? {
+            let previous = previousSample ?? sample
+            previousSample = sample
             guard ready else {
                 calibrate(with: sample, center: max(idle.center, sample.center))
                 observations?.append(Observation(idle: idle, evidence: nil))
@@ -70,6 +74,9 @@ struct MusicNoteDetector {
             let pressBelow = min(MusicNoteDetector.idleBlue, idle.center - 7)
             let releaseAt = min(MusicNoteDetector.idleBlue + 3, idle.center - 2)
             let centerCovered = sample.center < pressBelow
+            let centerDrop = Int(previous.center) - Int(sample.center)
+            let newCenterCover = centerCovered && (previous.center >= pressBelow || centerDrop >= 12)
+            let fadingTogether = Self.isFadingTogether(sample, from: previous, centerDrop: centerDrop)
             // 背景和命中特效会同时改变上下采样带。高速补判也须看到判定线变暗。
             let crossed = trailing && !wasTrailing && leadingAt.map {
                 displayedAt > $0 && displayedAt - $0 <= .milliseconds(45)
@@ -83,7 +90,8 @@ struct MusicNoteDetector {
             defer {
                 observations?.append(Observation(idle: reference, evidence: .init(
                     leading: leading, center: centerCovered, trailing: trailing, crossed: crossed,
-                    sustained: pressedAt != nil && sustained, pressBelow: pressBelow, releaseAt: releaseAt
+                    sustained: pressedAt != nil && sustained, fadingTogether: fadingTogether,
+                    pressBelow: pressBelow, releaseAt: releaseAt
                 )))
             }
 
@@ -103,7 +111,8 @@ struct MusicNoteDetector {
                 return .release(index)
             }
 
-            if centerCovered || crossed {
+            // 一次判定只接受新的遮挡。渐暗被略过后，仍允许新的音符在暗背景上显著遮挡判定线。
+            if !fadingTogether && (newCenterCover || crossed) {
                 pressedAt = time
                 sustained = span || longHead || (crossed && leading)
                 sawClearFrame = false
@@ -113,6 +122,16 @@ struct MusicNoteDetector {
                 calibrate(with: sample, center: idle.center)
             }
             return nil
+        }
+
+        /// 键效消退时判定线及上下近处同步缓慢变暗，音符经过则会改变局部对比度。
+        private static func isFadingTogether(_ sample: Sample, from previous: Sample, centerDrop: Int) -> Bool {
+            guard (1..<12).contains(centerDrop) else { return false }
+            let nearby = SIMD4(Int(previous.leading[0]) - Int(sample.leading[0]),
+                               Int(previous.leading[1]) - Int(sample.leading[1]),
+                               Int(previous.trailing[0]) - Int(sample.trailing[0]),
+                               Int(previous.trailing[1]) - Int(sample.trailing[1]))
+            return nearby.max() > 0 && nearby.min() >= max(0, centerDrop - 3) && nearby.max() <= centerDrop + 3
         }
 
         /// 各高度自己的背景亮度不同，分别更新参考值。

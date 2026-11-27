@@ -27,10 +27,11 @@ final class MapMaskOverlay {
         }
     }
 
+    @discardableResult
     func render(area: CGRect, isMiniMap: Bool, app: NSRunningApplication, windowID: CGWindowID, windowBounds: CGRect,
-                project: (Double, Double) -> CGPoint?) {
+                project: (Double, Double) -> CGPoint?) -> Int {
         guard model.enabled, PlayCoverGame.isForeground(app),
-              let screenTop = NSScreen.screens.first?.frame.maxY else { hide(); return }
+              let screenTop = NSScreen.screens.first?.frame.maxY else { hide(); return 0 }
         let windowFrame = CGRect(x: windowBounds.minX, y: screenTop - windowBounds.maxY,
                                  width: windowBounds.width, height: windowBounds.height)
         let drawingArea = CGRect(x: area.minX * windowFrame.width, y: area.minY * windowFrame.height,
@@ -48,7 +49,7 @@ final class MapMaskOverlay {
             let color = palette[abs(point.labelId % palette.count)]
             markers.append(.init(id: point.id, location: location, icon: model.icons[point.labelId], tint: color))
         }
-        guard !markers.isEmpty else { hide(); return }
+        guard !markers.isEmpty else { hide(); return 0 }
 
         if let detailPointID {
             let next = markers.first { $0.id == detailPointID }?.location
@@ -68,6 +69,7 @@ final class MapMaskOverlay {
         if !window.isVisible { window.orderFrontRegardless() }
         startMonitor(app: app, windowID: windowID)
         updateMouseState()
+        return markers.count
     }
 
     func hide() {

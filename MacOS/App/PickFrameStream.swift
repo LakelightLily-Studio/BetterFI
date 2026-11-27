@@ -12,6 +12,7 @@ enum PickFrameStream {
 
     struct Frame: Sendable {
         let image: CGImage
+        let windowImage: CGImage
         let displayedAt: ContinuousClock.Instant
         let repeated: Bool
     }
@@ -19,6 +20,7 @@ enum PickFrameStream {
     /// 前台窗口变化或流停止时结束等待，并在任务退出前归还捕获资源。
     static func run(source: PlayCoverGame.WindowSource, isCurrent: @escaping @MainActor () -> Bool,
                     sourceIsCurrent: @escaping @MainActor () -> Bool = { true }, framesPerSecond: Int32 = 60, maximumSize: CGSize? = nil,
+                    capturesFullWindow: Bool = false,
                     repeatIdleFrames: @escaping @MainActor () -> Bool = { false },
                     consume: @MainActor (Frame, @MainActor () -> Bool) async throws -> Void) async throws {
         let output = Output()
@@ -33,6 +35,7 @@ enum PickFrameStream {
         configuration.queueDepth = 4
         configuration.showsCursor = false
         configuration.ignoreShadowsSingleWindow = true
+        configuration.ignoreGlobalClipSingleWindow = capturesFullWindow
         let stream = SCStream(filter: source.filter, configuration: configuration, delegate: output)
         do {
             try stream.addStreamOutput(output, type: .screen,
@@ -94,7 +97,7 @@ enum PickFrameStream {
     private final class Output: NSObject, SCStreamOutput, SCStreamDelegate, Sendable {
         private struct State {
             var lastActivity = ContinuousClock.now
-            var latest: CGImage?
+            var latest: Frame?
             var idle = false
             var finished = false
         }
@@ -115,8 +118,9 @@ enum PickFrameStream {
         /// ScreenCaptureKit 确认画面静止时，延时和语音等待仍能在新一轮时钟检查后推进。
         func repeatIdleFrame() {
             state.withLock {
-                guard $0.idle, !$0.finished, let image = $0.latest else { return }
-                continuation.yield(Frame(image: image, displayedAt: .now, repeated: true))
+                guard $0.idle, !$0.finished, let frame = $0.latest else { return }
+                continuation.yield(Frame(image: frame.image, windowImage: frame.windowImage,
+                                         displayedAt: .now, repeated: true))
             }
         }
 
@@ -144,17 +148,21 @@ enum PickFrameStream {
             case .complete, .started:
                 guard let buffer = sample.imageBuffer else { return }
                 let now = ContinuousClock.now
-                guard let image = Self.contentImage(from: buffer, metadata: metadata) else { return }
+                var converted: CGImage?
+                guard VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &converted) == noErr,
+                      let windowImage = converted,
+                      let image = Self.contentImage(from: windowImage, metadata: metadata) else { return }
                 let displayedAt = (metadata[.displayTime] as? UInt64).flatMap { time in
                     let hostNow = CMClockGetTime(CMClockGetHostTimeClock())
                     let age = (hostNow - CMClockMakeHostTimeFromSystemUnits(time)).seconds
                     return time > 0 && age.isFinite && age >= 0 ? now - .seconds(age) : nil
                 } ?? now
+                let frame = Frame(image: image, windowImage: windowImage, displayedAt: displayedAt, repeated: false)
                 state.withLock {
-                    $0.latest = image
+                    $0.latest = frame
                     $0.idle = false
                     $0.lastActivity = now
-                    continuation.yield(Frame(image: image, displayedAt: displayedAt, repeated: false))
+                    continuation.yield(frame)
                 }
             @unknown default:
                 break
@@ -167,10 +175,7 @@ enum PickFrameStream {
         }
 
         /// 窗口缩放后按有效内容裁剪，避免缓冲区留边干扰拾取坐标。
-        private static func contentImage(from buffer: CVPixelBuffer, metadata: [SCStreamFrameInfo: Any]) -> CGImage? {
-            var converted: CGImage?
-            guard VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &converted) == noErr,
-                  let image = converted else { return nil }
+        private static func contentImage(from image: CGImage, metadata: [SCStreamFrameInfo: Any]) -> CGImage? {
             let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
             guard let dictionary = metadata[.contentRect] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: dictionary as CFDictionary),

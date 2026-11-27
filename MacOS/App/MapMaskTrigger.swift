@@ -14,6 +14,7 @@ final class MapMaskTrigger {
         let displayedAt: ContinuousClock.Instant
         let app: NSRunningApplication
         let windowID: CGWindowID
+        let generation: UInt64
         let isCurrent: @MainActor () -> Bool
     }
 
@@ -22,6 +23,10 @@ final class MapMaskTrigger {
         let command: MapRecognitionWorker.Command
         let result: Result
         let area: CGRect
+    }
+
+    private enum MiniMapStatus {
+        case unrecognized, noPoints, visible
     }
 
     private let model: MapMaskModel
@@ -33,6 +38,8 @@ final class MapMaskTrigger {
     private var task: Task<Void, Never>?
     private var lastError: String?
     private var lastRecognition: Recognition?
+    private var lastMiniMapStatus: MiniMapStatus?
+    private var generation: UInt64 = 0
 
     init(model: MapMaskModel, overlay: MapMaskOverlay) {
         self.model = model
@@ -48,13 +55,15 @@ final class MapMaskTrigger {
         let now = ContinuousClock.now
         guard now >= nextSampleAt, now - displayedAt < .milliseconds(650) else { return }
         nextSampleAt = now + .milliseconds(180)
-        pending = Frame(image: image, displayedAt: displayedAt, app: app, windowID: windowID, isCurrent: isCurrent)
+        pending = Frame(image: image, displayedAt: displayedAt, app: app, windowID: windowID,
+                        generation: generation, isCurrent: isCurrent)
         startIfNeeded()
     }
 
     func reset() {
+        // 切换捕获流时使旧帧失效，仍让子进程完成首次特征加载。
+        generation &+= 1
         pending = nil
-        task?.cancel()
         overlay.hide()
         lastRecognition = nil
         nextSampleAt = .now
@@ -62,6 +71,7 @@ final class MapMaskTrigger {
 
     func close() async {
         reset()
+        task?.cancel()
         await task?.value
         await worker.close()
     }
@@ -76,6 +86,7 @@ final class MapMaskTrigger {
                     lastError = nil
                 } catch {
                     guard !Task.isCancelled else { break }
+                    guard frame.generation == generation else { continue }
                     overlay.hide()
                     if lastError != error.localizedDescription {
                         lastError = error.localizedDescription
@@ -91,17 +102,17 @@ final class MapMaskTrigger {
     }
 
     private func process(_ frame: Frame) async throws {
-        guard frame.isCurrent(), ContinuousClock.now - frame.displayedAt < .milliseconds(650) else { return }
+        guard frame.generation == generation, frame.isCurrent(),
+              ContinuousClock.now - frame.displayedAt < .milliseconds(650) else { return }
         let command: MapRecognitionWorker.Command = model.miniMapEnabled ? .mapMaskWithMiniMap : .mapMask
         let recognition: Recognition
         if let cached = lastRecognition, cached.image === frame.image, cached.command == command {
             recognition = cached
         } else {
-            let content = MapCaptureContent.crop(frame.image)
-            let result = try await worker.recognize(Result.self, command: command, image: content.image)
-            recognition = Recognition(image: frame.image, command: command, result: result, area: content.rectangle)
+            recognition = try await recognize(frame, command: command)
         }
         try Task.checkCancellation()
+        guard frame.generation == generation else { return }
         guard frame.isCurrent(), !model.points.isEmpty,
               let window = PlayCoverGame.windowBounds(frame.windowID, processID: frame.app.processIdentifier) else {
             overlay.hide()
@@ -114,10 +125,42 @@ final class MapMaskTrigger {
             overlay.render(area: recognition.area, isMiniMap: false,
                            app: frame.app, windowID: frame.windowID, windowBounds: window, project: map.project)
         } else if model.miniMapEnabled, let mini = recognition.result.mini {
-            overlay.render(area: mini.area.inContent(recognition.area), isMiniMap: true,
-                           app: frame.app, windowID: frame.windowID, windowBounds: window, project: mini.project)
+            let count = overlay.render(area: mini.area.inContent(recognition.area), isMiniMap: true,
+                                       app: frame.app, windowID: frame.windowID, windowBounds: window, project: mini.project)
+            reportMiniMap(count, image: frame.image)
         } else {
             overlay.hide()
+            if model.miniMapEnabled { reportMiniMap(nil, image: frame.image) }
+        }
+    }
+
+    private func recognize(_ frame: Frame, command: MapRecognitionWorker.Command) async throws -> Recognition {
+        // 完整窗口保留左上角 HUD 和窗口坐标。只有整帧未识别时才尝试去掉透明留边。
+        let full = try await worker.recognize(Result.self, command: command, image: frame.image)
+        if full.map == nil, full.mini == nil, frame.generation == generation, frame.isCurrent() {
+            let content = MapCaptureContent.crop(frame.image)
+            if content.image !== frame.image {
+                let cropped = try await worker.recognize(Result.self, command: command, image: content.image)
+                return Recognition(image: frame.image, command: command, result: cropped, area: content.rectangle)
+            }
+        }
+        return Recognition(image: frame.image, command: command, result: full,
+                           area: CGRect(x: 0, y: 0, width: 1, height: 1))
+    }
+
+    private func reportMiniMap(_ markers: Int?, image: CGImage) {
+        let status: MiniMapStatus
+        if let markers {
+            status = markers == 0 ? .noPoints : .visible
+        } else {
+            status = .unrecognized
+        }
+        guard lastMiniMapStatus != status else { return }
+        lastMiniMapStatus = status
+        if let markers {
+            logger.notice("小地图已定位，绘制 \(markers) 个标记。")
+        } else {
+            logger.notice("当前帧未定位到小地图，窗口帧 \(image.width) × \(image.height)。")
         }
     }
 }

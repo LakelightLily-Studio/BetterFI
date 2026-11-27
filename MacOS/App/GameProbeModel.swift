@@ -564,10 +564,10 @@ final class GameProbeModel {
                     return PlayCoverGame.windowSize(source.windowID, processID: app.processIdentifier) == captureWindowSize
                 }
 
-                func consume(_ image: CGImage, at displayedAt: ContinuousClock.Instant, maxAge: Duration,
+                func consume(_ image: CGImage, windowImage: CGImage, at displayedAt: ContinuousClock.Instant, maxAge: Duration,
                              repeated: Bool, canConsume: @MainActor () -> Bool) async throws {
                     if runMapMask {
-                        mapMask.submit(image, at: displayedAt, app: app, windowID: source.windowID,
+                        mapMask.submit(windowImage, at: displayedAt, app: app, windowID: source.windowID,
                                        isCurrent: { isCurrent() && sourceIsCurrent() })
                     }
                     if let teleportGame {
@@ -619,8 +619,9 @@ final class GameProbeModel {
                     try await PickFrameStream.run(source: source, isCurrent: isCurrent, sourceIsCurrent: sourceIsCurrent,
                                                   framesPerSecond: picking ? 60 : 20,
                                                   maximumSize: picking ? nil : CGSize(width: 1920, height: 1080),
+                                                  capturesFullWindow: runMapMask,
                                                   repeatIdleFrames: { runStory || runTeleport || runMapMask }) { frame, canConsume in
-                        try await consume(frame.image, at: frame.displayedAt,
+                        try await consume(frame.image, windowImage: frame.windowImage, at: frame.displayedAt,
                                           maxAge: .milliseconds(runStory || runTeleport ? 200 : 150),
                                           repeated: frame.repeated, canConsume: canConsume)
                     }
@@ -630,7 +631,7 @@ final class GameProbeModel {
                         let started = ContinuousClock.now
                         let image = try await PlayCoverGame.capture(source: source)
                         let previous = lastInput
-                        try await consume(image, at: started, maxAge: .milliseconds(750), repeated: false,
+                        try await consume(image, windowImage: image, at: started, maxAge: .milliseconds(750), repeated: false,
                                           canConsume: { isCurrent() && sourceIsCurrent() })
                         let remaining = previous == lastInput ? .milliseconds(triggerInterval) - (ContinuousClock.now - started)
                             : .milliseconds(10)

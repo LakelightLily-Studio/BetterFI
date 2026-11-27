@@ -8,6 +8,7 @@ struct FluentComboBox: View {
     var placeholder = ""
     var emptyText = "暂无选项"
     let style: FluentButtonStyle
+    var popupCenter: FluentPopupCenter = .shared
     let select: (String) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -41,7 +42,7 @@ struct FluentComboBox: View {
             FluentPopupSourceProbe(source: source)
         }
         .onDisappear {
-            if open { FluentPopupCenter.shared.close() }
+            if open { popupCenter.close() }
         }
     }
 
@@ -58,7 +59,7 @@ struct FluentComboBox: View {
                 ForEach(options, id: \.self) { option in
                     Button {
                         select(option)
-                        FluentPopupCenter.shared.close()
+                        popupCenter.close()
                     } label: {
                         HStack(spacing: 8) {
                             if option == selection {
@@ -95,13 +96,13 @@ struct FluentComboBox: View {
 
     private func toggle() {
         if open {
-            FluentPopupCenter.shared.close()
+            popupCenter.close()
             return
         }
         guard let frame = source.frame else { return }
         let width = max(132, frame.width)
         open = true
-        FluentPopupCenter.shared.present(
+        popupCenter.present(
             anchor: CGPoint(x: frame.minX, y: frame.minY - 1),
             sourceRect: frame,
             width: width,

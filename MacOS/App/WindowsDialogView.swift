@@ -28,11 +28,6 @@ struct WindowsDialogView: View {
             chrome("配置组") {
                 MapDispatcherView(model: session.model).frame(width: 840, height: 520)
             }
-        case .mapMask:
-            chrome("地图点位") {
-                MapMaskSettingsView(model: session.model.mapMask, theme: theme)
-                    .frame(width: 570, height: 490)
-            }
         }
     }
 

@@ -19,11 +19,9 @@ final class FluentPopupCenter: ObservableObject {
 
     @Published private(set) var presentation: Presentation?
     private(set) var rootFrame = CGRect.zero
+    private weak var window: NSWindow?
     private var bounds: CGRect?
     private var monitor: Any?
-    private var installed = false
-
-    private init() {}
 
     func present<Content: View>(anchor: CGPoint, sourceRect: CGRect?, width: CGFloat?,
                                 estimatedWidth: CGFloat, estimatedHeight: CGFloat,
@@ -47,6 +45,8 @@ final class FluentPopupCenter: ObservableObject {
     }
 
     func close() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
         guard let value = presentation else {
             bounds = nil
             return
@@ -60,22 +60,27 @@ final class FluentPopupCenter: ObservableObject {
         bounds = rect
     }
 
-    func updateRootFrame(_ rect: CGRect) {
+    func updateRootFrame(_ rect: CGRect, window: NSWindow) {
+        self.window = window
         if abs(rect.minX - rootFrame.minX) > 0.25 || abs(rect.minY - rootFrame.minY) > 0.25 ||
             abs(rect.width - rootFrame.width) > 0.25 || abs(rect.height - rootFrame.height) > 0.25 {
             rootFrame = rect
         }
     }
 
+    func isInWindow(_ window: NSWindow?) -> Bool {
+        self.window != nil && self.window === window
+    }
+
     private func installMonitor() {
-        guard !installed else { return }
-        installed = true
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { event in
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
             let type = event.type
             let location = event.locationInWindow
             let isEscape = type == .keyDown && event.keyCode == 53
             let handled = MainActor.assumeIsolated {
-                FluentPopupCenter.shared.handle(type: type, location: location, isEscape: isEscape)
+                guard let self, self.isInWindow(event.window) else { return false }
+                return self.handle(type: type, location: location, isEscape: isEscape)
             }
             return handled ? nil : event
         }
@@ -146,9 +151,9 @@ struct FluentPopupSourceProbe: NSViewRepresentable {
     }
 }
 
-/// 主窗口顶层的下拉菜单层。
+/// 所属窗口顶层的下拉菜单层。
 struct FluentPopupHost: View {
-    @ObservedObject private var center = FluentPopupCenter.shared
+    @ObservedObject var center: FluentPopupCenter = .shared
 
     var body: some View {
         GeometryReader { proxy in
@@ -180,7 +185,7 @@ struct FluentPopupHost: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
                     .frame(width: width)
-                    .background { FluentPopupBoundsProbe() }
+                    .background { FluentPopupBoundsProbe(center: center) }
                     .frame(height: max(0, room), alignment: alignment)
                     .offset(x: x, y: opensAbove ? 0 : below)
                     .transition(.opacity)
@@ -189,18 +194,31 @@ struct FluentPopupHost: View {
             }
         }
         .allowsHitTesting(center.presentation != nil)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { notification in
+            if center.isInWindow(notification.object as? NSWindow) { center.close() }
+        }
+        .onDisappear(perform: center.close)
     }
 }
 
-/// 标记主窗口根视图在窗口中的位置，供窗口级下拉菜单换算坐标。
+/// 标记根视图在所属窗口中的位置，供窗口级下拉菜单换算坐标。
 struct FluentPopupRootProbe: NSViewRepresentable {
-    func makeNSView(context: Context) -> ProbeView { ProbeView() }
+    var center: FluentPopupCenter = .shared
+
+    func makeNSView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.center = center
+        return view
+    }
 
     func updateNSView(_ view: ProbeView, context: Context) {
+        view.center = center
         view.report()
     }
 
     final class ProbeView: NSView {
+        weak var center: FluentPopupCenter?
+
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToWindow() {
@@ -214,18 +232,26 @@ struct FluentPopupRootProbe: NSViewRepresentable {
         }
 
         func report() {
-            guard window != nil else { return }
-            FluentPopupCenter.shared.updateRootFrame(convert(bounds, to: nil))
+            guard let window else { return }
+            center?.updateRootFrame(convert(bounds, to: nil), window: window)
         }
     }
 }
 
 private struct FluentPopupBoundsProbe: NSViewRepresentable {
-    func makeNSView(context: Context) -> ProbeView { ProbeView() }
+    let center: FluentPopupCenter
+
+    func makeNSView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.center = center
+        return view
+    }
 
     func updateNSView(_ view: ProbeView, context: Context) {}
 
     final class ProbeView: NSView {
+        weak var center: FluentPopupCenter?
+
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToWindow() {
@@ -239,8 +265,8 @@ private struct FluentPopupBoundsProbe: NSViewRepresentable {
         }
 
         func report() {
-            guard window != nil else { return }
-            FluentPopupCenter.shared.updateBounds(convert(bounds, to: nil))
+            guard let center, center.isInWindow(window) else { return }
+            center.updateBounds(convert(bounds, to: nil))
         }
     }
 }

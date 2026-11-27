@@ -28,6 +28,7 @@ struct BetterFI: App {
                     let purpose: PickRuleWindow.Purpose = mode == .blacklist ? .blacklist : .whitelist
                     openWindow(id: purpose.sceneID)
                 },
+                openMapMaskSettings: { openWindow(id: MapMaskSettingsView.sceneID) },
                 onAttachWindow: { appDelegate.mainWindow = $0 }
             )
             .onDisappear(perform: model.stopCapture)
@@ -67,6 +68,14 @@ struct BetterFI: App {
 
         pickRuleScene(.blacklist)
         pickRuleScene(.whitelist)
+
+        Window(MapMaskSettingsView.title, id: MapMaskSettingsView.sceneID) {
+            MapMaskSettingsView(model: model.mapMask)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 620, height: 560)
+        .commandsRemoved()
 
         Window("测试图像捕获", id: CapturePreviewWindow.sceneID) {
             if let capturePreview {

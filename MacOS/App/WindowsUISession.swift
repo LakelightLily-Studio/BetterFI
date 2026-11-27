@@ -7,7 +7,7 @@ import SwiftUI
 @Observable
 final class WindowsUISession {
     enum Dialog: String, Identifiable {
-        case routes, routeSettings, scripts, dispatcher, mapMask
+        case routes, routeSettings, scripts, dispatcher
         var id: String { rawValue }
     }
 
@@ -35,6 +35,7 @@ final class WindowsUISession {
     let model: GameProbeModel
     private let openCapturePicker: (CaptureWindowPicker.Purpose) -> Void
     private let openPickRules: (PickNameFilter.Mode) -> Void
+    private let openMapMaskSettings: (() -> Void)?
     var closePickRules: (() -> Void)?
     var selectedPage = "HomePage"
     var dialog: Dialog?
@@ -79,10 +80,12 @@ final class WindowsUISession {
     }
 
     init(model: GameProbeModel, openCapturePicker: @escaping (CaptureWindowPicker.Purpose) -> Void,
-         openPickRules: @escaping (PickNameFilter.Mode) -> Void = { _ in }) {
+         openPickRules: @escaping (PickNameFilter.Mode) -> Void = { _ in },
+         openMapMaskSettings: (() -> Void)? = nil) {
         self.model = model
         self.openCapturePicker = openCapturePicker
         self.openPickRules = openPickRules
+        self.openMapMaskSettings = openMapMaskSettings
     }
 
     func expanded(_ key: String, default initial: Bool) -> Binding<Bool> {
@@ -229,7 +232,7 @@ final class WindowsUISession {
         case "GoToHotKeyPageCommand" where page == "TriggerSettingsPage":
             return { self.selectedPage = "HotKeyPage" }
         case "OpenMapMaskSettingsCommand" where page == "TriggerSettingsPage":
-            return { self.dialog = .mapMask }
+            return openMapMaskSettings
         case "StartCaptureTestCommand":
             return { self.openCapturePicker(.test) }
         case "ManualPickWindowCommand":

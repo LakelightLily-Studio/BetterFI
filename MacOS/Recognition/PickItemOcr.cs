@@ -15,6 +15,10 @@ internal sealed class PickItemOcr(string directory) : IDisposable
     /// <summary>模型就绪前继续允许 Swift 使用系统 OCR。</summary>
     private readonly Task<Rec?> _model = Task.Run(() => Load(directory));
 
+    /// <summary>识别已分离的单行文字；模型预热期间返回空值。</summary>
+    public OcrRecognizerResult? RecognizeLine(Mat line) =>
+        _model.IsCompletedSuccessfully ? _model.Result?.Run(line) : null;
+
     /// <summary>读取 Swift 传入的 BGRA 名称区域，再按原版方法截取连续文字。</summary>
     public OcrRecognizerResult? Read(Stream input, int width, int height)
     {
@@ -26,7 +30,7 @@ internal sealed class PickItemOcr(string directory) : IDisposable
         try
         {
             input.ReadExactly(pixels.AsSpan(0, length));
-            if (!_model.IsCompletedSuccessfully || _model.Result is not { } model)
+            if (!_model.IsCompletedSuccessfully || _model.Result is null)
                 return null;
 
             using var bgra = Mat.FromPixelData(height, width, MatType.CV_8UC4, pixels);
@@ -36,7 +40,7 @@ internal sealed class PickItemOcr(string directory) : IDisposable
                 return null;
 
             using var line = new Mat(color, new Rect(0, 0, Math.Min(bounds.Right + 5, width), height));
-            return model.Run(line);
+            return RecognizeLine(line);
         }
         catch (Exception error) when (error is OnnxRuntimeException or OpenCVException)
         {

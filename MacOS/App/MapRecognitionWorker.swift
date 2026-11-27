@@ -20,6 +20,9 @@ actor MapRecognitionWorker {
         case quickTeleport = 9
         case mapMask = 10
         case mapMaskWithMiniMap = 11
+        case skillCooldownHUD = 12
+        case skillCooldownTeam = 13
+        case skillCooldownNumber = 14
     }
 
     private let scene: MapRouteScene
@@ -39,8 +42,12 @@ actor MapRecognitionWorker {
             try Task.checkCancellation()
             try start()
             guard let input, let output else { throw MapRouteError("地图识别进程未启动。") }
+            let image = switch command {
+            case .skillCooldownHUD, .skillCooldownTeam: try normalizedSkillFrame(image)
+            default: image
+            }
             let encoded = NSMutableData()
-            let lossless = command == .combatTarget || command == .fishingInterface
+            let lossless = command == .combatTarget || command == .fishingInterface || command == .skillCooldownNumber
             let format = lossless ? UTType.png : UTType.jpeg
             guard let destination = CGImageDestinationCreateWithData(encoded, format.identifier as CFString, 1, nil) else {
                 throw MapRouteError("无法创建地图识别帧。")
@@ -55,7 +62,12 @@ actor MapRecognitionWorker {
             withUnsafeBytes(of: &length) { request.append(contentsOf: $0) }
             request.append(encoded as Data)
 
-            let deadline = ContinuousClock.now + .seconds(command == .interface || command == .quickTeleport ? 5 : 45)
+            let timeout: Duration = switch command {
+            case .skillCooldownHUD, .skillCooldownTeam, .skillCooldownNumber: .seconds(3)
+            case .interface, .quickTeleport: .seconds(5)
+            default: .seconds(45)
+            }
+            let deadline = ContinuousClock.now + timeout
             var sent = 0
             while sent < request.count {
                 try check(deadline)
@@ -83,6 +95,26 @@ actor MapRecognitionWorker {
             close()
             throw error
         }
+    }
+
+    /// 识别与浮层共用的冷却截图尺寸，Retina 截图先限制在原版 HUD 模板的尺度。
+    nonisolated static func skillFrameSize(_ image: CGImage) -> CGSize {
+        let scale = min(1, 1920 / Double(image.width), 1200 / Double(image.height))
+        return CGSize(width: (Double(image.width) * scale).rounded(), height: (Double(image.height) * scale).rounded())
+    }
+
+    private func normalizedSkillFrame(_ image: CGImage) throws -> CGImage {
+        let size = Self.skillFrameSize(image)
+        guard Int(size.width) != image.width || Int(size.height) != image.height else { return image }
+        guard let context = CGContext(data: nil, width: Int(size.width), height: Int(size.height),
+                                      bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+            throw MapRouteError("无法调整冷却识别画面的尺寸。")
+        }
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(origin: .zero, size: size))
+        guard let sample = context.makeImage() else { throw MapRouteError("无法生成冷却识别画面。") }
+        return sample
     }
 
     /// 关闭两端管道并释放地图和 OpenCV 进程的内存。

@@ -13,6 +13,7 @@ final class AutoStoryShortcuts {
         case quickTeleportToggle
         case quickTeleportHold
         case mapMask
+        case skillCooldown
 
         var id: String { rawValue }
         var title: String {
@@ -22,6 +23,7 @@ final class AutoStoryShortcuts {
             case .quickTeleportToggle: "快速传送开关"
             case .quickTeleportHold: "手动触发快速传送（按住起效）"
             case .mapMask: "地图遮罩开关"
+            case .skillCooldown: "冷却提示开关"
             }
         }
     }
@@ -190,6 +192,9 @@ final class AutoStoryShortcuts {
         case .mapMask:
             enabled = !model.mapMask.enabled
             model.setMapMaskEnabled(enabled)
+        case .skillCooldown:
+            enabled = !model.skillCooldownSettings.enabled
+            model.setSkillCooldownEnabled(enabled)
         }
         model.presentMessage("\(item.title)已\(enabled ? "开启" : "关闭")")
     }

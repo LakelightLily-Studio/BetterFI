@@ -48,6 +48,12 @@ try
         return 0;
     }
 
+    if (args is ["--skill-cooldown-self-test", var skillAssets])
+    {
+        SkillCooldownVision.SelfTest(skillAssets, AppContext.BaseDirectory);
+        return 0;
+    }
+
     if (args is ["--stream" or "--region-stream", var streamTemplatePath])
     {
         var cropped = args[0] == "--region-stream";

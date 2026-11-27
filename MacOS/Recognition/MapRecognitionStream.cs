@@ -30,6 +30,8 @@ internal sealed class MapRecognitionStream : IDisposable
     private MapFeatureMatcher[]? _undergroundFeatures;
     private MapFeatureMatcher? _bigFeatures;
     private MapTemplateMatcher? _templateMatcher;
+    /// <summary>队伍和战技识别只在冷却提示进程首次收到对应命令时初始化。</summary>
+    private SkillCooldownVision? _skillCooldown;
     private Point2f? _lastPosition;
 
     private MapRecognitionStream(string root, string uiDirectory, string scene, string method)
@@ -83,6 +85,9 @@ internal sealed class MapRecognitionStream : IDisposable
                 9 => worker.FindQuickTeleport(image),
                 10 => worker.FindMapMask(image, showMiniMap: false),
                 11 => worker.FindMapMask(image, showMiniMap: true),
+                12 => worker.SkillCooldown.Inspect(image, identifyTeam: false),
+                13 => worker.SkillCooldown.Inspect(image, identifyTeam: true),
+                14 => worker.SkillCooldown.ReadNumber(image),
                 _ => throw new ArgumentException("未知地图识别命令。")
             };
             Console.WriteLine(JsonSerializer.Serialize(result, options));
@@ -90,6 +95,10 @@ internal sealed class MapRecognitionStream : IDisposable
         }
         return 0;
     }
+
+    /// <summary>复用图像请求管道，不加载地图特征。</summary>
+    private SkillCooldownVision SkillCooldown => _skillCooldown ??= new SkillCooldownVision(
+        Path.Combine(_uiDirectory, "..", "SkillCooldown"), AppContext.BaseDirectory);
 
     /// <summary>先搜索上一帧位置，必要时重新全局定位。坐标统一转换成原版路线坐标。</summary>
     private object? Locate(Mat frame, bool reset)
@@ -677,6 +686,7 @@ internal sealed class MapRecognitionStream : IDisposable
                 features.Dispose();
         _bigFeatures?.Dispose();
         _templateMatcher?.Dispose();
+        _skillCooldown?.Dispose();
         _preprocessor.Dispose();
         _fish?.Dispose();
         foreach (var template in _uiTemplates.Values)

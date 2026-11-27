@@ -7,7 +7,7 @@ import SwiftUI
 @Observable
 final class WindowsUISession {
     enum Dialog: String, Identifiable {
-        case routes, routeSettings, scripts, dispatcher
+        case routes, routeSettings, scripts, dispatcher, skillCooldownRules
         var id: String { rawValue }
     }
 
@@ -207,6 +207,14 @@ final class WindowsUISession {
         case "Config.AutoMusicGameConfig.MustCanorusLevel":
             return Binding(get: { self.model.musicAlbumSettings.mustCanorus },
                            set: { self.model.musicAlbumSettings.mustCanorus = $0 })
+        case "Config.SkillCdConfig.Enabled":
+            return Binding(get: { self.model.skillCooldownSettings.enabled }, set: { self.model.setSkillCooldownEnabled($0) })
+        case "Config.SkillCdConfig.TriggerOnSkillUse":
+            return Binding(get: { self.model.skillCooldownSettings.triggerOnSkillUse },
+                           set: { self.model.skillCooldownSettings.triggerOnSkillUse = $0 })
+        case "Config.SkillCdConfig.HideWhenZero":
+            return Binding(get: { self.model.skillCooldownSettings.hideWhenZero },
+                           set: { self.model.skillCooldownSettings.hideWhenZero = $0 })
         case "PickEnabled": return Binding(get: { self.pickDraft.pickEnabled }, set: { self.pickDraft.pickEnabled = $0 })
         case "DoNotPickEnabled": return Binding(get: { self.pickDraft.excludeEnabled }, set: { self.pickDraft.excludeEnabled = $0 })
         default: return nil
@@ -231,6 +239,8 @@ final class WindowsUISession {
             return model.storyAudio.toggleRecording
         case "GoToHotKeyPageCommand" where page == "TriggerSettingsPage":
             return { self.selectedPage = "HotKeyPage" }
+        case "EditSkillCdConfigCommand" where page == "TriggerSettingsPage":
+            return { self.dialog = .skillCooldownRules }
         case "OpenMapMaskSettingsCommand" where page == "TriggerSettingsPage":
             return openMapMaskSettings
         case "StartCaptureTestCommand":

@@ -44,6 +44,8 @@
           TargetPath="MapAssets/%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup Condition="'$(PkgBetterGI_Assets_Model)' != ''">
+    <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Common/avatar_side_classify_sim.onnx"
+          TargetPath="SkillCooldown/avatar_side_classify_sim.onnx" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Vad/silero_vad.onnx"
           TargetPath="StoryVoice/silero_vad.onnx" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Fish/bgi_fish.onnx"

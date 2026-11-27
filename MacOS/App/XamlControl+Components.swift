@@ -266,6 +266,10 @@ extension XamlControl {
         let input = session.textBinding(binding)
         let numeric = storyNumberField(binding)
         let teleportDelay = QuickTeleportSettings.Delay(binding: binding)
+        let cooldownNumber = SkillCooldownSettings.NumberField(binding: binding)
+        let cooldownColor = SkillCooldownSettings.ColorField(binding: binding)
+        let canEdit = input != nil || numeric != nil || teleportDelay != nil
+            || cooldownNumber != nil || cooldownColor != nil || binding == "Config.TriggerInterval"
         let value = input ?? .constant(presentation.raw(options[key]) ?? "")
         let placeholder = presentation.raw(options["PlaceholderText"]) ?? ""
         let multiline = options["AcceptsReturn"] == "True" || node.name == "RichTextBox"
@@ -279,6 +283,15 @@ extension XamlControl {
                 @Bindable var settings = session.model.quickTeleportSettings
                 TextField(teleportDelay.label, value: $settings[teleportDelay], format: .number.grouping(.never))
                     .multilineTextAlignment(.center)
+                    .modifier(FluentFieldStyle())
+            } else if let cooldownNumber {
+                @Bindable var settings = session.model.skillCooldownSettings
+                TextField(cooldownNumber.title, value: $settings[cooldownNumber], format: .number.grouping(.never))
+                    .multilineTextAlignment(.center)
+                    .modifier(FluentFieldStyle())
+            } else if let cooldownColor {
+                @Bindable var settings = session.model.skillCooldownSettings
+                TextField(cooldownColor.title, text: $settings[cooldownColor])
                     .modifier(FluentFieldStyle())
             } else if let numeric {
                 let number = Binding(get: { Int(session.model.storySettings[numeric.key]) ?? 0 },
@@ -299,8 +312,8 @@ extension XamlControl {
             }
         }
         .font(typography(options))
-        .disabled((input == nil && numeric == nil && teleportDelay == nil && binding != "Config.TriggerInterval") || options["IsReadOnly"] == "True")
-        .help(input == nil && numeric == nil && teleportDelay == nil && binding != "Config.TriggerInterval" && options["IsReadOnly"] != "True" ? "未移植" : "")
+        .disabled(!canEdit || options["IsReadOnly"] == "True")
+        .help(!canEdit && options["IsReadOnly"] != "True" ? "未移植" : "")
     }
 
     /// 原版剧情文本框只接收非负数字，语音检测上限与运行时相同。

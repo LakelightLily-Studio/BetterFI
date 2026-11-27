@@ -88,8 +88,13 @@ struct XamlControl: View {
                 } else if let background {
                     shape.fill(background)
                 }
-                if let brush = node.property("Background")?.content.first, brush.name == "ImageBrush" {
-                    imageBrush(brush).clipShape(shape)
+                if let brush = node.property("Background")?.content.first {
+                    if brush.name == "ImageBrush" {
+                        imageBrush(brush).clipShape(shape)
+                    } else if brush.name == "SolidColorBrush",
+                              let field = SkillCooldownSettings.ColorField(binding: XamlElement.binding(brush["Color"])) {
+                        shape.fill(Color(nsColor: session.model.skillCooldownSettings.color(field)))
+                    }
                 }
             }
             .overlay {

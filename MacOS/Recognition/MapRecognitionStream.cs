@@ -113,15 +113,9 @@ internal sealed class MapRecognitionStream : IDisposable
         {
             using var gray = new Mat();
             Cv2.CvtColor(normalized, gray, ColorConversionCodes.BGR2GRAY);
-            using var roiMask = new Mat(gray.Size(), MatType.CV_8U, Scalar.Black);
-            Cv2.Circle(roiMask, new Point(106, 106), 72, Scalar.White, -1);
-            Cv2.Circle(roiMask, new Point(106, 106), 16, Scalar.Black, -1);
-            var point = _lastPosition is { } last
-                ? new Point2f((float)((_origin.X - last.X) * _miniScale), (float)((_origin.Y - last.Y) * _miniScale))
-                : (Point2f?)null;
-            _miniFeatures ??= OpenFeatures(big: false);
-            using var ground = _miniFeatures.Match(gray, roiMask, point, 0.25, 6)
-                ?? (point is null ? null : _miniFeatures.Match(gray, roiMask, null, 0.25, 6));
+            using var roiMask = CreateMiniMapFeatureMask(gray.Size());
+            var point = LastMiniMapFeaturePosition();
+            using var ground = MatchMiniMapGround(gray, roiMask, point);
             if (ground is not null)
                 position = ToMiniMapPosition(ground);
             else if (_scene is "SeaOfBygoneEras" or "AncientSacredMountain")
@@ -157,13 +151,40 @@ internal sealed class MapRecognitionStream : IDisposable
     /// <summary>使用原版左上角范围截取并归一化小地图。</summary>
     private static Mat GetMiniMap(Mat frame)
     {
-        var scale = Math.Min(frame.Width / 1920d, 1d);
-        var rect = new Rect((int)Math.Round(62 * scale), (int)Math.Round(19 * scale),
-            (int)Math.Round(212 * scale), (int)Math.Round(212 * scale));
-        using var mini = new Mat(frame, rect);
+        using var mini = new Mat(frame, GetMiniMapRect(frame));
         var normalized = new Mat();
         Cv2.Resize(mini, normalized, new Size(212, 212), interpolation: InterpolationFlags.Linear);
         return normalized;
+    }
+
+    /// <summary>小地图提取与遮罩绘制使用同一块像素区域。</summary>
+    private static Rect GetMiniMapRect(Mat frame)
+    {
+        var scale = Math.Min(frame.Width / 1920d, 1d);
+        return new Rect((int)Math.Round(62 * scale), (int)Math.Round(19 * scale),
+            (int)Math.Round(212 * scale), (int)Math.Round(212 * scale));
+    }
+
+    /// <summary>排除小地图外缘控件和玩家箭头，只用地图底图定位。</summary>
+    private static Mat CreateMiniMapFeatureMask(Size size)
+    {
+        var mask = new Mat(size, MatType.CV_8U, Scalar.Black);
+        Cv2.Circle(mask, new Point(106, 106), 72, Scalar.White, -1);
+        Cv2.Circle(mask, new Point(106, 106), 16, Scalar.Black, -1);
+        return mask;
+    }
+
+    /// <summary>将上一帧的游戏位置换回 SIFT 特征图坐标。</summary>
+    private Point2f? LastMiniMapFeaturePosition() => _lastPosition is { } last
+        ? new Point2f((float)((_origin.X - last.X) * _miniScale), (float)((_origin.Y - last.Y) * _miniScale))
+        : null;
+
+    /// <summary>优先匹配附近的特征，失败时搜索整张底图。</summary>
+    private Mat? MatchMiniMapGround(Mat gray, Mat mask, Point2f? nearby, bool allowRotation = false)
+    {
+        _miniFeatures ??= OpenFeatures(big: false);
+        return _miniFeatures.Match(gray, mask, nearby, 0.25, 6, allowRotation)
+            ?? (nearby is null ? null : _miniFeatures.Match(gray, mask, null, 0.25, 6, allowRotation));
     }
 
     /// <summary>将已按小地图中心估计的投影转换为路线坐标。</summary>
@@ -245,20 +266,44 @@ internal sealed class MapRecognitionStream : IDisposable
     }
 
     /// <summary>使用原版地图控件和派蒙图标区分两种遮罩，其他界面返回空。</summary>
-    private object FindMapMask(Mat frame, bool showMiniMap)
+    private MapMaskUi FindMapMask(Mat frame, bool showMiniMap)
     {
         using var normalized = NormalizeMapMaskFrame(frame);
         using var gray = normalized.CvtColor(ColorConversionCodes.BGR2GRAY);
         if (IsBigMap(gray))
-        {
-            return new { Map = ProjectMap(normalized), Mini = (object?)null };
-        }
-        var scale = gray.Width / 1920d;
-        var mini = showMiniMap && normalized.Height >= 231 * scale
-            && FindIcon(gray, "paimon_menu", 0, 0, 108 * scale, 110 * scale, scale, 0.82, false) is not null
-            ? Locate(normalized, reset: false)
-            : null;
-        return new { Map = (object?)null, Mini = mini };
+            return new MapMaskUi(ProjectMap(normalized), null);
+        return new MapMaskUi(null, showMiniMap ? FindMiniMapMask(gray) : null);
+    }
+
+    /// <summary>返回小地图的实际中心、朝向和可视范围，供浮窗对齐标点。</summary>
+    private MiniMaskViewport? FindMiniMapMask(Mat frame)
+    {
+        var scale = frame.Width / 1920d;
+        if (FindIcon(frame, "paimon_menu", 0, 0, 145 * scale, 130 * scale, scale, 0.82, false) is null)
+            return null;
+
+        var rect = GetMiniMapRect(frame);
+        if (rect.Width < 2 || rect.Right > frame.Width || rect.Bottom > frame.Height)
+            return null;
+
+        using var normalized = GetMiniMap(frame);
+        using var mask = CreateMiniMapFeatureMask(normalized.Size());
+        using var transform = MatchMiniMapGround(normalized, mask, LastMiniMapFeaturePosition(), allowRotation: true);
+        if (transform is null)
+            return null;
+
+        var center = ToMiniMapPosition(transform);
+        var middleRight = MapFeatureMatcher.Project(transform, 212, 106);
+        var right = new UiPoint(
+            _origin.X - middleRight.X / _miniScale - center.X,
+            _origin.Y - middleRight.Y / _miniScale - center.Y);
+        if (!float.IsFinite(center.X) || !float.IsFinite(center.Y) || !double.IsFinite(right.X) || !double.IsFinite(right.Y))
+            return null;
+
+        _lastPosition = center;
+        var area = new UiRegion(rect.X / (double)frame.Width, rect.Y / (double)frame.Height,
+            rect.Width / (double)frame.Width, rect.Height / (double)frame.Height);
+        return new MiniMaskViewport(new UiPoint(center.X, center.Y), right, area);
     }
 
     /// <summary>按比例缩放原生像素，传送和遮罩都用 1920 像素宽的基准。</summary>
@@ -552,6 +597,44 @@ internal sealed class MapRecognitionStream : IDisposable
         }
     }
 
+    /// <summary>用原版蒙德底图回放不同角度和比例的小地图，验证绘制坐标及开关门控。</summary>
+    public static void MapMaskSelfTest(string mapAssetDirectory, string uiDirectory)
+    {
+        using var worker = new MapRecognitionStream(mapAssetDirectory, uiDirectory, "Teyvat", "SIFT");
+        using var city = Cv2.ImRead(Path.Combine(mapAssetDirectory, "Teyvat", "City_102_gray.webp"), ImreadModes.Grayscale);
+        using var patch = new Mat(city, new Rect(city.Width / 2 - 106, city.Height / 2 - 106, 212, 212));
+        using var frame = new Mat(1200, 1920, MatType.CV_8UC1, Scalar.All(96));
+        using var output = new Mat(frame, GetMiniMapRect(frame));
+        var icon = worker.GetUiTemplate("paimon_menu");
+        using var header = new Mat(frame, new Rect(15, 21, icon.Width, icon.Height));
+        icon.CopyTo(header);
+
+        foreach (var (angle, zoom) in new[] { (0d, 1d), (37d, 0.85d), (90d, 1d) })
+        {
+            using var matrix = Cv2.GetRotationMatrix2D(new Point2f(106, 106), angle, zoom);
+            Cv2.WarpAffine(patch, output, matrix, patch.Size(), InterpolationFlags.Linear);
+            using var scaled = new Mat();
+            Cv2.Resize(frame, scaled, new Size(1728, 1080), interpolation: InterpolationFlags.Area);
+            using var color = scaled.CvtColor(ColorConversionCodes.GRAY2BGR);
+            var mini = worker.FindMapMask(color, showMiniMap: true).Mini
+                ?? throw new InvalidOperationException($"未定位旋转 {angle}° 的小地图。");
+            var rotation = Math.Atan2(-mini.HalfWidth.Y, -mini.HalfWidth.X) * 180 / Math.PI;
+            var radius = double.Hypot(mini.HalfWidth.X, mini.HalfWidth.Y);
+            if (Math.Abs(mini.Center.X + 782) > 3 || Math.Abs(mini.Center.Y - 2276.5) > 3
+                || Math.Abs(rotation - angle) > 4 || Math.Abs(radius - 106 / (3 * zoom)) > 3
+                || Math.Abs(mini.Area.Width * scaled.Width - 191) > 0.01)
+                throw new InvalidOperationException($"小地图投影与回放不一致：{mini}");
+        }
+        using var disabled = frame.CvtColor(ColorConversionCodes.GRAY2BGR);
+        if (worker.FindMapMask(disabled, showMiniMap: false).Mini is not null)
+            throw new InvalidOperationException("小地图遮罩关闭时仍返回标点视口。");
+        header.SetTo(Scalar.All(96));
+        using var noMenu = frame.CvtColor(ColorConversionCodes.GRAY2BGR);
+        if (worker.FindMapMask(noMenu, showMiniMap: true).Mini is not null)
+            throw new InvalidOperationException("非游戏主界面仍返回标点视口。");
+        Console.WriteLine("小地图遮罩识别、旋转、比例、裁剪与开关门控校验通过。");
+    }
+
     /// <summary>检查分层地图在坐标转换后能重新定位一次局部切片。</summary>
     private static void CheckLayerResources(string root)
     {
@@ -608,6 +691,12 @@ internal sealed class MapRecognitionStream : IDisposable
 
     /// <summary>按有效截图尺寸归一化的候选名称区域。</summary>
     private sealed record UiRegion(double X, double Y, double Width, double Height);
+
+    /// <summary>当前画面命中的大地图或小地图视口。</summary>
+    private sealed record MapMaskUi(object? Map, MiniMaskViewport? Mini);
+
+    /// <summary>小地图绘制所需的世界坐标中心、向右半径和归一化截图区域。</summary>
+    private sealed record MiniMaskViewport(UiPoint Center, UiPoint HalfWidth, UiRegion Area);
 
     /// <summary>图标的截图归一化坐标。</summary>
     private sealed record UiPoint(double X, double Y);

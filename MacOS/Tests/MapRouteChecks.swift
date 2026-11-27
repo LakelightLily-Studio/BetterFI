@@ -53,17 +53,20 @@ struct MapRouteChecks {
         precondition(point.x == 160 && point.y == 20)
         let world = MapScreenBounds(left: 210, right: 10, top: 90, bottom: -10)
         let area = CGRect(x: 20, y: 40, width: 800, height: 500)
-        precondition(MapMaskProjection.location(x: point.x, y: point.y, in: world, drawingArea: area, circle: false)
+        precondition(MapMaskProjection.location(world.project(x: point.x, y: point.y), in: area, circle: false)
                      == CGPoint(x: 220, y: 390))
-        precondition(MapMaskProjection.location(x: 211, y: 20, in: world, drawingArea: area, circle: false) == nil)
+        precondition(MapMaskProjection.location(world.project(x: 211, y: 20), in: area, circle: false) == nil)
 
-        let (mini, rect) = MapMaskProjection.miniViewport(centerX: point.x, centerY: point.y,
-                                                         imageSize: CGSize(width: 2880, height: 1800))
-        let center = MapMaskProjection.location(x: point.x, y: point.y, in: mini, drawingArea: rect, circle: true)
-        precondition(center.map { hypot($0.x - rect.midX, $0.y - rect.midY) < 0.001 } == true)
-        precondition(abs(rect.width * 2880 - 318) < 0.01 && abs(rect.height * 1800 - 318) < 0.01)
-        precondition(MapMaskProjection.location(x: mini.left, y: mini.top, in: mini, drawingArea: rect, circle: true) == nil)
-        print("地图遮罩网页坐标转换、大地图和圆形小地图投影校验通过。")
+        let result = Data(#"{"center":{"x":160,"y":20},"halfWidth":{"x":0,"y":-100},"area":{"x":0.05,"y":0.02,"width":0.1,"height":0.2}}"#.utf8)
+        let mini = try JSONDecoder().decode(MapMaskProjection.MiniViewport.self, from: result)
+        precondition(mini.project(x: point.x, y: point.y) == CGPoint(x: 0.5, y: 0.5))
+        precondition(mini.project(x: 160, y: -30) == CGPoint(x: 0.75, y: 0.5))
+        precondition(mini.project(x: 210, y: 20) == CGPoint(x: 0.5, y: 0.75))
+        precondition(MapMaskProjection.location(mini.project(x: 260, y: -80), in: area, circle: true) == nil)
+        let rect = mini.area.inContent(CGRect(x: 0.1, y: 0, width: 0.8, height: 1))
+        precondition(abs(rect.minX - 0.14) < 0.001 && abs(rect.width - 0.08) < 0.001)
+        precondition(rect.minY == 0.02 && rect.height == 0.2)
+        print("地图遮罩网页坐标转换、大地图投影、旋转小地图与留边校验通过。")
     }
 
     private static func checkCapturePadding() throws {

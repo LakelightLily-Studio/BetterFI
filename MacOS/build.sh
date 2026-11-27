@@ -86,6 +86,7 @@ for key in F E G; do
 done
 "$contents/Resources/Recognition/BetterFI.Mac.Recognition" --map-self-test "$contents/Resources/Recognition/MapAssets"
 "$contents/Resources/Recognition/BetterFI.Mac.Recognition" --quick-teleport-self-test "$contents/Resources/Recognition/MapAssets" "$contents/Resources/Teleport"
+"$contents/Resources/Recognition/BetterFI.Mac.Recognition" --map-mask-self-test "$contents/Resources/Recognition/MapAssets" "$contents/Resources/Teleport"
 for list in black white fuzzy_white; do
     test -s "$contents/Resources/Recognition/PickRules/default_pick_${list}_lists.json"
 done

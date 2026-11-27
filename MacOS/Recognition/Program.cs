@@ -42,6 +42,12 @@ try
         return 0;
     }
 
+    if (args is ["--map-mask-self-test", var maskMapAssets, var maskUiAssets])
+    {
+        MapRecognitionStream.MapMaskSelfTest(maskMapAssets, maskUiAssets);
+        return 0;
+    }
+
     if (args is ["--stream" or "--region-stream", var streamTemplatePath])
     {
         var cropped = args[0] == "--region-stream";

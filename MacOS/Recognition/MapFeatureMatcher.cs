@@ -54,7 +54,7 @@ internal sealed class MapFeatureMatcher : IDisposable
     }
 
     /// <summary>返回截图像素坐标到地图图像坐标的变换。筛掉不满足地图缩放几何条件的结果。</summary>
-    public Mat? Match(Mat gray, Mat? mask, Point2f? near, double minScale, double maxScale)
+    public Mat? Match(Mat gray, Mat? mask, Point2f? near, double minScale, double maxScale, bool allowRotation = false)
     {
         using var query = new Mat();
         using var emptyMask = new Mat();
@@ -80,7 +80,7 @@ internal sealed class MapFeatureMatcher : IDisposable
             for (var i = 0; i < indices.Count; i++)
                 sourceRows[indices[i]].CopyTo(destinationRows[i]);
             using var matcher = new BFMatcher(NormTypes.L2);
-            return Estimate(matcher.KnnMatch(query, descriptors, 2), keypoints, indices, gray.Size(), minScale, maxScale);
+            return Estimate(matcher.KnnMatch(query, descriptors, 2), keypoints, indices, gray.Size(), minScale, maxScale, allowRotation);
         }
 
         if (_globalMatcher is null)
@@ -89,11 +89,12 @@ internal sealed class MapFeatureMatcher : IDisposable
             _globalMatcher.Add([_descriptors]);
             _globalMatcher.Train();
         }
-        return Estimate(_globalMatcher.KnnMatch(query, 2), keypoints, null, gray.Size(), minScale, maxScale);
+        return Estimate(_globalMatcher.KnnMatch(query, 2), keypoints, null, gray.Size(), minScale, maxScale, allowRotation);
     }
 
     /// <summary>以通过距离比检验的特征对估计变换，并验证内点和中心位置。</summary>
-    private Mat? Estimate(DMatch[][] matches, KeyPoint[] query, List<int>? indices, Size size, double minScale, double maxScale)
+    private Mat? Estimate(DMatch[][] matches, KeyPoint[] query, List<int>? indices, Size size,
+        double minScale, double maxScale, bool allowRotation)
     {
         var source = new List<Point2d>();
         var target = new List<Point2d>();
@@ -111,6 +112,22 @@ internal sealed class MapFeatureMatcher : IDisposable
             return null;
 
         using var inliers = new Mat();
+        if (allowRotation)
+        {
+            // 小地图是平面等比变换。拟合旋转与缩放，避免单应变换在圆边缘放大误差。
+            using var sourcePoints = Mat.FromArray(source.Select(point => new Point2f((float)point.X, (float)point.Y)));
+            using var targetPoints = Mat.FromArray(target.Select(point => new Point2f((float)point.X, (float)point.Y)));
+            var affine = Cv2.EstimateAffinePartial2D(sourcePoints, targetPoints, inliers);
+            if (affine is not null && !affine.Empty() && Cv2.CountNonZero(inliers) >= Math.Max(7, source.Count * 0.24))
+            {
+                var scale = double.Hypot(affine.At<double>(0, 0), affine.At<double>(1, 0));
+                if (scale >= minScale && scale <= maxScale)
+                    return affine;
+            }
+            affine?.Dispose();
+            return null;
+        }
+
         var transform = Cv2.FindHomography(source, target, HomographyMethods.Ransac, 4, inliers);
         if (!transform.Empty() && Cv2.CountNonZero(inliers) >= Math.Max(7, source.Count * 0.24))
         {
@@ -131,7 +148,9 @@ internal sealed class MapFeatureMatcher : IDisposable
     /// <summary>将一个截图像素点投影到资源图坐标。</summary>
     public static Point2d Project(Mat transform, double x, double y)
     {
-        var divisor = transform.At<double>(2, 0) * x + transform.At<double>(2, 1) * y + transform.At<double>(2, 2);
+        var divisor = transform.Rows == 2
+            ? 1
+            : transform.At<double>(2, 0) * x + transform.At<double>(2, 1) * y + transform.At<double>(2, 2);
         return new Point2d(
             (transform.At<double>(0, 0) * x + transform.At<double>(0, 1) * y + transform.At<double>(0, 2)) / divisor,
             (transform.At<double>(1, 0) * x + transform.At<double>(1, 1) * y + transform.At<double>(1, 2)) / divisor);

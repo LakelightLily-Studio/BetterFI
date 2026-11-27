@@ -27,8 +27,8 @@ final class MapMaskOverlay {
         }
     }
 
-    func render(viewport: MapScreenBounds, area: CGRect, isMiniMap: Bool,
-                app: NSRunningApplication, windowID: CGWindowID, windowBounds: CGRect) {
+    func render(area: CGRect, isMiniMap: Bool, app: NSRunningApplication, windowID: CGWindowID, windowBounds: CGRect,
+                project: (Double, Double) -> CGPoint?) {
         guard model.enabled, PlayCoverGame.isForeground(app),
               let screenTop = NSScreen.screens.first?.frame.maxY else { hide(); return }
         let windowFrame = CGRect(x: windowBounds.minX, y: screenTop - windowBounds.maxY,
@@ -41,7 +41,7 @@ final class MapMaskOverlay {
         var markers: [MapMaskCanvas.Marker] = []
         let columns = Int(windowFrame.width / markerSize) + 2
         for point in model.points where !model.hidden.contains(point.id) {
-            guard let location = MapMaskProjection.location(x: point.x, y: point.y, in: viewport, drawingArea: drawingArea,
+            guard let location = MapMaskProjection.location(project(point.x, point.y), in: drawingArea,
                                                              circle: isMiniMap) else { continue }
             let cell = Int(location.y / markerSize) * columns + Int(location.x / markerSize)
             guard cells.insert(cell).inserted else { continue }

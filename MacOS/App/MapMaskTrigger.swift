@@ -6,7 +6,7 @@ import os
 final class MapMaskTrigger {
     private struct Result: Decodable, Sendable {
         let map: MapScreenBounds?
-        let mini: MapPlayerPosition?
+        let mini: MapMaskProjection.MiniViewport?
     }
 
     private struct Frame {
@@ -22,7 +22,6 @@ final class MapMaskTrigger {
         let command: MapRecognitionWorker.Command
         let result: Result
         let area: CGRect
-        let contentSize: CGSize
     }
 
     private let model: MapMaskModel
@@ -100,8 +99,7 @@ final class MapMaskTrigger {
         } else {
             let content = MapCaptureContent.crop(frame.image)
             let result = try await worker.recognize(Result.self, command: command, image: content.image)
-            recognition = Recognition(image: frame.image, command: command, result: result, area: content.rectangle,
-                                      contentSize: CGSize(width: content.image.width, height: content.image.height))
+            recognition = Recognition(image: frame.image, command: command, result: result, area: content.rectangle)
         }
         try Task.checkCancellation()
         guard frame.isCurrent(), !model.points.isEmpty,
@@ -113,16 +111,11 @@ final class MapMaskTrigger {
         lastRecognition = recognition
         guard ContinuousClock.now - frame.displayedAt < .milliseconds(800) else { overlay.hide(); return }
         if let map = recognition.result.map {
-            overlay.render(viewport: map, area: recognition.area, isMiniMap: false,
-                           app: frame.app, windowID: frame.windowID, windowBounds: window)
+            overlay.render(area: recognition.area, isMiniMap: false,
+                           app: frame.app, windowID: frame.windowID, windowBounds: window, project: map.project)
         } else if model.miniMapEnabled, let mini = recognition.result.mini {
-            let (viewport, region) = MapMaskProjection.miniViewport(centerX: mini.x, centerY: mini.y,
-                                                                   imageSize: recognition.contentSize)
-            let clip = recognition.area
-            let area = CGRect(x: clip.minX + region.minX * clip.width, y: clip.minY + region.minY * clip.height,
-                              width: region.width * clip.width, height: region.height * clip.height)
-            overlay.render(viewport: viewport, area: area, isMiniMap: true,
-                           app: frame.app, windowID: frame.windowID, windowBounds: window)
+            overlay.render(area: mini.area.inContent(recognition.area), isMiniMap: true,
+                           app: frame.app, windowID: frame.windowID, windowBounds: window, project: mini.project)
         } else {
             overlay.hide()
         }

@@ -34,7 +34,8 @@ while IFS= read -r -d '' source; do
     cp "$source" "$ui_resources/$relative"
 done < <(find "$ui_source/View" -type f -name '*.xaml' -print0)
 cp "$ui_source/Resources/Fonts/"{MiSans-Regular,Fgi-Regular}.ttf "$ui_resources/Fonts/"
-cp "$ui_source/Resources/Images/"{banner.jpg,account-records-watermark.png} "$ui_resources/Images/"
+cp "$ui_source/Resources/Images/account-records-watermark.png" "$ui_resources/Images/"
+cp -X "$project_dir/Branding/banner.png" "$ui_resources/Images/"
 cp "$project_dir/Fluent/"{FluentSystemIcons-Regular.ttf,FluentSystemIcons-Filled.ttf,Symbols.json,LICENSE,FluentSystemIcons.LICENSE} "$ui_resources/Fonts/"
 cp "$project_dir/Fluent/"{Dark,Light,MainNavigation}.xaml "$ui_resources/"
 

@@ -372,7 +372,7 @@ struct XamlControl: View {
         guard let value else { return nil }
         if XamlElement.binding(value) == "BannerImageSource" {
             if let banner = session.banner { return banner }
-            return Bundle.main.url(forResource: "banner", withExtension: "jpg", subdirectory: "WindowsUI/Images")
+            return Bundle.main.url(forResource: "banner", withExtension: "png", subdirectory: "WindowsUI/Images")
         }
         guard let path = presentation.raw(value), let name = path.split(separator: "/").last else { return nil }
         return Bundle.main.resourceURL?.appendingPathComponent("WindowsUI/Images/\(name)")

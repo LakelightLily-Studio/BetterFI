@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import Combine
 import Observation
 
 /// 原版快捷键页中的实时触发快捷键。仅观察用户在游戏中实际按下的键。
@@ -85,17 +86,26 @@ final class AutoStoryShortcuts {
     }
 
     private static let defaultsKey = "AutoStoryShortcuts"
+    private static let shortcutEvents: NSEvent.EventTypeMask = [.keyDown, .otherMouseDown]
     private var values = UserDefaults.standard.data(forKey: defaultsKey)
         .flatMap { try? JSONDecoder().decode([String: Shortcut].self, from: $0) } ?? [:]
     private(set) var editing: Item?
     private(set) var message = ""
     @ObservationIgnored private weak var model: GameProbeModel?
+    @ObservationIgnored private var activationObserver: AnyCancellable?
     @ObservationIgnored private var localMonitor: Any?
     @ObservationIgnored private var globalMonitor: Any?
 
     func attach(to model: GameProbeModel) {
         self.model = model
-        installMonitors()
+        // 系统事件监听等应用完成启动后再启用，避免影响主窗口接收鼠标事件。
+        activationObserver = NSWorkspace.shared.notificationCenter
+            .publisher(for: NSWorkspace.didActivateApplicationNotification)
+            .merge(with: NotificationCenter.default.publisher(for: NSApplication.didFinishLaunchingNotification))
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.updateGlobalMonitor() }
+            }
+        updateGlobalMonitor()
     }
 
     func label(for item: Item) -> String { values[item.rawValue]?.label ?? "未设置" }
@@ -104,49 +114,48 @@ final class AutoStoryShortcuts {
     func edit(_ item: Item) {
         editing = item
         message = "请按下键盘键或鼠标侧键。Esc 取消。"
-        installMonitors()
+        guard localMonitor == nil else { return }
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: Self.shortcutEvents) { [weak self] event in
+            let escape = event.type == .keyDown && Int(event.keyCode) == kVK_Escape
+            let shortcut = Shortcut(event)
+            let handled = MainActor.assumeIsolated { self?.record(shortcut, escape: escape) == true }
+            return handled ? nil : event
+        }
     }
 
     func endEditing() {
         guard editing != nil else { return }
         editing = nil
         message = ""
-        installMonitors()
+        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+        localMonitor = nil
     }
 
     func clear(_ item: Item) {
         values[item.rawValue] = nil
         message = ""
         save()
-        installMonitors()
     }
 
     private func save() {
         if let data = try? JSONEncoder().encode(values) { UserDefaults.standard.set(data, forKey: Self.defaultsKey) }
+        updateGlobalMonitor()
     }
 
-    private func installMonitors() {
-        if editing == nil, values.isEmpty {
-            if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+    private func updateGlobalMonitor() {
+        // 按住触发由 isTeleportShortcutHeld 读取物理按键状态。
+        guard NSRunningApplication.current.isFinishedLaunching,
+              Item.allCases.contains(where: { $0 != .quickTeleportHold && values[$0.rawValue] != nil }),
+              let identifier = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+              PlayCoverGame.gameBundleIDs.contains(identifier) else {
             if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
-            localMonitor = nil
             globalMonitor = nil
             return
         }
-        let events: NSEvent.EventTypeMask = [.keyDown, .otherMouseDown]
-        if localMonitor == nil {
-            localMonitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
-                let escape = event.type == .keyDown && Int(event.keyCode) == kVK_Escape
-                let shortcut = Shortcut(event)
-                let handled = MainActor.assumeIsolated { self?.record(shortcut, escape: escape) == true }
-                return handled ? nil : event
-            }
-        }
-        if globalMonitor == nil, !values.isEmpty {
-            globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: events) { [weak self] event in
-                guard let shortcut = Shortcut(event) else { return }
-                Task { @MainActor in self?.handle(shortcut) }
-            }
+        guard globalMonitor == nil else { return }
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: Self.shortcutEvents) { [weak self] event in
+            guard let shortcut = Shortcut(event) else { return }
+            Task { @MainActor in self?.handle(shortcut) }
         }
     }
 

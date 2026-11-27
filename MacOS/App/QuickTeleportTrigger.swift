@@ -35,11 +35,21 @@ final class QuickTeleportTrigger {
         case waitingForPanel(readyAt: ContinuousClock.Instant, retryAt: ContinuousClock.Instant)
     }
 
+    private struct Confirmation {
+        let point: MapScreenPoint
+        let clicked: Bool
+
+        func matches(_ other: MapScreenPoint) -> Bool {
+            abs(other.x - point.x) < 0.02 && abs(other.y - point.y) < 0.02
+        }
+    }
+
     private let worker = MapRecognitionWorker(scene: .teyvat, method: "SIFT")
     private let textReader = MapTextReader()
     private let settings: QuickTeleportSettings
     private let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "QuickTeleport")
     private var selection: Selection?
+    private var confirmation: Confirmation?
     private var nextProbeAt = ContinuousClock.now
     private var inMap = false
 
@@ -47,6 +57,7 @@ final class QuickTeleportTrigger {
 
     func reset(retryAfter delay: Duration = .zero) {
         selection = nil
+        confirmation = nil
         nextProbeAt = ContinuousClock.now + delay
         inMap = false
     }
@@ -66,6 +77,7 @@ final class QuickTeleportTrigger {
         let view = try await recognize(content)
         guard isCurrent() else { reset(); return false }
         inMap = view.inMap
+        if view.teleport == nil { confirmation = nil }
         guard inMap else { selection = nil; return false }
 
         if case let .waitingForPanel(readyAt, retryAt) = selection {
@@ -82,14 +94,23 @@ final class QuickTeleportTrigger {
 
         if let point = view.teleport {
             selection = nil
+            let previous = confirmation.flatMap { $0.matches(point) ? $0 : nil }
+            if previous?.clicked == true { return true }
             let started = ContinuousClock.now
             let latest = try await recognize(game.capture())
             guard isCurrent(), windowSizeIsCurrent(), ContinuousClock.now - started <= .milliseconds(350),
                   let confirmed = latest.teleport,
                   abs(confirmed.x - point.x) < 0.02, abs(confirmed.y - point.y) < 0.02 else { return true }
-            try await PlayCoverGame.tap(kVK_ANSI_F, in: app, holdDuration: .milliseconds(60))
+            // F 可能已被用户按住，也可能没有让 PlayCover 确认。只在按钮仍可见时补点一次。
+            let click = previous != nil || CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_ANSI_F))
+            if click {
+                try await game.click(confirmed.location)
+            } else {
+                try await PlayCoverGame.tap(kVK_ANSI_F, in: app, holdDuration: .milliseconds(60))
+            }
+            confirmation = Confirmation(point: confirmed, clicked: click)
             nextProbeAt = .now + .milliseconds(550)
-            let message = "快速传送已发送 F 键。"
+            let message = click ? "快速传送已点击「传送」。" : "快速传送已发送 F 键。"
             logger.notice("\(message, privacy: .public)")
             report(message)
             return true

@@ -111,6 +111,9 @@ final class WindowsUISession {
         case "Config.AutoPickConfig.Enabled": return String(model.autoPickEnabled)
         case "Config.QuickTeleportConfig.Enabled": return String(model.quickTeleportSettings.enabled)
         case "Config.QuickTeleportConfig.HotkeyTpEnabled": return String(model.quickTeleportSettings.requiresHeldShortcut)
+        case "QuickTeleportHoldShortcutText":
+            let key = model.storyShortcuts.label(for: .quickTeleportHold)
+            return key == "未设置" ? "设置手动触发键" : "按住 \(key) 才进行快速传送 · 更改快捷键"
         case "Config.MapMaskConfig.Enabled": return String(model.mapMask.enabled)
         case "Config.MapMaskConfig.MiniMapMaskEnabled": return String(model.mapMask.miniMapEnabled)
         case "Config.AutoPickConfig.OcrEngine": return "PaddleOCR"

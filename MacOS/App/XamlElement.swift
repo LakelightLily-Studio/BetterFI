@@ -341,6 +341,17 @@ enum WindowsViews {
             ]))
         }
         updateDescendants(in: document) { element in
+            if element.name == "TextBlock", let shortcut = element.content.first(where: {
+                $0.name == "Hyperlink" && XamlElement.binding($0["Command"]) == "GoToHotKeyPageCommand"
+            }) {
+                return XamlElement(id: element.id, name: "ui:HyperlinkButton", attributes: [
+                    "Grid.Row": element["Grid.Row"] ?? "0",
+                    "Grid.Column": element["Grid.Column"] ?? "0",
+                    "Padding": "0,2,8,2",
+                    "Command": shortcut["Command"] ?? "",
+                    "Content": "{Binding QuickTeleportHoldShortcutText}"
+                ])
+            }
             if element.name == "ComboBox",
                XamlElement.binding(element["SelectedItem"]) == "Config.AutoPickConfig.OcrEngine" {
                 return XamlElement(id: element.id, name: "ui:TextBlock", attributes: [

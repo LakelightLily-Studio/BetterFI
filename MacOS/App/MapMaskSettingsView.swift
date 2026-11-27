@@ -37,6 +37,9 @@ struct MapMaskSettingsView: View {
                     Spacer()
                     Button("重试", action: model.reload)
                 }
+            } else if model.selected.isEmpty {
+                Text("勾选至少一种点位，地图上才会出现标记。")
+                    .foregroundStyle(theme.secondary)
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {

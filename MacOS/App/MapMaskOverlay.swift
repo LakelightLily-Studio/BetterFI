@@ -108,7 +108,8 @@ final class MapMaskOverlay {
         guard monitor == nil else { return }
         monitor = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self, model.enabled, PlayCoverGame.isForeground(app),
+                guard let self, model.enabled, !canvas.isMiniMap || model.miniMapEnabled,
+                      PlayCoverGame.isForeground(app),
                       PlayCoverGame.windowBounds(windowID, processID: app.processIdentifier) == targetBounds else {
                     self?.hide()
                     return

@@ -116,6 +116,13 @@ final class WindowsUISession {
             return key == "未设置" ? "设置手动触发键" : "按住 \(key) 才进行快速传送 · 更改快捷键"
         case "Config.MapMaskConfig.Enabled": return String(model.mapMask.enabled)
         case "Config.MapMaskConfig.MiniMapMaskEnabled": return String(model.mapMask.miniMapEnabled)
+        case "MapMaskStatusText":
+            let mask = model.mapMask
+            if !mask.enabled { return "在大地图上显示所选点位" }
+            if mask.loading { return "正在加载地图点位…" }
+            if mask.issue != nil { return "地图点位加载失败，可在「地图点位设置」重试" }
+            if mask.selected.isEmpty { return "请在「地图点位设置」选择要显示的点位" }
+            return "在大地图上显示所选点位（\(mask.selected.count) 类）"
         case "Config.AutoPickConfig.OcrEngine": return "PaddleOCR"
         case "InferenceRuntimeStatusText": return "Apple Vision"
         case "Config.CaptureMode", "Config.GameCaptureConfig.CaptureMode": return "ScreenCaptureKit"

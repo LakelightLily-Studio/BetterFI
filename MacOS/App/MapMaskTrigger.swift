@@ -109,9 +109,9 @@ final class MapMaskTrigger {
             overlay.hide()
             return
         }
-        // 首帧加载特征较慢时，等下一张真实画面再绘制，避免把旧屏幕坐标盖到新地图。
-        guard ContinuousClock.now - frame.displayedAt < .milliseconds(800) else { overlay.hide(); return }
+        // 特征首次加载可能超时。保留识别结果，供取帧器确认仍是同一张静止画面时复用。
         lastRecognition = recognition
+        guard ContinuousClock.now - frame.displayedAt < .milliseconds(800) else { overlay.hide(); return }
         if let map = recognition.result.map {
             overlay.render(viewport: map, area: recognition.area, isMiniMap: false,
                            app: frame.app, windowID: frame.windowID, windowBounds: window)

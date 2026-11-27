@@ -330,9 +330,11 @@ enum WindowsViews {
         if let container = document.first(where: { $0.children.contains(where: { $0.name == "QuestVoiceCard" }) }) {
             container.children.removeAll { $0.name == "QuestVoiceCard" }
         }
+        let maskEnabled = "Config.MapMaskConfig.Enabled"
         if let maskSettings = document.first(where: {
-            $0.name == "StackPanel" && XamlElement.binding($0["IsEnabled"]) == "Config.MapMaskConfig.Enabled"
+            $0.name == "StackPanel" && XamlElement.binding($0["IsEnabled"]) == maskEnabled
         }) {
+            maskSettings.attributes.removeValue(forKey: "IsEnabled")
             maskSettings.children.append(XamlElement(id: maskSettings.id * -1, name: "ui:Button", attributes: [
                 "Content": "{i18n:T 地图点位设置}",
                 "Command": "{Binding OpenMapMaskSettingsCommand}",
@@ -341,6 +343,12 @@ enum WindowsViews {
             ]))
         }
         updateDescendants(in: document) { element in
+            if XamlElement.binding(element["IsChecked"]) == "Config.MapMaskConfig.MiniMapMaskEnabled" {
+                return element.updating(["IsEnabled": "{Binding \(maskEnabled)}"])
+            }
+            if XamlElement.display(element["Text"]) == "在遮罩窗口中显示大地图位置与标点信息" {
+                return element.updating(["Text": "{Binding MapMaskStatusText}"])
+            }
             if element.name == "TextBlock", let shortcut = element.content.first(where: {
                 $0.name == "Hyperlink" && XamlElement.binding($0["Command"]) == "GoToHotKeyPageCommand"
             }) {

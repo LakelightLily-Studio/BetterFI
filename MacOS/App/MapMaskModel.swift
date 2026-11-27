@@ -6,6 +6,8 @@ import Observation
 @Observable
 final class MapMaskModel {
     private static let prefix = "MapMask."
+    // 米游社和 HoYoLAB 共用传送锚点分类编号。
+    private static let waypointLabelID = 3
     private let api = MapMaskAPI()
     private let defaults = UserDefaults.standard
 
@@ -48,7 +50,8 @@ final class MapMaskModel {
     }
 
     func loadIfNeeded(includeCatalog: Bool = false) {
-        guard loadTask == nil, categories.isEmpty, includeCatalog || !selected.isEmpty else { return }
+        guard loadTask == nil, categories.isEmpty || issue != nil,
+              includeCatalog || !selected.isEmpty else { return }
         reload()
     }
 
@@ -139,7 +142,7 @@ final class MapMaskModel {
     private func key(_ suffix: String) -> String { Self.prefix + dataset.storageKey + "." + suffix }
 
     private func restoreSelection() {
-        selected = Set(defaults.array(forKey: key("Selected")) as? [Int] ?? [])
+        selected = Set(defaults.array(forKey: key("Selected")) as? [Int] ?? [Self.waypointLabelID])
         hidden = Set(defaults.array(forKey: key("Hidden")) as? [Int] ?? [])
     }
 }

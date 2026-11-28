@@ -600,10 +600,11 @@ final class GameProbeModel {
                     return PlayCoverGame.windowSize(source.windowID, processID: app.processIdentifier) == captureWindowSize
                 }
 
-                func consume(_ image: CGImage, windowImage: CGImage, at displayedAt: ContinuousClock.Instant, maxAge: Duration,
+                func consume(_ image: CGImage, windowImage: CGImage, surfaceContent: CGRect? = nil,
+                             at displayedAt: ContinuousClock.Instant, maxAge: Duration,
                              repeated: Bool, canConsume: @MainActor () -> Bool) async throws {
                     if runMapMask {
-                        mapMask.submit(windowImage, at: displayedAt, app: app, windowID: source.windowID,
+                        mapMask.submit(windowImage, surfaceContent: surfaceContent, at: displayedAt, app: app, windowID: source.windowID,
                                        isCurrent: { isCurrent() && sourceIsCurrent() })
                     }
                     if runSkillCooldown {
@@ -664,7 +665,7 @@ final class GameProbeModel {
                                                   maximumSize: picking ? nil : CGSize(width: 1920, height: 1080),
                                                   capturesFullWindow: runMapMask || runSkillCooldown,
                                                   repeatIdleFrames: { runStory || runTeleport || runMapMask || runSkillCooldown }) { frame, canConsume in
-                        try await consume(frame.image, windowImage: frame.windowImage, at: frame.displayedAt,
+                        try await consume(frame.image, windowImage: frame.windowImage, surfaceContent: frame.surfaceContent, at: frame.displayedAt,
                                           maxAge: .milliseconds(runStory || runTeleport ? 200 : 150),
                                           repeated: frame.repeated, canConsume: canConsume)
                     }

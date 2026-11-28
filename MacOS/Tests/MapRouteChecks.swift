@@ -83,6 +83,28 @@ struct MapRouteChecks {
         precondition(content.image.width == 590 && content.image.height == 350)
         precondition(abs(content.rectangle.minX - 20.0 / 640) < 0.005)
         precondition(abs(content.rectangle.minY - 40.0 / 400) < 0.005)
+
+        // 用户截图中大地图缩小约 4.7%，并向下偏移约 84 像素。
+        let bounds = CGRect(x: 0, y: 0, width: 2880, height: 1800)
+        let pixels = CGRect(x: 0, y: 84, width: 2746, height: 1716)
+        guard let surface = CGContext(data: nil, width: 2880, height: 1800, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage() else {
+            throw MapRouteError("无法创建窗口缓冲区测试图。")
+        }
+        let window = MapCaptureContent.cropWindowSurface(surface, reportedContent: pixels)
+        precondition(window.image.width == 2746 && window.image.height == 1716)
+        let area = MapMaskProjection.windowArea(of: window.rectangle, capturedContent: window.rectangle)
+        precondition(area == MapMaskProjection.fullArea)
+        let full = MapMaskProjection.windowArea(of: MapMaskProjection.fullArea, capturedContent: window.rectangle)
+            .applying(CGAffineTransform(scaleX: bounds.width, y: bounds.height))
+        let marker = CGPoint(x: 1595.0 / 2880, y: 331.0 / 1800)
+        let paddedMarker = CGPoint(x: marker.x * window.rectangle.width,
+                                   y: window.rectangle.minY + marker.y * window.rectangle.height)
+        let location = MapMaskProjection.location(paddedMarker, in: full, circle: false)
+        precondition(location.map { hypot($0.x - 1595, $0.y - 331) < 0.01 } == true)
+        let clipped = MapCaptureContent.cropWindowSurface(surface, reportedContent: CGRect(x: 0, y: 0, width: 2746, height: 1800))
+        precondition(clipped.image === surface, "只有水平裁剪的可见片段不能作为完整窗口")
     }
 
     private static func checkScript(executable: URL) throws {

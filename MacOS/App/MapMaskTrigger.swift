@@ -11,6 +11,7 @@ final class MapMaskTrigger {
 
     private struct Frame {
         let image: CGImage
+        let surfaceContent: CGRect?
         let displayedAt: ContinuousClock.Instant
         let app: NSRunningApplication
         let windowID: CGWindowID
@@ -22,7 +23,8 @@ final class MapMaskTrigger {
         let image: CGImage
         let command: MapRecognitionWorker.Command
         let result: Result
-        let area: CGRect
+        let recognizedArea: CGRect
+        let capturedContent: CGRect
     }
 
     private enum MiniMapStatus {
@@ -46,7 +48,7 @@ final class MapMaskTrigger {
         self.overlay = overlay
     }
 
-    func submit(_ image: CGImage, at displayedAt: ContinuousClock.Instant, app: NSRunningApplication,
+    func submit(_ image: CGImage, surfaceContent: CGRect?, at displayedAt: ContinuousClock.Instant, app: NSRunningApplication,
                 windowID: CGWindowID, isCurrent: @escaping @MainActor () -> Bool) {
         guard !model.points.isEmpty else {
             reset()
@@ -55,7 +57,7 @@ final class MapMaskTrigger {
         let now = ContinuousClock.now
         guard now >= nextSampleAt, now - displayedAt < .milliseconds(650) else { return }
         nextSampleAt = now + .milliseconds(180)
-        pending = Frame(image: image, displayedAt: displayedAt, app: app, windowID: windowID,
+        pending = Frame(image: image, surfaceContent: surfaceContent, displayedAt: displayedAt, app: app, windowID: windowID,
                         generation: generation, isCurrent: isCurrent)
         startIfNeeded()
     }
@@ -122,10 +124,13 @@ final class MapMaskTrigger {
         lastRecognition = recognition
         guard ContinuousClock.now - frame.displayedAt < .milliseconds(800) else { overlay.hide(); return }
         if let map = recognition.result.map {
-            overlay.render(area: recognition.area, isMiniMap: false,
+            let area = MapMaskProjection.windowArea(of: recognition.recognizedArea, capturedContent: recognition.capturedContent)
+            overlay.render(area: area, isMiniMap: false,
                            app: frame.app, windowID: frame.windowID, windowBounds: window, project: map.project)
         } else if model.miniMapEnabled, let mini = recognition.result.mini {
-            let count = overlay.render(area: mini.area.inContent(recognition.area), isMiniMap: true,
+            let area = MapMaskProjection.windowArea(of: mini.area.inContent(recognition.recognizedArea),
+                                                   capturedContent: recognition.capturedContent)
+            let count = overlay.render(area: area, isMiniMap: true,
                                        app: frame.app, windowID: frame.windowID, windowBounds: window, project: mini.project)
             reportMiniMap(count, image: frame.image)
         } else {
@@ -135,17 +140,19 @@ final class MapMaskTrigger {
     }
 
     private func recognize(_ frame: Frame, command: MapRecognitionWorker.Command) async throws -> Recognition {
-        // 完整窗口保留左上角 HUD 和窗口坐标。只有整帧未识别时才尝试去掉透明留边。
-        let full = try await worker.recognize(Result.self, command: command, image: frame.image)
-        if full.map == nil, full.mini == nil, frame.generation == generation, frame.isCurrent() {
-            let content = MapCaptureContent.crop(frame.image)
-            if content.image !== frame.image {
-                let cropped = try await worker.recognize(Result.self, command: command, image: content.image)
-                return Recognition(image: frame.image, command: command, result: cropped, area: content.rectangle)
+        let fullArea = MapMaskProjection.fullArea
+        let content = MapCaptureContent.cropWindowSurface(frame.image, reportedContent: frame.surfaceContent)
+        if content.image !== frame.image {
+            let result = try await worker.recognize(Result.self, command: command, image: content.image)
+            if result.map != nil || result.mini != nil || frame.generation != generation || !frame.isCurrent() {
+                return Recognition(image: frame.image, command: command, result: result,
+                                   recognizedArea: content.rectangle, capturedContent: content.rectangle)
             }
         }
+        // 整帧可以补回被元数据裁掉的 HUD。把识别结果及留边一起换算到实际窗口。
+        let full = try await worker.recognize(Result.self, command: command, image: frame.image)
         return Recognition(image: frame.image, command: command, result: full,
-                           area: CGRect(x: 0, y: 0, width: 1, height: 1))
+                           recognizedArea: fullArea, capturedContent: content.rectangle)
     }
 
     private func reportMiniMap(_ markers: Int?, image: CGImage) {

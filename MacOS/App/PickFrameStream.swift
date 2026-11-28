@@ -13,6 +13,7 @@ enum PickFrameStream {
     struct Frame: Sendable {
         let image: CGImage
         let windowImage: CGImage
+        let surfaceContent: CGRect?
         let displayedAt: ContinuousClock.Instant
         let repeated: Bool
     }
@@ -119,7 +120,7 @@ enum PickFrameStream {
         func repeatIdleFrame() {
             state.withLock {
                 guard $0.idle, !$0.finished, let frame = $0.latest else { return }
-                continuation.yield(Frame(image: frame.image, windowImage: frame.windowImage,
+                continuation.yield(Frame(image: frame.image, windowImage: frame.windowImage, surfaceContent: frame.surfaceContent,
                                          displayedAt: .now, repeated: true))
             }
         }
@@ -150,14 +151,18 @@ enum PickFrameStream {
                 let now = ContinuousClock.now
                 var converted: CGImage?
                 guard VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &converted) == noErr,
-                      let windowImage = converted,
-                      let image = Self.contentImage(from: windowImage, metadata: metadata) else { return }
+                      let windowImage = converted else { return }
+                let bounds = CGRect(x: 0, y: 0, width: windowImage.width, height: windowImage.height)
+                guard let pixels = Self.contentPixels(in: bounds, metadata: metadata) else { return }
+                let surfaceContent = pixels == bounds ? nil : pixels
+                let image = surfaceContent.flatMap { windowImage.cropping(to: $0) } ?? windowImage
                 let displayedAt = (metadata[.displayTime] as? UInt64).flatMap { time in
                     let hostNow = CMClockGetTime(CMClockGetHostTimeClock())
                     let age = (hostNow - CMClockMakeHostTimeFromSystemUnits(time)).seconds
                     return time > 0 && age.isFinite && age >= 0 ? now - .seconds(age) : nil
                 } ?? now
-                let frame = Frame(image: image, windowImage: windowImage, displayedAt: displayedAt, repeated: false)
+                let frame = Frame(image: image, windowImage: windowImage, surfaceContent: surfaceContent,
+                                  displayedAt: displayedAt, repeated: false)
                 state.withLock {
                     $0.latest = frame
                     $0.idle = false
@@ -175,14 +180,12 @@ enum PickFrameStream {
         }
 
         /// 窗口缩放后按有效内容裁剪，避免缓冲区留边干扰拾取坐标。
-        private static func contentImage(from image: CGImage, metadata: [SCStreamFrameInfo: Any]) -> CGImage? {
-            let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        private static func contentPixels(in bounds: CGRect, metadata: [SCStreamFrameInfo: Any]) -> CGRect? {
             guard let dictionary = metadata[.contentRect] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: dictionary as CFDictionary),
-                  let scale = metadata[.scaleFactor] as? CGFloat, scale > 0 else { return image }
+                  let scale = metadata[.scaleFactor] as? CGFloat, scale > 0 else { return bounds }
             let pixels = rect.applying(CGAffineTransform(scaleX: scale, y: scale)).integral.intersection(bounds)
-            guard !pixels.isEmpty else { return nil }
-            return pixels == bounds ? image : image.cropping(to: pixels)
+            return pixels.isEmpty ? nil : pixels
         }
     }
 }

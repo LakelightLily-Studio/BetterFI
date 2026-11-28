@@ -3,6 +3,30 @@ import Foundation
 
 /// 识别 ScreenCaptureKit 单窗口捕获中的透明留边和内容实际范围。
 enum MapCaptureContent {
+    /// 完整窗口捕获可能在缓冲区内缩放并留边，实际窗口仍对应其中的游戏画面。
+    static func cropWindowSurface(_ image: CGImage, reportedContent: CGRect?) -> (image: CGImage, rectangle: CGRect) {
+        let full = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let transparent = crop(image)
+        if transparent.image !== image, isWindowSized(transparent.rectangle) { return transparent }
+        if let pixels = reportedContent?.intersection(full), !pixels.isEmpty, pixels != full {
+            let relative = normalized(pixels, in: full)
+            // 台前调度等场景有时只报告可见片段。留下完整窗口的 HUD 供识别。
+            if isWindowSized(relative), let cropped = image.cropping(to: pixels) {
+                return (cropped, relative)
+            }
+        }
+        return (image, CGRect(x: 0, y: 0, width: 1, height: 1))
+    }
+
+    private static func isWindowSized(_ bounds: CGRect) -> Bool {
+        bounds.width > 0.5 && bounds.height > 0.5 && abs(bounds.width / bounds.height - 1) < 0.02
+    }
+
+    private static func normalized(_ pixels: CGRect, in full: CGRect) -> CGRect {
+        CGRect(x: pixels.minX / full.width, y: pixels.minY / full.height,
+               width: pixels.width / full.width, height: pixels.height / full.height)
+    }
+
     static func crop(_ image: CGImage) -> (image: CGImage, rectangle: CGRect) {
         let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
         if [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo) { return (image, whole) }
@@ -32,6 +56,6 @@ enum MapCaptureContent {
         let pixels = CGRect(x: bounds.minX * Double(image.width), y: bounds.minY * Double(image.height),
                             width: bounds.width * Double(image.width), height: bounds.height * Double(image.height)).integral
         guard let cropped = image.cropping(to: pixels) else { return (image, whole) }
-        return (cropped, bounds)
+        return (cropped, normalized(pixels, in: CGRect(x: 0, y: 0, width: image.width, height: image.height)))
     }
 }

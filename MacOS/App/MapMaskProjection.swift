@@ -2,6 +2,16 @@ import CoreGraphics
 
 /// 将同一套游戏世界坐标投影到大地图和左上角小地图。
 enum MapMaskProjection {
+    static let fullArea = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+    /// 把识别在取帧缓冲区中的区域映射到实际窗口，缓冲区留边不占屏幕空间。
+    static func windowArea(of area: CGRect, capturedContent: CGRect) -> CGRect {
+        CGRect(x: (area.minX - capturedContent.minX) / capturedContent.width,
+               y: (area.minY - capturedContent.minY) / capturedContent.height,
+               width: area.width / capturedContent.width,
+               height: area.height / capturedContent.height)
+    }
+
     struct MiniViewport: Decodable, Sendable {
         struct Vector: Decodable, Sendable {
             let x: Double

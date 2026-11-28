@@ -15,9 +15,13 @@ internal sealed class PickItemOcr(string directory) : IDisposable
     /// <summary>模型就绪前继续允许 Swift 使用系统 OCR。</summary>
     private readonly Task<Rec?> _model = Task.Run(() => Load(directory));
 
-    /// <summary>识别已分离的单行文字；模型预热期间返回空值。</summary>
-    public OcrRecognizerResult? RecognizeLine(Mat line) =>
-        _model.IsCompletedSuccessfully ? _model.Result?.Run(line) : null;
+    /// <summary>识别已分离的单行文字。调用方可为不能重取的画面短暂等待预热。</summary>
+    public OcrRecognizerResult? RecognizeLine(Mat line, TimeSpan initialWait = default)
+    {
+        if (!_model.IsCompleted && initialWait > TimeSpan.Zero)
+            _model.Wait(initialWait);
+        return _model.IsCompletedSuccessfully ? _model.Result?.Run(line) : null;
+    }
 
     /// <summary>读取 Swift 传入的 BGRA 名称区域，再按原版方法截取连续文字。</summary>
     public OcrRecognizerResult? Read(Stream input, int width, int height)

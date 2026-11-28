@@ -609,7 +609,8 @@ final class GameProbeModel {
                                        isCurrent: { canConsume() && sourceIsCurrent() })
                     }
                     if runSkillCooldown {
-                        skillCooldown.submit(windowImage, at: displayedAt, repeated: repeated, app: app, windowID: source.windowID,
+                        skillCooldown.submit(windowImage, surfaceContent: surfaceContent, at: displayedAt,
+                                             repeated: repeated, app: app, windowID: source.windowID,
                                              isCurrent: { canConsume() && sourceIsCurrent() }, onCoOp: {
                             self.setSkillCooldownEnabled(false)
                             self.presentMessage("检测到联机状态，已关闭冷却提示。")

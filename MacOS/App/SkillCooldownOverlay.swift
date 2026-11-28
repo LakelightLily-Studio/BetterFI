@@ -11,7 +11,7 @@ final class SkillCooldownOverlay {
         self.settings = settings
     }
 
-    func render(remaining: [Double], offsetY: Double, imageSize: CGSize, content: CGRect, window: CGRect) {
+    func render(remaining: [Double], offsetY: Double, imageSize: CGSize, window: CGRect) {
         guard settings[.scale] > 0, let screenTop = NSScreen.screens.first?.frame.maxY,
               !settings.hideWhenZero || remaining.contains(where: { $0 > 0 }) else { hide(); return }
         let frame = CGRect(x: window.minX, y: screenTop - window.maxY, width: window.width, height: window.height)
@@ -19,9 +19,9 @@ final class SkillCooldownOverlay {
         if panel.frame != frame { panel.setFrame(frame, display: false) }
 
         let scale = min(imageSize.width / 1920, 1)
-        let pointsPerPixel = window.width * content.width / imageSize.width
+        let pointsPerPixel = window.width / imageSize.width
         let font = NSFont.monospacedDigitSystemFont(ofSize: 26 * scale * pointsPerPixel * settings[.scale], weight: .regular)
-        let x = (content.minX + content.width * (1 - (1920 - settings[.x]) * scale / imageSize.width)) * window.width
+        let x = window.width - (1920 - settings[.x]) * scale * pointsPerPixel
         let normalText = settings.color(.textNormal)
         let normalBackground = settings.color(.backgroundNormal)
         let readyText = settings.color(.textReady)
@@ -32,7 +32,7 @@ final class SkillCooldownOverlay {
             guard !label.isHidden else { continue }
             let displayed = (seconds * 10).rounded() / 10
             let ready = displayed < 0.8
-            let y = content.minY + content.height * (settings[.y] + offsetY + Double(i) * settings[.gap]) * scale / imageSize.height
+            let y = (settings[.y] + offsetY + Double(i) * settings[.gap]) * scale / imageSize.height
             label.stringValue = displayed.formatted(.number.grouping(.never).precision(.fractionLength(1)))
             label.font = font
             label.textColor = ready ? readyText : normalText

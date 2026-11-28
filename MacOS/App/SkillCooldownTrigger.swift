@@ -15,15 +15,19 @@ final class SkillCooldownTrigger {
     private struct Sample {
         let source: CGImage
         let image: CGImage
-        let content: CGRect
         let hud: HUD?
+    }
+
+    private struct NumberFrame {
+        let image: CGImage
+        let time: ContinuousClock.Instant
     }
 
     private struct ActiveFrame {
         let slot: Int
-        let image: CGImage
-        let time: ContinuousClock.Instant
         let source: CGImage
+        let number: NumberFrame?
+        let previousNumber: NumberFrame?
     }
 
     private struct SkillUse {
@@ -57,14 +61,14 @@ final class SkillCooldownTrigger {
         self.overlay = overlay
     }
 
-    func submit(_ windowImage: CGImage, at displayedAt: ContinuousClock.Instant, repeated: Bool,
+    func submit(_ windowImage: CGImage, surfaceContent: CGRect?, at displayedAt: ContinuousClock.Instant, repeated: Bool,
                 app: NSRunningApplication, windowID: CGWindowID,
                 isCurrent: @escaping @MainActor () -> Bool, onCoOp: @escaping @MainActor () -> Void) {
         let now = ContinuousClock.now
         if let lastHUD, now - lastHUD > .milliseconds(600) { leaveHUD() }
         observeSkillKey(now)
         guard recognition == nil, now >= nextSample, now - displayedAt < .milliseconds(300) else { return }
-        nextSample = now + .milliseconds(100)
+        nextSample = now + .milliseconds(lastHUD == nil ? 100 : 65)
         let token = generation
         recognition = Task {
             defer { recognition = nil }
@@ -76,10 +80,10 @@ final class SkillCooldownTrigger {
                     sample = cachedSample
                     didIdentify = false
                 } else {
-                    let (image, content) = MapCaptureContent.crop(windowImage)
+                    let (image, _) = MapCaptureContent.cropWindowSurface(windowImage, reportedContent: surfaceContent)
                     let command: MapRecognitionWorker.Command = identify ? .skillCooldownTeam : .skillCooldownHUD
                     let hud = try await worker.recognize(HUD?.self, command: command, image: image)
-                    sample = Sample(source: windowImage, image: image, content: content, hud: hud)
+                    sample = Sample(source: windowImage, image: image, hud: hud)
                     didIdentify = identify
                 }
                 guard valid(token, at: displayedAt, isCurrent: isCurrent) else { return }
@@ -106,20 +110,28 @@ final class SkillCooldownTrigger {
 
                 if let slot = confirmedSlot(hud.activeSlot) {
                     let prior = active
-                    if let prior, prior.slot != slot, displayedAt - prior.time < .milliseconds(500) {
-                        let remaining = try await readCooldown(prior.image)
-                        guard valid(token, at: displayedAt, isCurrent: isCurrent) else { return }
-                        if let remaining { setCooldown(remaining, slot: prior.slot, at: prior.time) }
-                        else { applyFallback(slot: prior.slot, now: .now) }
+                    if let prior, prior.slot != slot {
+                        // 切人动画可能先遮住战技数字，再改变出战槽位。
+                        for number in [prior.number, prior.previousNumber].compactMap({ $0 })
+                        where displayedAt - number.time < .milliseconds(500) {
+                            let remaining = try await readCooldown(number)
+                            guard valid(token, at: displayedAt, isCurrent: isCurrent) else { return }
+                            guard let remaining else { continue }
+                            setCooldown(remaining, slot: prior.slot, at: number.time)
+                            break
+                        }
+                        applyFallback(slot: prior.slot, now: .now)
                     }
 
                     if prior?.source !== windowImage || prior?.slot != slot {
-                        if settings.triggerOnSkillUse, !repeated {
-                            let remaining = try await readCooldown(sample.image)
+                        let number = numberFrame(in: sample.image, at: displayedAt)
+                        if settings.triggerOnSkillUse, !repeated, let number {
+                            let remaining = try await readCooldown(number)
                             guard valid(token, at: displayedAt, isCurrent: isCurrent) else { return }
                             if let remaining { setCooldown(remaining, slot: slot, at: displayedAt) }
                         }
-                        active = ActiveFrame(slot: slot, image: sample.image, time: displayedAt, source: windowImage)
+                        active = ActiveFrame(slot: slot, source: windowImage, number: number,
+                                             previousNumber: prior?.slot == slot ? prior?.number : nil)
                     }
                     if settings.triggerOnSkillUse { applyFallback(slot: slot, now: displayedAt) }
                 }
@@ -130,7 +142,7 @@ final class SkillCooldownTrigger {
                 let remaining = deadlines.map { max(0, $0.map { secondsValue($0 - ContinuousClock.now) } ?? 0) }
                 overlay.render(remaining: remaining, offsetY: hud.offsetY,
                                imageSize: MapRecognitionWorker.skillFrameSize(sample.image),
-                               content: sample.content, window: bounds)
+                               window: bounds)
             } catch {
                 guard !Task.isCancelled, token == generation else { return }
                 leaveHUD()
@@ -215,14 +227,18 @@ final class SkillCooldownTrigger {
         keyWasDown = down
     }
 
-    private func readCooldown(_ image: CGImage) async throws -> Double? {
+    private func numberFrame(in image: CGImage, at time: ContinuousClock.Instant) -> NumberFrame? {
         let size = MapRecognitionWorker.skillFrameSize(image)
         let scale = min(size.width / 1920, 1)
         let transform = CGAffineTransform(scaleX: Double(image.width) / size.width, y: Double(image.height) / size.height)
         let rect = CGRect(x: size.width - 241 * scale, y: size.height - 97 * scale,
                           width: 41 * scale, height: 18 * scale).applying(transform).integral
         guard let crop = image.cropping(to: rect) else { return nil }
-        return try await worker.recognize(Double?.self, command: .skillCooldownNumber, image: crop)
+        return NumberFrame(image: crop, time: time)
+    }
+
+    private func readCooldown(_ frame: NumberFrame) async throws -> Double? {
+        try await worker.recognize(Double?.self, command: .skillCooldownNumber, image: frame.image)
     }
 
     private func setCooldown(_ seconds: Double, slot: Int, at time: ContinuousClock.Instant) {

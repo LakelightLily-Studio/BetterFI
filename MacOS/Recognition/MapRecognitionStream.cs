@@ -122,7 +122,7 @@ internal sealed class MapRecognitionStream : IDisposable
         {
             using var gray = new Mat();
             Cv2.CvtColor(normalized, gray, ColorConversionCodes.BGR2GRAY);
-            using var roiMask = CreateMiniMapFeatureMask(gray.Size());
+            using var roiMask = CreateMiniMapMask(gray.Size());
             var point = LastMiniMapFeaturePosition();
             using var ground = MatchMiniMapGround(gray, roiMask, point);
             if (ground is not null)
@@ -175,11 +175,12 @@ internal sealed class MapRecognitionStream : IDisposable
     }
 
     /// <summary>排除小地图外缘控件和玩家箭头，只用地图底图定位。</summary>
-    private static Mat CreateMiniMapFeatureMask(Size size)
+    private static Mat CreateMiniMapMask(Size size, int outerRadius = 72, int innerRadius = 16)
     {
         var mask = new Mat(size, MatType.CV_8U, Scalar.Black);
-        Cv2.Circle(mask, new Point(106, 106), 72, Scalar.White, -1);
-        Cv2.Circle(mask, new Point(106, 106), 16, Scalar.Black, -1);
+        var center = new Point(size.Width / 2, size.Height / 2);
+        Cv2.Circle(mask, center, outerRadius, Scalar.White, -1);
+        Cv2.Circle(mask, center, innerRadius, Scalar.Black, -1);
         return mask;
     }
 
@@ -297,20 +298,32 @@ internal sealed class MapRecognitionStream : IDisposable
             return null;
 
         using var normalized = GetMiniMap(frame);
-        using var mask = CreateMiniMapFeatureMask(normalized.Size());
+        using var mask = CreateMiniMapMask(normalized.Size());
         using var transform = MatchMiniMapGround(normalized, mask, LastMiniMapFeaturePosition(), allowRotation: true);
         if (transform is null)
             return null;
 
-        var center = ToMiniMapPosition(transform);
-        var middleRight = MapFeatureMatcher.Project(transform, 212, 106);
-        var right = new UiPoint(
-            _origin.X - middleRight.X / _miniScale - center.X,
-            _origin.Y - middleRight.Y / _miniScale - center.Y);
-        if (!float.IsFinite(center.X) || !float.IsFinite(center.Y) || !double.IsFinite(right.X) || !double.IsFinite(right.Y))
+        // OpenCV 的整数坐标在像素中心，212 像素宽的裁剪区域的几何中心是 105.5。
+        var middle = (normalized.Width - 1) / 2d;
+        var sample = MapFeatureMatcher.Project(transform, middle, middle);
+        var center = new Point2d(_origin.X - sample.X / _miniScale, _origin.Y - sample.Y / _miniScale);
+        var step = new Point2d(-transform.At<double>(0, 0) / _miniScale, -transform.At<double>(1, 0) / _miniScale);
+        if (!double.IsFinite(center.X) || !double.IsFinite(center.Y) || !double.IsFinite(step.X) || !double.IsFinite(step.Y))
             return null;
 
-        _lastPosition = center;
+        // 扩大地形采样范围，并避开玩家箭头和其周围的高亮。
+        using var terrainMask = CreateMiniMapMask(normalized.Size(), outerRadius: 86, innerRadius: 30);
+        try
+        {
+            _templateMatcher ??= new MapTemplateMatcher(_root);
+            center = _templateMatcher.RefineOverlayCenter(normalized, terrainMask, center, step);
+        }
+        catch (OpenCVException)
+        {
+            // 底图无法用于复核时仍可绘制特征匹配得到的位置。
+        }
+        _lastPosition = new Point2f((float)center.X, (float)center.Y);
+        var right = new UiPoint(step.X * normalized.Width / 2, step.Y * normalized.Width / 2);
         var area = new UiRegion(rect.X / (double)frame.Width, rect.Y / (double)frame.Height,
             rect.Width / (double)frame.Width, rect.Height / (double)frame.Height);
         return new MiniMaskViewport(new UiPoint(center.X, center.Y), right, area);
@@ -642,7 +655,36 @@ internal sealed class MapRecognitionStream : IDisposable
         using var noMenu = frame.CvtColor(ColorConversionCodes.GRAY2BGR);
         if (worker.FindMapMask(noMenu, showMiniMap: true).Mini is not null)
             throw new InvalidOperationException("非游戏主界面仍返回标点视口。");
+        worker.CheckMiniMapTerrainRefinement();
         Console.WriteLine("小地图遮罩识别、旋转、比例、裁剪与开关门控校验通过。");
+    }
+
+    /// <summary>用世界坐标已知的野外地形检查亚像素校正、旋转方向和无纹理回退。</summary>
+    private void CheckMiniMapTerrainRefinement()
+    {
+        using var ground = Cv2.ImRead(Path.Combine(_root, "MapBack_2_gray.webp"), ImreadModes.Grayscale);
+        var region = new Rect(3739, 2689, 212, 212);
+        // mapback_info.json 中 MapBack_2 的左上角为 (2318, 5120)，每像素一个世界单位。
+        var expected = new Point2d(2318 - region.X - 105.5, 5120 - region.Y - 105.5);
+        using var patch = new Mat(ground, region);
+        using var rotated = new Mat();
+        Cv2.Rotate(patch, rotated, RotateFlags.Rotate90Clockwise);
+        using var mask = CreateMiniMapMask(patch.Size(), outerRadius: 86, innerRadius: 30);
+        var matcher = _templateMatcher ??= new MapTemplateMatcher(_root);
+        foreach (var (sample, step) in new[] { (patch, new Point2d(-1, 0)), (rotated, new Point2d(0, 1)) })
+        {
+            foreach (var (dx, dy) in new[] { (0.75, -1.25), (-1.3, 0.65) })
+            {
+                var seed = new Point2d(expected.X + dx, expected.Y + dy);
+                var result = matcher.RefineOverlayCenter(sample, mask, seed, step);
+                if (result.DistanceTo(expected) > 0.25)
+                    throw new InvalidOperationException($"小地图地形校正偏离已知位置：期望 {expected}，得到 {result}。");
+            }
+        }
+        using var flat = new Mat(patch.Size(), MatType.CV_8UC1, Scalar.All(96));
+        if (matcher.RefineOverlayCenter(flat, mask, expected, new Point2d(-1, 0)) != expected)
+            throw new InvalidOperationException("小地图无地形纹理时改变了原始定位。");
+        Console.WriteLine("小地图地形亚像素校正和低置信度回退校验通过。");
     }
 
     /// <summary>检查分层地图在坐标转换后能重新定位一次局部切片。</summary>

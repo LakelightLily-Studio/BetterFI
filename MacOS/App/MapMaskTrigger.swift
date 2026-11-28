@@ -56,7 +56,7 @@ final class MapMaskTrigger {
         }
         let now = ContinuousClock.now
         guard now >= nextSampleAt, now - displayedAt < .milliseconds(650) else { return }
-        nextSampleAt = now + .milliseconds(180)
+        nextSampleAt = now + .milliseconds(lastRecognition?.result.mini != nil ? 75 : 180)
         pending = Frame(image: image, surfaceContent: surfaceContent, displayedAt: displayedAt, app: app, windowID: windowID,
                         generation: generation, isCurrent: isCurrent)
         startIfNeeded()
@@ -128,6 +128,8 @@ final class MapMaskTrigger {
             overlay.render(area: area, isMiniMap: false,
                            app: frame.app, windowID: frame.windowID, windowBounds: window, project: map.project)
         } else if model.miniMapEnabled, let mini = recognition.result.mini {
+            // 移动时即使识别正确，延迟太久的结果也会偏离当前位置。
+            guard ContinuousClock.now - frame.displayedAt < .milliseconds(200) else { overlay.hide(); return }
             let area = MapMaskProjection.windowArea(of: mini.area.inContent(recognition.recognizedArea),
                                                    capturedContent: recognition.capturedContent)
             let count = overlay.render(area: area, isMiniMap: true,

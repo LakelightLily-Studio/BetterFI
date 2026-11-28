@@ -14,6 +14,12 @@ internal sealed class MapTemplateMatcher : IDisposable
     private Layer? _cachedLayer;
     private Mat? _cachedExact;
     private Mat? _cachedColor;
+    /// <summary>精定位扫描只保留当前地面底图，并缓存已读图层的尺寸。</summary>
+    private readonly Dictionary<string, Size> _overlaySizes = new();
+    /// <summary>最近一次加载的地面底图及其地图坐标范围。</summary>
+    private Layer? _overlayLayer;
+    /// <summary>当前地面底图的原始灰度像素。</summary>
+    private Mat? _overlayTerrain;
 
     /// <summary>仅索引清单，匹配时按需解码对应图层，控制大地图的内存占用。</summary>
     public MapTemplateMatcher(string directory)
@@ -76,6 +82,100 @@ internal sealed class MapTemplateMatcher : IDisposable
         return null;
     }
 
+    /// <summary>用特征定位给出的缩放和旋转将附近底图采样到截图，复核亚像素平移。</summary>
+    public Point2d RefineOverlayCenter(Mat gray, Mat mask, Point2d center, Point2d step)
+    {
+        const int padding = 4;
+        var half = (gray.Width - 1) / 2d + padding;
+        var span = double.Hypot(step.X, step.Y) * half * Math.Sqrt(2);
+        var layer = OverlayLayer(center, span);
+        if (layer is null || _overlayTerrain is null)
+            return center;
+
+        var scale = layer.Scale;
+        var x = step.X * scale;
+        var y = step.Y * scale;
+        using var warp = Mat.FromArray(new[,]
+        {
+            { -x, y, (layer.Left - center.X) * scale + (x - y) * half },
+            { -y, -x, (layer.Top - center.Y) * scale + (x + y) * half }
+        });
+        using var terrain = new Mat();
+        Cv2.WarpAffine(_overlayTerrain, terrain, warp, new Size(gray.Width + 2 * padding, gray.Height + 2 * padding),
+            InterpolationFlags.Linear | InterpolationFlags.WarpInverseMap);
+        using var templateEdges = TerrainEdges(gray);
+        using var terrainEdges = TerrainEdges(terrain);
+        using var scores = new Mat();
+        Cv2.MatchTemplate(terrainEdges, templateEdges, scores, TemplateMatchModes.CCoeffNormed, mask);
+        Cv2.MinMaxLoc(scores, out _, out var score, out _, out var peak);
+        if (!double.IsFinite(score) || score < 0.70 || peak.X <= 0 || peak.Y <= 0 ||
+            peak.X >= scores.Width - 1 || peak.Y >= scores.Height - 1)
+            return center;
+
+        var dx = peak.X - padding + PeakOffset(scores.At<float>(peak.Y, peak.X - 1), score, scores.At<float>(peak.Y, peak.X + 1));
+        var dy = peak.Y - padding + PeakOffset(scores.At<float>(peak.Y - 1, peak.X), score, scores.At<float>(peak.Y + 1, peak.X));
+        if (!double.IsFinite(dx) || !double.IsFinite(dy) || double.Hypot(dx, dy) > 2)
+            return center;
+
+        return new Point2d(center.X + dx * step.X - dy * step.Y, center.Y + dx * step.Y + dy * step.X);
+    }
+
+    /// <summary>用峰值两侧的分数拟合亚像素坐标。</summary>
+    private static double PeakOffset(double left, double center, double right)
+    {
+        var curvature = left + right - 2 * center;
+        return curvature < -1e-6 ? Math.Clamp((left - right) / (2 * curvature), -0.5, 0.5) : 0;
+    }
+
+    /// <summary>小地图有昼夜调色和滤镜。使用平滑后的地形轮廓比较局部位移。</summary>
+    private static Mat TerrainEdges(Mat gray)
+    {
+        using var smooth = new Mat();
+        Cv2.GaussianBlur(gray, smooth, new Size(0, 0), 1.2);
+        var edges = new Mat();
+        Cv2.Laplacian(smooth, edges, MatType.CV_32F);
+        return edges;
+    }
+
+    /// <summary>选择覆盖当前位置的原版地面底图，分层或缺图时继续沿用特征定位。</summary>
+    private Layer? OverlayLayer(Point2d center, double span)
+    {
+        bool Covers(Layer layer, Size size) =>
+            (layer.Left - center.X - span) * layer.Scale >= 0 &&
+            (layer.Top - center.Y - span) * layer.Scale >= 0 &&
+            (layer.Left - center.X + span) * layer.Scale < size.Width &&
+            (layer.Top - center.Y + span) * layer.Scale < size.Height;
+
+        if (_overlayLayer is { } active && _overlayTerrain is { } terrain)
+        {
+            if (Covers(active, terrain.Size()))
+                return active;
+            _overlayTerrain.Dispose();
+            _overlayTerrain = null;
+            _overlayLayer = null;
+        }
+
+        foreach (var layer in _layers.Where(layer => layer.Floor == 0 &&
+                     layer.LayerId.StartsWith("MapBack", StringComparison.OrdinalIgnoreCase) &&
+                     center.X + span <= layer.Left && center.Y + span <= layer.Top))
+        {
+            if (_overlaySizes.TryGetValue(layer.LayerId, out var size) && !Covers(layer, size))
+                continue;
+            var image = Cv2.ImRead(layer.GrayPath, ImreadModes.Grayscale);
+            _overlaySizes[layer.LayerId] = image.Size();
+            if (image.Empty() || !Covers(layer, image.Size()))
+            {
+                image.Dispose();
+                continue;
+            }
+            _overlayTerrain?.Dispose();
+            _overlayTerrain = image;
+            _overlayLayer = layer;
+            return layer;
+        }
+        return null;
+    }
+
     /// <summary>保留当前分层的灰度图供后续帧复用，及时释放上一张图。</summary>
     private Mat LoadExact(Layer layer, Mat color)
     {
@@ -108,6 +208,7 @@ internal sealed class MapTemplateMatcher : IDisposable
     {
         _cachedExact?.Dispose();
         _cachedColor?.Dispose();
+        _overlayTerrain?.Dispose();
     }
 
     /// <summary>原版地图清单所定义的坐标变换和资源名称。</summary>

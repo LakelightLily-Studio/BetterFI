@@ -33,11 +33,13 @@ final class SkillCooldownTrigger {
     private struct SkillPress {
         let slot: Int
         let time: ContinuousClock.Instant
+        let confirmed: Bool
     }
 
     private struct SkillUse {
         let pressedAt: ContinuousClock.Instant
         let releasedAt: ContinuousClock.Instant
+        let confirmed: Bool
     }
 
     private struct OverlayLayout {
@@ -59,6 +61,28 @@ final class SkillCooldownTrigger {
     private struct Cooldown {
         let deadline: ContinuousClock.Instant
         let estimatedFrom: ContinuousClock.Instant?
+        let sampleTime: ContinuousClock.Instant
+    }
+
+    private struct Frame {
+        let image: CGImage
+        let content: CGRect?
+        let time: ContinuousClock.Instant
+        let repeated: Bool
+        let app: NSRunningApplication
+        let windowID: CGWindowID
+        let isCurrent: @MainActor () -> Bool
+        let onCoOp: @MainActor () -> Void
+    }
+
+    private struct NumberRead {
+        let slot: Int
+        let identity: String?
+        let frames: [NumberFrame]
+        let outgoing: Bool
+        let app: NSRunningApplication
+        let windowID: CGWindowID
+        let isCurrent: @MainActor () -> Bool
     }
 
     private static let hudGrace: Duration = .milliseconds(900)
@@ -67,8 +91,14 @@ final class SkillCooldownTrigger {
     private let overlay: SkillCooldownOverlay
     private let keyIsDown: @MainActor (CGKeyCode) -> Bool
     private let worker = MapRecognitionWorker(scene: .teyvat, method: "SIFT")
+    private let numberWorker = MapRecognitionWorker(scene: .teyvat, method: "SIFT")
     private let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "SkillCooldown")
     private var recognition: Task<Void, Never>?
+    private var pendingFrame: Frame?
+    private var numberRecognition: Task<Void, Never>?
+    private var pendingNumbers: [NumberRead] = []
+    private var lastImmediateRead: ContinuousClock.Instant?
+    private var incomingRead: SlotObservation?
     private var keyPolling: Task<Void, Never>?
     private var generation: UInt64 = 0
     private var nextSample = ContinuousClock.now
@@ -78,7 +108,8 @@ final class SkillCooldownTrigger {
     private var layoutCandidate: Double?
     private var active: ActiveFrame?
     private var switchCandidate: SlotObservation?
-    private var switchRequest: SwitchRequest?
+    private var switchRequests: [SwitchRequest] = []
+    private var lastConfirmed = [ContinuousClock.Instant?](repeating: nil, count: 4)
     private var transitionUntil: ContinuousClock.Instant?
     private var cachedSample: Sample?
     private var team = [String?](repeating: nil, count: 4)
@@ -105,23 +136,41 @@ final class SkillCooldownTrigger {
     func submit(_ windowImage: CGImage, surfaceContent: CGRect?, at displayedAt: ContinuousClock.Instant, repeated: Bool,
                 app: NSRunningApplication, windowID: CGWindowID,
                 isCurrent: @escaping @MainActor () -> Bool, onCoOp: @escaping @MainActor () -> Void) {
+        let frame = Frame(image: windowImage, content: surfaceContent, time: displayedAt, repeated: repeated,
+                          app: app, windowID: windowID, isCurrent: isCurrent, onCoOp: onCoOp)
+        if recognition != nil {
+            pendingFrame = frame
+            return
+        }
+        recognize(frame)
+    }
+
+    private func recognize(_ frame: Frame) {
+        let (windowImage, displayedAt, repeated, isCurrent) = (frame.image, frame.time, frame.repeated, frame.isCurrent)
+        let (app, windowID) = (frame.app, frame.windowID)
         let now = ContinuousClock.now
         expireHUD(at: now)
-        guard recognition == nil, now >= nextSample, now - displayedAt < .milliseconds(300) else { return }
+        guard isCurrent(), now >= nextSample, now - displayedAt < .milliseconds(300) else { return }
         let recentCast = active.flatMap { skillUses[$0.slot] }.map { now - $0.releasedAt < .milliseconds(250) } ?? false
-        nextSample = now + .milliseconds(lastHUD == nil ? 100 : (inTransition(at: now) || recentCast ? 30 : 65))
+        nextSample = now + .milliseconds(lastHUD == nil ? 100 : (inTransition(at: now) || recentCast ? 16 : 48))
         let token = generation
         recognition = Task {
-            defer { recognition = nil }
+            defer {
+                recognition = nil
+                if let pendingFrame {
+                    self.pendingFrame = nil
+                    if !Task.isCancelled { recognize(pendingFrame) }
+                }
+            }
             do {
-                let identify = now >= nextTeamRead && !inTransition(at: now)
+                let identify = now >= nextTeamRead && !inTransition(at: now) && !recentCast && skillPress == nil
                 let sample: Sample
                 let didIdentify: Bool
                 if let cachedSample, cachedSample.source === windowImage, !identify || cachedSample.hud == nil {
                     sample = cachedSample
                     didIdentify = false
                 } else {
-                    let (image, _) = MapCaptureContent.cropWindowSurface(windowImage, reportedContent: surfaceContent)
+                    let (image, _) = MapCaptureContent.cropWindowSurface(windowImage, reportedContent: frame.content)
                     let command: MapRecognitionWorker.Command = identify ? .skillCooldownTeam : .skillCooldownHUD
                     let hud = try await worker.recognize(HUD?.self, command: command, image: image)
                     sample = Sample(source: windowImage, image: image, hud: hud)
@@ -138,7 +187,7 @@ final class SkillCooldownTrigger {
                     } else if let coOpSince, displayedAt - coOpSince >= .milliseconds(250),
                               coOpSource !== windowImage {
                         leaveHUD()
-                        onCoOp()
+                        frame.onCoOp()
                     } else if coOpSince == nil {
                         coOpSince = displayedAt
                         coOpSource = windowImage
@@ -165,37 +214,32 @@ final class SkillCooldownTrigger {
 
                 if let slot = activeSlot {
                     let prior = active
+                    if !repeated { lastConfirmed[slot] = displayedAt }
                     if let prior, prior.slot != slot {
-                        // 槽位判断已完成，先交接状态，等待 OCR 时输入仍会分配给新槽位。
-                        active = ActiveFrame(slot: slot, source: windowImage, number: nil, previousNumber: nil)
                         transitionUntil = .now + .milliseconds(800)
-                        // 切人动画可能先遮住战技数字，再改变出战槽位。
-                        let pressedAt = skillUses[prior.slot]?.pressedAt
-                            ?? (skillPress?.slot == prior.slot ? skillPress?.time : nil)
-                            ?? cooldowns[prior.slot]?.estimatedFrom
-                        for number in [prior.number, prior.previousNumber].compactMap({ $0 })
-                        where displayedAt - number.time < .milliseconds(500) {
-                            if let pressedAt, number.time < pressedAt { continue }
-                            let remaining = try await readCooldown(number)
-                            guard valid(token, at: displayedAt, isCurrent: isCurrent) else { return }
-                            guard let remaining else { continue }
-                            setCooldown(remaining, slot: prior.slot, at: number.time)
-                            break
+                        lastImmediateRead = nil
+                        incomingRead = SlotObservation(slot: slot, time: displayedAt)
+                        let frames = [prior.number, prior.previousNumber].compactMap { $0 }.filter {
+                            displayedAt - $0.time < .milliseconds(500)
                         }
+                        enqueueNumberRead(slot: prior.slot, frames: frames, outgoing: true, context: frame)
                     }
 
-                    let leavingSlot = switchRequest.map {
+                    let leavingSlot = switchRequests.last.map {
                         $0.from == slot && displayedAt >= $0.time && displayedAt - $0.time < .seconds(1)
                     } ?? false
-                    if !leavingSlot, prior?.source !== windowImage || prior?.slot != slot {
+                    if prior?.slot != slot || (!leavingSlot && prior?.source !== windowImage) {
                         let number = numberFrame(in: sample.image, at: displayedAt)
-                        if settings.triggerOnSkillUse, !repeated, let number {
-                            let remaining = try await readCooldown(number)
-                            guard valid(token, at: displayedAt, isCurrent: isCurrent) else { return }
-                            if let remaining { setCooldown(remaining, slot: slot, at: displayedAt) }
-                        }
                         active = ActiveFrame(slot: slot, source: windowImage, number: number,
                                              previousNumber: prior?.slot == slot ? prior?.number : nil)
+                        if !repeated, !leavingSlot, let number {
+                            let readIncoming = takeIncomingRead(slot: slot, at: displayedAt)
+                            if readIncoming || (settings.triggerOnSkillUse && incomingRead == nil &&
+                                (lastImmediateRead.map { displayedAt - $0 >= .milliseconds(90) } ?? true)) {
+                                lastImmediateRead = displayedAt
+                                enqueueNumberRead(slot: slot, frames: [number], outgoing: false, context: frame)
+                            }
+                        }
                     }
                     startSkillKeyPolling(in: app, windowID: windowID)
                 }
@@ -232,6 +276,8 @@ final class SkillCooldownTrigger {
         recognition?.cancel()
         await recognition?.value
         await worker.close()
+        await numberRecognition?.value
+        await numberWorker.close()
     }
 
     private func leaveHUD() {
@@ -240,8 +286,14 @@ final class SkillCooldownTrigger {
         layoutCandidate = nil
         active = nil
         switchCandidate = nil
-        switchRequest = nil
+        switchRequests.removeAll()
+        lastConfirmed = Array(repeating: nil, count: 4)
         transitionUntil = nil
+        pendingFrame = nil
+        pendingNumbers.removeAll()
+        numberRecognition?.cancel()
+        lastImmediateRead = nil
+        incomingRead = nil
         keyPolling?.cancel()
         keyPolling = nil
         skillPress = nil
@@ -314,8 +366,8 @@ final class SkillCooldownTrigger {
     private func confirmedSlot(_ slot: Int?, at time: ContinuousClock.Instant) -> Int? {
         guard let slot, cooldowns.indices.contains(slot) else { return nil }
         if let active, slot != active.slot {
-            let matchesKey = switchRequest.map { $0.from == active.slot && $0.to == slot &&
-                time >= $0.time && time - $0.time < .seconds(1) } ?? false
+            let matchesKey = switchRequests.contains { $0.to == slot &&
+                time >= $0.time && time - $0.time < .seconds(1) }
             let matchesCandidate = switchCandidate.map { $0.slot == slot &&
                 time > $0.time && time - $0.time < .milliseconds(400) } ?? false
             if !matchesKey, !matchesCandidate {
@@ -390,24 +442,40 @@ final class SkillCooldownTrigger {
             skillPress = nil
             return
         }
+        let inputSlot = intendedSlot(at: now)
         if skillChanged {
-            if down, let slot = active?.slot {
-                skillPress = SkillPress(slot: slot, time: now)
+            if down {
+                if let inputSlot {
+                    skillPress = SkillPress(slot: inputSlot, time: now, confirmed: inputSlot == active?.slot)
+                    nextSample = now
+                }
             } else if let press = skillPress {
-                skillUses[press.slot] = SkillUse(pressedAt: press.time, releasedAt: now)
+                skillUses[press.slot] = SkillUse(pressedAt: press.time, releasedAt: now, confirmed: press.confirmed)
                 skillPress = nil
                 nextSample = now
             }
         }
-        if let slot = active?.slot, newPartyKeys.nonzeroBitCount == 1 {
+        if let slot = inputSlot, newPartyKeys.nonzeroBitCount == 1 {
             let target = newPartyKeys.trailingZeroBitCount
             if target != slot {
-                switchRequest = SwitchRequest(from: slot, to: target, time: now)
+                switchRequests.removeAll { now - $0.time >= .seconds(1.2) }
+                if switchRequests.count == 8 { switchRequests.removeFirst() }
+                switchRequests.append(SwitchRequest(from: slot, to: target, time: now))
                 transitionUntil = now + .milliseconds(1250)
                 layoutCandidate = nil
                 nextSample = now
             }
         }
+    }
+
+    /// 角色高亮可能晚于按键。短时间内按输入顺序归属战技，画面持续显示原槽位时回退。
+    private func intendedSlot(at now: ContinuousClock.Instant) -> Int? {
+        guard let slot = active?.slot, let request = switchRequests.last,
+              now - request.time < .milliseconds(500),
+              !(lastConfirmed[slot].map { $0 - request.time >= .milliseconds(240) } ?? false) else {
+            return active?.slot
+        }
+        return request.to
     }
 
     private func numberFrame(in image: CGImage, at time: ContinuousClock.Instant) -> NumberFrame? {
@@ -420,11 +488,63 @@ final class SkillCooldownTrigger {
         return NumberFrame(image: crop, time: time)
     }
 
-    private func readCooldown(_ frame: NumberFrame) async throws -> Double? {
-        try await worker.recognize(Double?.self, command: .skillCooldownNumber, image: frame.image)
+    /// 换入角色可能已经在冷却。等技能栏切换稳定后补读一次，避开上一位角色残留的数字。
+    private func takeIncomingRead(slot: Int, at time: ContinuousClock.Instant) -> Bool {
+        guard let incomingRead, incomingRead.slot == slot, time - incomingRead.time >= .milliseconds(60) else { return false }
+        self.incomingRead = nil
+        return time - incomingRead.time < .milliseconds(350)
+            && (cooldowns[slot] == nil || cooldowns[slot]?.estimatedFrom != nil)
+    }
+
+    private func enqueueNumberRead(slot: Int, frames: [NumberFrame], outgoing: Bool, context: Frame) {
+        guard !frames.isEmpty, outgoing || !pendingNumbers.contains(where: { $0.slot == slot && $0.outgoing }) else { return }
+        pendingNumbers.removeAll { $0.slot == slot }
+        let job = NumberRead(slot: slot, identity: team[slot], frames: frames, outgoing: outgoing,
+                             app: context.app, windowID: context.windowID, isCurrent: context.isCurrent)
+        if outgoing { pendingNumbers.insert(job, at: 0) }
+        else { pendingNumbers.append(job) }
+        startNumberRecognition()
+    }
+
+    /// 数字 OCR 单独排队，读上一位的冷却时仍可确认下一位出战角色。
+    private func startNumberRecognition() {
+        guard numberRecognition == nil, !pendingNumbers.isEmpty else { return }
+        let token = generation
+        numberRecognition = Task {
+            defer {
+                numberRecognition = nil
+                startNumberRecognition()
+            }
+            while !Task.isCancelled, token == generation, !pendingNumbers.isEmpty {
+                let job = pendingNumbers.removeFirst()
+                for number in job.frames where validNumberRead(token, number: number, job: job) {
+                    do {
+                        let remaining = try await numberWorker.recognize(Double?.self, command: .skillCooldownNumber, image: number.image)
+                        guard validNumberRead(token, number: number, job: job), let remaining else { continue }
+                        setCooldown(remaining, slot: job.slot, at: number.time)
+                        render(app: job.app, windowID: job.windowID)
+                        break
+                    } catch {
+                        if !Task.isCancelled {
+                            logger.debug("冷却数字识别失败：\(error.localizedDescription, privacy: .public)")
+                        }
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private func validNumberRead(_ token: UInt64, number: NumberFrame, job: NumberRead) -> Bool {
+        let pressedAt = skillUses[job.slot]?.pressedAt ?? (skillPress?.slot == job.slot ? skillPress?.time : nil)
+            ?? cooldowns[job.slot]?.estimatedFrom
+        return !Task.isCancelled && token == generation && settings.enabled && job.isCurrent()
+            && job.identity == team[job.slot] && number.time >= (pressedAt ?? number.time)
+            && ContinuousClock.now - number.time < .milliseconds(950)
     }
 
     private func setCooldown(_ seconds: Double, slot: Int, at time: ContinuousClock.Instant) {
+        if let previous = cooldowns[slot], time < previous.sampleTime { return }
         let deadline = time + .seconds(seconds)
         let matchesUse = skillUses[slot].map { time >= $0.pressedAt && time - $0.releasedAt < .seconds(1.2) } ?? false
         if let previous = cooldowns[slot], previous.estimatedFrom == nil, previous.deadline > time + .milliseconds(200),
@@ -432,7 +552,7 @@ final class SkillCooldownTrigger {
             // 单帧 OCR 不能把正在正常递减的数字跳到另一个量级。
             return
         }
-        cooldowns[slot] = Cooldown(deadline: deadline, estimatedFrom: nil)
+        cooldowns[slot] = Cooldown(deadline: deadline, estimatedFrom: nil, sampleTime: time)
         if matchesUse { skillUses[slot] = nil }
     }
 
@@ -449,13 +569,16 @@ final class SkillCooldownTrigger {
                 skillUses[slot] = nil
                 continue
             }
-            let requestedSwitch = switchRequest.map {
+            let requestedSwitch = switchRequests.contains {
                 $0.from == slot && use.pressedAt <= $0.time && now - $0.time >= .milliseconds(120)
                     && now - $0.time < .seconds(1)
-            } ?? false
-            guard active?.slot != slot || requestedSwitch || (settings.triggerOnSkillUse && age >= .milliseconds(400)),
+            }
+            let confirmedUse = use.confirmed || (lastConfirmed[slot].map { $0 >= use.pressedAt } ?? false)
+            guard requestedSwitch || (confirmedUse && active?.slot != slot)
+                    || (settings.triggerOnSkillUse && confirmedUse && age >= .milliseconds(400)),
                   let identity = team[slot], let seconds = settings.fallbackSeconds(for: identity) else { continue }
-            cooldowns[slot] = Cooldown(deadline: use.releasedAt + .seconds(seconds), estimatedFrom: use.pressedAt)
+            cooldowns[slot] = Cooldown(deadline: use.releasedAt + .seconds(seconds), estimatedFrom: use.pressedAt,
+                                       sampleTime: use.pressedAt)
             skillUses[slot] = nil
         }
     }

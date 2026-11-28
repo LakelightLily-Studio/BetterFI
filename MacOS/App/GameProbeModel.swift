@@ -601,20 +601,22 @@ final class GameProbeModel {
                     return captureWindowSize.map { $0 == size } ?? true
                 }
 
+                func submitCooldown(_ image: CGImage, surfaceContent: CGRect?, displayedAt: ContinuousClock.Instant,
+                                    repeated: Bool, canConsume: @escaping @MainActor () -> Bool) {
+                    skillCooldown.submit(image, surfaceContent: surfaceContent, at: displayedAt,
+                                         repeated: repeated, app: app, windowID: source.windowID,
+                                         isCurrent: { canConsume() && sourceIsCurrent() }, onCoOp: {
+                        self.setSkillCooldownEnabled(false)
+                        self.presentMessage("检测到联机状态，已关闭冷却提示。")
+                    })
+                }
+
                 func consume(_ image: CGImage, windowImage: CGImage, surfaceContent: CGRect? = nil,
                              capturedAt: ContinuousClock.Instant, at displayedAt: ContinuousClock.Instant, maxAge: Duration,
-                             repeated: Bool, canConsume: @escaping @MainActor () -> Bool) async throws {
+                             canConsume: @escaping @MainActor () -> Bool) async throws {
                     if runMapMask {
                         mapMask.submit(windowImage, surfaceContent: surfaceContent, at: displayedAt, app: app, windowID: source.windowID,
                                        isCurrent: { canConsume() && sourceIsCurrent() })
-                    }
-                    if runSkillCooldown {
-                        skillCooldown.submit(windowImage, surfaceContent: surfaceContent, at: displayedAt,
-                                             repeated: repeated, app: app, windowID: source.windowID,
-                                             isCurrent: { canConsume() && sourceIsCurrent() }, onCoOp: {
-                            self.setSkillCooldownEnabled(false)
-                            self.presentMessage("检测到联机状态，已关闭冷却提示。")
-                        })
                     }
                     if let teleportGame {
                         do {
@@ -664,23 +666,33 @@ final class GameProbeModel {
                     if lastInput != previousInput { lastPickedCapture = capturedAt }
                 }
 
+                func observeCooldown(_ frame: PickFrameStream.Frame, _ canObserve: @escaping @MainActor () -> Bool) {
+                    submitCooldown(frame.windowImage, surfaceContent: frame.surfaceContent, displayedAt: frame.displayedAt,
+                                   repeated: frame.repeated, canConsume: canObserve)
+                }
+
                 do {
                     try await PickFrameStream.run(source: source, isCurrent: isCurrent, sourceIsCurrent: sourceIsCurrent,
-                                                  framesPerSecond: picking ? 60 : (runSkillCooldown ? 30 : 20),
+                                                  framesPerSecond: picking || runSkillCooldown ? 60 : 20,
                                                   maximumSize: CGSize(width: picking ? 3888 : 1920, height: 1080),
-                                                  capturesFullWindow: runMapMask || runSkillCooldown) { frame, canConsume in
+                                                  capturesFullWindow: runMapMask || runSkillCooldown,
+                                                  observe: runSkillCooldown ? observeCooldown : nil) { frame, canConsume in
                         try await consume(frame.image, windowImage: frame.windowImage, surfaceContent: frame.surfaceContent,
                                           capturedAt: frame.capturedAt, at: frame.displayedAt,
                                           maxAge: .milliseconds(runStory || runTeleport ? 200 : 150),
-                                          repeated: frame.repeated, canConsume: canConsume)
+                                          canConsume: canConsume)
                     }
                 } catch is PickFrameStream.Unavailable {
                     let deadline = ContinuousClock.now + .seconds(2)
                     while isCurrent(), sourceIsCurrent(), ContinuousClock.now < deadline {
                         let started = ContinuousClock.now
                         let image = try await PlayCoverGame.capture(source: source)
+                        if runSkillCooldown {
+                            submitCooldown(image, surfaceContent: nil, displayedAt: started, repeated: false,
+                                           canConsume: { isCurrent() && sourceIsCurrent() })
+                        }
                         let previous = lastInput
-                        try await consume(image, windowImage: image, capturedAt: started, at: started, maxAge: .milliseconds(750), repeated: false,
+                        try await consume(image, windowImage: image, capturedAt: started, at: started, maxAge: .milliseconds(750),
                                           canConsume: { isCurrent() && sourceIsCurrent() })
                         let remaining = previous == lastInput ? .milliseconds(triggerInterval) - (ContinuousClock.now - started)
                             : .milliseconds(10)

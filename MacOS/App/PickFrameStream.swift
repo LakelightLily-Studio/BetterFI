@@ -65,8 +65,9 @@ enum PickFrameStream {
     static func run(source: PlayCoverGame.WindowSource, isCurrent: @escaping @MainActor () -> Bool,
                     sourceIsCurrent: @escaping @MainActor () -> Bool = { true }, framesPerSecond: Int32 = 60, maximumSize: CGSize? = nil,
                     capturesFullWindow: Bool = false,
+                    observe: (@MainActor (Frame, @escaping @MainActor () -> Bool) -> Void)? = nil,
                     consume: @MainActor (Frame, @escaping @MainActor () -> Bool) async throws -> Void) async throws {
-        let output = Output()
+        let output = Output(observeFrames: observe != nil)
         let configuration = SCStreamConfiguration()
         let scale = maximumSize.map { min(1, $0.width / source.width, $0.height / source.height) } ?? 1
         configuration.width = Int((source.width * scale).rounded())
@@ -101,6 +102,20 @@ enum PickFrameStream {
             }
             output.finish()
         }
+        // 即时观察者只取最新画面，不必等待拾取、传送等消费者处理上一帧。
+        let observer: Task<Void, Never>?
+        if let observe, let frames = output.observedFrames {
+            observer = Task { @MainActor in
+                for await frame in frames {
+                    guard !Task.isCancelled, isCurrent() else { break }
+                    let canObserve: @MainActor () -> Bool = { isCurrent() && output.canUseFrame(frame.generation) }
+                    if canObserve() { observe(frame, canObserve) }
+                }
+            }
+        } else {
+            observer = nil
+        }
+        defer { observer?.cancel() }
         do {
             for await frame in output.frames {
                 try Task.checkCancellation()
@@ -146,11 +161,19 @@ enum PickFrameStream {
         }
 
         let frames: AsyncStream<Frame>
+        let observedFrames: AsyncStream<Frame>?
         private let continuation: AsyncStream<Frame>.Continuation
+        private let observedContinuation: AsyncStream<Frame>.Continuation?
         private let state = OSAllocatedUnfairLock(initialState: State())
 
-        override init() {
+        init(observeFrames: Bool) {
             (frames, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+            if observeFrames {
+                (observedFrames, observedContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+            } else {
+                observedFrames = nil
+                observedContinuation = nil
+            }
             super.init()
         }
 
@@ -166,8 +189,8 @@ enum PickFrameStream {
         func repeatIdleFrame() {
             state.withLock {
                 guard $0.activity.isIdle, let frame = $0.latest else { return }
-                continuation.yield(Frame(image: frame.image, windowImage: frame.windowImage, surfaceContent: frame.surfaceContent,
-                                         capturedAt: frame.capturedAt, displayedAt: .now, repeated: true, generation: frame.generation))
+                yield(Frame(image: frame.image, windowImage: frame.windowImage, surfaceContent: frame.surfaceContent,
+                            capturedAt: frame.capturedAt, displayedAt: .now, repeated: true, generation: frame.generation))
             }
         }
 
@@ -177,6 +200,12 @@ enum PickFrameStream {
                 $0.latest = nil
             }
             continuation.finish()
+            observedContinuation?.finish()
+        }
+
+        private func yield(_ frame: Frame) {
+            continuation.yield(frame)
+            observedContinuation?.yield(frame)
         }
 
         func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -215,7 +244,7 @@ enum PickFrameStream {
                     let frame = Frame(image: image, windowImage: windowImage, surfaceContent: surfaceContent,
                                       capturedAt: now, displayedAt: displayedAt, repeated: false, generation: $0.activity.generation)
                     $0.latest = frame
-                    continuation.yield(frame)
+                    yield(frame)
                 }
             @unknown default:
                 break

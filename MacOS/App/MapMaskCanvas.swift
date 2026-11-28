@@ -6,12 +6,12 @@ final class MapMaskCanvas: NSView {
     struct Marker {
         let id: Int
         let location: CGPoint
+        let size: CGFloat
         let icon: NSImage?
         let tint: NSColor
     }
 
     var markers: [Marker] = [] { didSet { needsDisplay = true } }
-    var markerSize: CGFloat = 24
     var isMiniMap = false
     var onMarker: ((Int, Bool, CGPoint) -> Void)?
     override var isFlipped: Bool { true }
@@ -21,7 +21,7 @@ final class MapMaskCanvas: NSView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         for marker in markers {
-            let side = markerSize
+            let side = marker.size
             let box = CGRect(x: marker.location.x - side / 2, y: marker.location.y - side / 2, width: side, height: side)
             guard dirtyRect.intersects(box) else { continue }
             let background = NSBezierPath(ovalIn: box)
@@ -41,11 +41,11 @@ final class MapMaskCanvas: NSView {
     }
 
     func marker(at point: CGPoint) -> Marker? {
-        var distance = markerSize / 2 + 3
+        var distance = CGFloat.infinity
         var hit: Marker?
         for marker in markers {
             let next = hypot(marker.location.x - point.x, marker.location.y - point.y)
-            if next < distance {
+            if next <= marker.size / 2 + 3, next < distance {
                 distance = next
                 hit = marker
             }

@@ -192,8 +192,9 @@ internal sealed class MapRecognitionStream : IDisposable
     private Mat? MatchMiniMapGround(Mat gray, Mat mask, Point2f? nearby, bool allowRotation = false)
     {
         _miniFeatures ??= OpenFeatures(big: false);
-        return _miniFeatures.Match(gray, mask, nearby, 0.25, 6, allowRotation)
-            ?? (nearby is null ? null : _miniFeatures.Match(gray, mask, null, 0.25, 6, allowRotation));
+        var projection = allowRotation ? MapFeatureMatcher.Projection.Rotating : MapFeatureMatcher.Projection.Homography;
+        return _miniFeatures.Match(gray, mask, nearby, 0.25, 6, projection)
+            ?? (nearby is null ? null : _miniFeatures.Match(gray, mask, null, 0.25, 6, projection));
     }
 
     /// <summary>将已按小地图中心估计的投影转换为路线坐标。</summary>
@@ -213,7 +214,7 @@ internal sealed class MapRecognitionStream : IDisposable
     }
 
     /// <summary>从已确认的大地图画面定位四边，供路线与遮罩共用。</summary>
-    private object? ProjectMap(Mat frame)
+    private object? ProjectMap(Mat frame, MapFeatureMatcher.Projection projection = MapFeatureMatcher.Projection.Homography)
     {
         using var gray = new Mat();
         Cv2.CvtColor(frame, gray, ColorConversionCodes.BGR2GRAY);
@@ -221,7 +222,7 @@ internal sealed class MapRecognitionStream : IDisposable
         using var query = new Mat();
         Cv2.Resize(gray, query, default, resize, resize, InterpolationFlags.Area);
         var features = _scene == "Teyvat" ? _bigFeatures ??= OpenFeatures(big: true) : _miniFeatures ??= OpenFeatures(big: false);
-        using var transform = features.Match(query, null, null, 0.05, 45);
+        using var transform = features.Match(query, null, null, 0.05, 45, projection);
         if (transform is null)
             return null;
         var centerX = query.Width / 2d;
@@ -280,7 +281,7 @@ internal sealed class MapRecognitionStream : IDisposable
         using var normalized = NormalizeMapMaskFrame(frame);
         using var gray = normalized.CvtColor(ColorConversionCodes.BGR2GRAY);
         if (IsBigMap(gray))
-            return new MapMaskUi(ProjectMap(normalized), null);
+            return new MapMaskUi(ProjectMap(normalized, MapFeatureMatcher.Projection.AxisAligned), null);
         return new MapMaskUi(null, showMiniMap ? FindMiniMapMask(gray) : null);
     }
 

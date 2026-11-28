@@ -36,18 +36,25 @@ final class MapMaskOverlay {
                                  width: windowBounds.width, height: windowBounds.height)
         let drawingArea = CGRect(x: area.minX * windowFrame.width, y: area.minY * windowFrame.height,
                                  width: area.width * windowFrame.width, height: area.height * windowFrame.height)
-        let markerSize: CGFloat = isMiniMap ? 12 : 24
+        let waypointSize: CGFloat = isMiniMap ? 12 : 24
         let palette: [NSColor] = [.systemTeal, .systemOrange, .systemPurple, .systemBlue, .systemGreen, .systemPink]
         var cells = Set<Int>()
         var markers: [MapMaskCanvas.Marker] = []
-        let columns = Int(windowFrame.width / markerSize) + 2
+        let columns = Int(windowFrame.width / waypointSize) + 2
         for point in model.points where !model.hidden.contains(point.id) {
-            guard let location = MapMaskProjection.location(project(point.x, point.y), in: drawingArea,
+            let correction = model.waypointCorrections[point.id]
+            guard let location = MapMaskProjection.location(project(correction?.x ?? point.x, correction?.y ?? point.y), in: drawingArea,
                                                              circle: isMiniMap) else { continue }
-            let cell = Int(location.y / markerSize) * columns + Int(location.x / markerSize)
-            guard cells.insert(cell).inserted else { continue }
+            let waypoint = point.labelId == MapMaskAPI.Point.waypointLabelID
+            if waypoint {
+                let cell = Int(location.y / waypointSize) * columns + Int(location.x / waypointSize)
+                guard cells.insert(cell).inserted else { continue }
+            }
+            // 采集物可能密集分布，保留每个中心，小地图用更小的圆点露出相邻位置。
+            let size: CGFloat = waypoint ? waypointSize : (isMiniMap ? 5 : 12)
+            let icon = waypoint || !isMiniMap ? model.icons[point.labelId] : nil
             let color = palette[abs(point.labelId % palette.count)]
-            markers.append(.init(id: point.id, location: location, icon: model.icons[point.labelId], tint: color))
+            markers.append(.init(id: point.id, location: location, size: size, icon: icon, tint: color))
         }
         guard !markers.isEmpty else { hide(); return 0 }
 
@@ -64,7 +71,6 @@ final class MapMaskOverlay {
         if window.frame != windowFrame { window.setFrame(windowFrame, display: false) }
         targetBounds = windowBounds
         canvas.isMiniMap = isMiniMap
-        canvas.markerSize = markerSize
         canvas.markers = markers
         if !window.isVisible { window.orderFrontRegardless() }
         startMonitor(app: app, windowID: windowID)

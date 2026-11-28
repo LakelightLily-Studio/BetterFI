@@ -55,6 +55,9 @@ actor MapMaskAPI {
     }
 
     struct Point: Decodable, Identifiable, Sendable {
+        // 米游社和 HoYoLAB 共用传送锚点分类编号。
+        static let waypointLabelID = 3
+
         let id: Int
         let labelId: Int
         let xPos: Double
@@ -93,6 +96,12 @@ actor MapMaskAPI {
 
     private var trees: [Dataset: [Label]] = [:]
     private var points: [PointKey: [Point]] = [:]
+    private lazy var teleportCatalog = try? MapTeleportCatalog.load()
+
+    /// 网站锚点允许手工标注。仅用可唯一配对的游戏内置锚点修正绘制位置。
+    func waypointCorrections(for points: [Point]) -> [Int: MapTeleportCatalog.Destination] {
+        teleportCatalog?.waypointCorrections(for: points) ?? [:]
+    }
 
     func labels(for dataset: Dataset) async throws -> [Label] {
         if let cached = trees[dataset] { return cached }

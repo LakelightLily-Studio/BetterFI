@@ -7,6 +7,9 @@ namespace BetterFI.Mac.Recognition;
 /// <summary>按原版的 SIFT 特征定位地图中心，近距离跟踪时只匹配附近的特征块。</summary>
 internal sealed class MapFeatureMatcher : IDisposable
 {
+    /// <summary>遮罩按地图实际的平移、缩放及小地图旋转约束拟合。</summary>
+    public enum Projection { Homography, Rotating, AxisAligned }
+
     private readonly KeyPoint[] _points;
     private readonly Mat _descriptors;
     private readonly SIFT _sift = SIFT.Create();
@@ -54,7 +57,8 @@ internal sealed class MapFeatureMatcher : IDisposable
     }
 
     /// <summary>返回截图像素坐标到地图图像坐标的变换。筛掉不满足地图缩放几何条件的结果。</summary>
-    public Mat? Match(Mat gray, Mat? mask, Point2f? near, double minScale, double maxScale, bool allowRotation = false)
+    public Mat? Match(Mat gray, Mat? mask, Point2f? near, double minScale, double maxScale,
+        Projection projection = Projection.Homography)
     {
         using var query = new Mat();
         using var emptyMask = new Mat();
@@ -80,7 +84,7 @@ internal sealed class MapFeatureMatcher : IDisposable
             for (var i = 0; i < indices.Count; i++)
                 sourceRows[indices[i]].CopyTo(destinationRows[i]);
             using var matcher = new BFMatcher(NormTypes.L2);
-            return Estimate(matcher.KnnMatch(query, descriptors, 2), keypoints, indices, gray.Size(), minScale, maxScale, allowRotation);
+            return Estimate(matcher.KnnMatch(query, descriptors, 2), keypoints, indices, gray.Size(), minScale, maxScale, projection);
         }
 
         if (_globalMatcher is null)
@@ -89,12 +93,12 @@ internal sealed class MapFeatureMatcher : IDisposable
             _globalMatcher.Add([_descriptors]);
             _globalMatcher.Train();
         }
-        return Estimate(_globalMatcher.KnnMatch(query, 2), keypoints, null, gray.Size(), minScale, maxScale, allowRotation);
+        return Estimate(_globalMatcher.KnnMatch(query, 2), keypoints, null, gray.Size(), minScale, maxScale, projection);
     }
 
     /// <summary>以通过距离比检验的特征对估计变换，并验证内点和中心位置。</summary>
     private Mat? Estimate(DMatch[][] matches, KeyPoint[] query, List<int>? indices, Size size,
-        double minScale, double maxScale, bool allowRotation)
+        double minScale, double maxScale, Projection projection)
     {
         var source = new List<Point2d>();
         var target = new List<Point2d>();
@@ -111,23 +115,10 @@ internal sealed class MapFeatureMatcher : IDisposable
         if (source.Count < 7)
             return null;
 
-        using var inliers = new Mat();
-        if (allowRotation)
-        {
-            // 小地图是平面等比变换。拟合旋转与缩放，避免单应变换在圆边缘放大误差。
-            using var sourcePoints = Mat.FromArray(source.Select(point => new Point2f((float)point.X, (float)point.Y)));
-            using var targetPoints = Mat.FromArray(target.Select(point => new Point2f((float)point.X, (float)point.Y)));
-            var affine = Cv2.EstimateAffinePartial2D(sourcePoints, targetPoints, inliers);
-            if (affine is not null && !affine.Empty() && Cv2.CountNonZero(inliers) >= Math.Max(7, source.Count * 0.24))
-            {
-                var scale = double.Hypot(affine.At<double>(0, 0), affine.At<double>(1, 0));
-                if (scale >= minScale && scale <= maxScale)
-                    return affine;
-            }
-            affine?.Dispose();
-            return null;
-        }
+        if (projection != Projection.Homography)
+            return EstimateOverlay(source, target, size, minScale, maxScale, projection);
 
+        using var inliers = new Mat();
         var transform = Cv2.FindHomography(source, target, HomographyMethods.Ransac, 4, inliers);
         if (!transform.Empty() && Cv2.CountNonZero(inliers) >= Math.Max(7, source.Count * 0.24))
         {
@@ -143,6 +134,47 @@ internal sealed class MapFeatureMatcher : IDisposable
         }
         transform.Dispose();
         return null;
+    }
+
+    /// <summary>在截图像素中筛选误差并要求内点覆盖多个方向，避免局部误匹配放大到地图边缘。</summary>
+    private static Mat? EstimateOverlay(List<Point2d> source, List<Point2d> target, Size size,
+        double minScale, double maxScale, Projection projection)
+    {
+        using var sourcePoints = Mat.FromArray(source.Select(point => new Point2f((float)point.X, (float)point.Y)));
+        using var targetPoints = Mat.FromArray(target.Select(point => new Point2f((float)point.X, (float)point.Y)));
+        using var inliers = new Mat();
+        using var inverse = Cv2.EstimateAffinePartial2D(targetPoints, sourcePoints, inliers,
+            ransacReprojThreshold: 1.5);
+        if (inverse is null || inverse.Empty() || Cv2.CountNonZero(inliers) < Math.Max(7, source.Count * 0.24))
+            return null;
+
+        var spread = Enumerable.Range(0, source.Count).Where(i => inliers.At<byte>(i, 0) != 0).ToArray();
+        if (spread.Max(i => source[i].X) - spread.Min(i => source[i].X) < size.Width * 0.15
+            || spread.Max(i => source[i].Y) - spread.Min(i => source[i].Y) < size.Height * 0.15)
+            return null;
+
+        var inverseScale = double.Hypot(inverse.At<double>(0, 0), inverse.At<double>(1, 0));
+        var scale = 1 / inverseScale;
+        if (!double.IsFinite(scale) || scale < minScale || scale > maxScale)
+            return null;
+
+        if (projection == Projection.Rotating)
+        {
+            var transform = new Mat();
+            Cv2.InvertAffineTransform(inverse, transform);
+            return transform;
+        }
+
+        // 大地图平移和缩放时坐标轴保持水平、垂直，消除匹配噪声带来的微小旋转。
+        var angle = Math.Atan2(inverse.At<double>(1, 0), inverse.At<double>(0, 0));
+        if (Math.Abs(angle) > 0.02)
+            return null;
+        var anchor = new Point2d(spread.Average(i => source[i].X), spread.Average(i => source[i].Y));
+        var position = new Point2d(spread.Average(i => target[i].X), spread.Average(i => target[i].Y));
+        var aligned = Cv2.GetRotationMatrix2D(new Point2f(), 0, scale);
+        aligned.Set(0, 2, position.X - anchor.X * scale);
+        aligned.Set(1, 2, position.Y - anchor.Y * scale);
+        return aligned;
     }
 
     /// <summary>将一个截图像素点投影到资源图坐标。</summary>

@@ -66,6 +66,25 @@ struct MapRouteChecks {
         let rect = mini.area.inContent(CGRect(x: 0.1, y: 0, width: 0.8, height: 1))
         precondition(abs(rect.minX - 0.14) < 0.001 && abs(rect.width - 0.08) < 0.001)
         precondition(rect.minY == 0.02 && rect.height == 0.2)
+        let catalog = MapTeleportCatalog(data: [
+            .init(mapName: "Teyvat", description: "", points: [
+                .init(name: "望风角", country: "蒙德", type: "TeleportWaypoint",
+                      position: [2832.875, 0, -1627.452], tranPosition: nil),
+                .init(name: "并列锚点甲", country: "蒙德", type: "TeleportWaypoint",
+                      position: [20, 0, 100], tranPosition: nil),
+                .init(name: "并列锚点乙", country: "蒙德", type: "TeleportWaypoint",
+                      position: [20, 0, 140], tranPosition: nil)
+            ])
+        ])
+        let webPoints = try decoder.decode([MapMaskAPI.Point].self, from: Data("""
+            [
+              {"id":10,"label_id":3,"x_pos":889,"y_pos":-483.5},
+              {"id":11,"label_id":200,"x_pos":889,"y_pos":-483.5},
+              {"id":12,"label_id":3,"x_pos":-869.75,"y_pos":2302}
+            ]
+            """.utf8))
+        let corrected = catalog.waypointCorrections(for: webPoints)
+        precondition(corrected.count == 1 && corrected[10]?.name == "望风角")
         print("地图遮罩网页坐标转换、大地图投影、旋转小地图与留边校验通过。")
     }
 

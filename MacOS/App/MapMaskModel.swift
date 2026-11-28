@@ -6,8 +6,6 @@ import Observation
 @Observable
 final class MapMaskModel {
     private static let prefix = "MapMask."
-    // 米游社和 HoYoLAB 共用传送锚点分类编号。
-    private static let waypointLabelID = 3
     private let api = MapMaskAPI()
     private let defaults = UserDefaults.standard
 
@@ -24,6 +22,7 @@ final class MapMaskModel {
     private(set) var selected = Set<Int>()
     private(set) var hidden = Set<Int>()
     private(set) var points: [MapMaskAPI.Point] = []
+    private(set) var waypointCorrections: [Int: MapTeleportCatalog.Destination] = [:]
     private(set) var labels: [Int: MapMaskAPI.Label] = [:]
     private(set) var icons: [Int: NSImage] = [:]
     private(set) var loading = false
@@ -108,7 +107,11 @@ final class MapMaskModel {
                         pointByID[point.id] = point
                     }
                 }
-                points = pointByID.values.sorted { $0.id < $1.id }
+                let loaded = pointByID.values.sorted { $0.id < $1.id }
+                let corrections = await api.waypointCorrections(for: loaded)
+                try Task.checkCancellation()
+                waypointCorrections = corrections
+                points = loaded
                 labels = labelByID
                 loadIcons(labelByID)
             } catch {
@@ -133,6 +136,7 @@ final class MapMaskModel {
         iconTask?.cancel()
         categories = []
         points = []
+        waypointCorrections = [:]
         labels = [:]
         icons = [:]
         restoreSelection()
@@ -142,7 +146,7 @@ final class MapMaskModel {
     private func key(_ suffix: String) -> String { Self.prefix + dataset.storageKey + "." + suffix }
 
     private func restoreSelection() {
-        selected = Set(defaults.array(forKey: key("Selected")) as? [Int] ?? [Self.waypointLabelID])
+        selected = Set(defaults.array(forKey: key("Selected")) as? [Int] ?? [MapMaskAPI.Point.waypointLabelID])
         hidden = Set(defaults.array(forKey: key("Hidden")) as? [Int] ?? [])
     }
 }

@@ -9,6 +9,7 @@ import ImageIO
 /// 使用合成游戏帧检查管道识别的正确性、取消行为和稳态耗时。
 struct RecognitionBenchmark {
     @MainActor static func main() async throws {
+        checkCaptureActivity()
         checkMusicNotes()
         checkMusicPlayMarker()
         try await checkAlbumTitleBounds()
@@ -305,6 +306,28 @@ struct RecognitionBenchmark {
     }
 
     /// 复现专辑图标贴近顶部时的 OCR 区域，并确认裁剪后仍可识别标题。
+    private static func checkCaptureActivity() {
+        let start = ContinuousClock.now
+        var capture = PickFrameStream.Activity(at: start)
+        capture.receiveIdle()
+        precondition(!capture.isReceiving(at: start + .seconds(1)), "无画面的 idle 不能维持截图流")
+        precondition(capture.receiveFrame(at: start))
+        let generation = capture.generation
+        capture.receiveIdle()
+        let afterIdle = start + .seconds(3)
+        precondition(capture.isReceiving(at: afterIdle) && capture.canUseFrame(generation: generation, at: afterIdle))
+        capture.interrupt(at: afterIdle)
+        precondition(capture.isReceiving(at: afterIdle) && !capture.canUseFrame(generation: generation, at: afterIdle))
+        capture.interrupt(at: afterIdle + .milliseconds(500))
+        precondition(!capture.isReceiving(at: afterIdle + .seconds(1)), "重复空白不能无限续期")
+        precondition(capture.receiveFrame(at: afterIdle + .milliseconds(600)))
+        precondition(capture.canUseFrame(generation: capture.generation, at: afterIdle + .seconds(1)))
+        precondition(!capture.canUseFrame(generation: generation, at: afterIdle + .seconds(1)), "恢复后拒绝中断前的帧")
+        capture.stop()
+        precondition(!capture.receiveFrame(at: afterIdle + .seconds(1)))
+        print("持续取帧静止保活、短暂空白恢复、旧帧失效和停流检查通过")
+    }
+
     private static func checkAlbumTitleBounds() async throws {
         let context = CGContext(data: nil, width: 1000, height: 600, bitsPerComponent: 8, bytesPerRow: 1000,
                                 space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!

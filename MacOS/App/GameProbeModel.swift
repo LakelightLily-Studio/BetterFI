@@ -504,6 +504,7 @@ final class GameProbeModel {
         let storyLogger = Logger(subsystem: "io.bettergi.mac.prototype", category: "AutoStory")
         let teleportLogger = Logger(subsystem: "io.bettergi.mac.prototype", category: "QuickTeleport")
         var lastInput: ContinuousClock.Instant?
+        var lastPickedCapture: ContinuousClock.Instant?
         var storyCaptureIssue: String?
         var teleportIssue: String?
 
@@ -596,20 +597,20 @@ final class GameProbeModel {
 
                 // 这里只在取帧监视和单帧回退时检查，拾取的每帧处理仍走原有热路径。
                 let sourceIsCurrent: @MainActor () -> Bool = {
-                    guard let captureWindowSize else { return true }
-                    return PlayCoverGame.windowSize(source.windowID, processID: app.processIdentifier) == captureWindowSize
+                    guard let size = PlayCoverGame.windowSize(source.windowID, processID: app.processIdentifier) else { return false }
+                    return captureWindowSize.map { $0 == size } ?? true
                 }
 
                 func consume(_ image: CGImage, windowImage: CGImage, surfaceContent: CGRect? = nil,
-                             at displayedAt: ContinuousClock.Instant, maxAge: Duration,
-                             repeated: Bool, canConsume: @MainActor () -> Bool) async throws {
+                             capturedAt: ContinuousClock.Instant, at displayedAt: ContinuousClock.Instant, maxAge: Duration,
+                             repeated: Bool, canConsume: @escaping @MainActor () -> Bool) async throws {
                     if runMapMask {
                         mapMask.submit(windowImage, surfaceContent: surfaceContent, at: displayedAt, app: app, windowID: source.windowID,
-                                       isCurrent: { isCurrent() && sourceIsCurrent() })
+                                       isCurrent: { canConsume() && sourceIsCurrent() })
                     }
                     if runSkillCooldown {
                         skillCooldown.submit(windowImage, at: displayedAt, repeated: repeated, app: app, windowID: source.windowID,
-                                             isCurrent: { isCurrent() && sourceIsCurrent() }, onCoOp: {
+                                             isCurrent: { canConsume() && sourceIsCurrent() }, onCoOp: {
                             self.setSkillCooldownEnabled(false)
                             self.presentMessage("检测到联机状态，已关闭冷却提示。")
                         })
@@ -652,20 +653,23 @@ final class GameProbeModel {
                             return
                         }
                     }
-                    guard isAutoPicking, !repeated else { return }
+                    // 静止样本可补判一次过期或未就绪的识别，但同一个采集样本最多发送一次交互。
+                    guard isAutoPicking, capturedAt != lastPickedCapture else { return }
                     let pickMaxAge = runTeleport && !runStory ? min(maxAge, .milliseconds(150)) : maxAge
+                    let previousInput = lastInput
                     lastInput = try await processAutoPickFrame(image, displayedAt: displayedAt, maxAge: pickMaxAge,
                                                                 lastInput: lastInput, pickKey: pickKey, in: app,
                                                                 isCurrent: { canConsume() && self.isAutoPicking })
+                    if lastInput != previousInput { lastPickedCapture = capturedAt }
                 }
 
                 do {
                     try await PickFrameStream.run(source: source, isCurrent: isCurrent, sourceIsCurrent: sourceIsCurrent,
                                                   framesPerSecond: picking ? 60 : (runSkillCooldown ? 30 : 20),
-                                                  maximumSize: picking ? nil : CGSize(width: 1920, height: 1080),
-                                                  capturesFullWindow: runMapMask || runSkillCooldown,
-                                                  repeatIdleFrames: { runStory || runTeleport || runMapMask || runSkillCooldown }) { frame, canConsume in
-                        try await consume(frame.image, windowImage: frame.windowImage, surfaceContent: frame.surfaceContent, at: frame.displayedAt,
+                                                  maximumSize: CGSize(width: picking ? 3888 : 1920, height: 1080),
+                                                  capturesFullWindow: runMapMask || runSkillCooldown) { frame, canConsume in
+                        try await consume(frame.image, windowImage: frame.windowImage, surfaceContent: frame.surfaceContent,
+                                          capturedAt: frame.capturedAt, at: frame.displayedAt,
                                           maxAge: .milliseconds(runStory || runTeleport ? 200 : 150),
                                           repeated: frame.repeated, canConsume: canConsume)
                     }
@@ -675,7 +679,7 @@ final class GameProbeModel {
                         let started = ContinuousClock.now
                         let image = try await PlayCoverGame.capture(source: source)
                         let previous = lastInput
-                        try await consume(image, windowImage: image, at: started, maxAge: .milliseconds(750), repeated: false,
+                        try await consume(image, windowImage: image, capturedAt: started, at: started, maxAge: .milliseconds(750), repeated: false,
                                           canConsume: { isCurrent() && sourceIsCurrent() })
                         let remaining = previous == lastInput ? .milliseconds(triggerInterval) - (ContinuousClock.now - started)
                             : .milliseconds(10)

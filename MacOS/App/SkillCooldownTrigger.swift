@@ -45,10 +45,27 @@ final class SkillCooldownTrigger {
         let imageSize: CGSize
     }
 
-    private static let hudGrace: Duration = .milliseconds(700)
+    private struct SlotObservation {
+        let slot: Int
+        let time: ContinuousClock.Instant
+    }
+
+    private struct SwitchRequest {
+        let from: Int
+        let to: Int
+        let time: ContinuousClock.Instant
+    }
+
+    private struct Cooldown {
+        let deadline: ContinuousClock.Instant
+        let estimatedFrom: ContinuousClock.Instant?
+    }
+
+    private static let hudGrace: Duration = .milliseconds(900)
+    private static let partyKeys = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4].map { CGKeyCode($0) }
     private let settings: SkillCooldownSettings
     private let overlay: SkillCooldownOverlay
-    private let skillKeyIsDown: @MainActor () -> Bool
+    private let keyIsDown: @MainActor (CGKeyCode) -> Bool
     private let worker = MapRecognitionWorker(scene: .teyvat, method: "SIFT")
     private let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "SkillCooldown")
     private var recognition: Task<Void, Never>?
@@ -60,38 +77,44 @@ final class SkillCooldownTrigger {
     private var layout: OverlayLayout?
     private var layoutCandidate: Double?
     private var active: ActiveFrame?
-    private var switchCandidate: Int?
+    private var switchCandidate: SlotObservation?
+    private var switchRequest: SwitchRequest?
+    private var transitionUntil: ContinuousClock.Instant?
     private var cachedSample: Sample?
     private var team = [String?](repeating: nil, count: 4)
-    private var deadlines = [ContinuousClock.Instant?](repeating: nil, count: 4)
+    private var cooldowns = [Cooldown?](repeating: nil, count: 4)
+    private var teamCandidates = [String?](repeating: nil, count: 4)
     private var teamNeedsValidation = true
-    private var coOpSeen = false
+    private var coOpSince: ContinuousClock.Instant?
+    private var coOpSource: CGImage?
     private var keyWasDown = false
+    private var partyKeysDown = 0
     private var skillPress: SkillPress?
     private var skillUses: [Int: SkillUse] = [:]
     private var lastError: String?
 
     init(settings: SkillCooldownSettings, overlay: SkillCooldownOverlay,
-         skillKeyIsDown: @escaping @MainActor () -> Bool = {
-             CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_ANSI_E))
+         keyIsDown: @escaping @MainActor (CGKeyCode) -> Bool = {
+             CGEventSource.keyState(.hidSystemState, key: $0)
          }) {
         self.settings = settings
         self.overlay = overlay
-        self.skillKeyIsDown = skillKeyIsDown
+        self.keyIsDown = keyIsDown
     }
 
     func submit(_ windowImage: CGImage, surfaceContent: CGRect?, at displayedAt: ContinuousClock.Instant, repeated: Bool,
                 app: NSRunningApplication, windowID: CGWindowID,
                 isCurrent: @escaping @MainActor () -> Bool, onCoOp: @escaping @MainActor () -> Void) {
         let now = ContinuousClock.now
-        if let lastHUD, now - lastHUD >= Self.hudGrace { leaveHUD() }
+        expireHUD(at: now)
         guard recognition == nil, now >= nextSample, now - displayedAt < .milliseconds(300) else { return }
-        nextSample = now + .milliseconds(lastHUD == nil ? 100 : 65)
+        let recentCast = active.flatMap { skillUses[$0.slot] }.map { now - $0.releasedAt < .milliseconds(250) } ?? false
+        nextSample = now + .milliseconds(lastHUD == nil ? 100 : (inTransition(at: now) || recentCast ? 30 : 65))
         let token = generation
         recognition = Task {
             defer { recognition = nil }
             do {
-                let identify = now >= nextTeamRead
+                let identify = now >= nextTeamRead && !inTransition(at: now)
                 let sample: Sample
                 let didIdentify: Bool
                 if let cachedSample, cachedSample.source === windowImage, !identify || cachedSample.hud == nil {
@@ -109,35 +132,47 @@ final class SkillCooldownTrigger {
                 let hud = sample.hud
                 lastError = nil
                 if let hud, hud.coOp {
-                    // 单帧联机误判也会造成闪烁，确认两次后再收起浮层并关闭开关。
-                    if coOpSeen {
+                    // 换人高亮可能误命中联机模板，同一张缓存截图也不算第二次确认。
+                    if inTransition(at: .now) {
+                        clearCoOpObservation()
+                    } else if let coOpSince, displayedAt - coOpSince >= .milliseconds(250),
+                              coOpSource !== windowImage {
                         leaveHUD()
                         onCoOp()
-                    } else {
-                        coOpSeen = true
-                        render(app: app, windowID: windowID)
+                    } else if coOpSince == nil {
+                        coOpSince = displayedAt
+                        coOpSource = windowImage
                     }
                     return
                 }
-                coOpSeen = false
+                clearCoOpObservation()
                 guard let hud else {
                     render(app: app, windowID: windowID)
                     return
                 }
                 lastHUD = .now
-                updateLayout(offsetY: hud.offsetY, imageSize: MapRecognitionWorker.skillFrameSize(sample.image))
-                if didIdentify, let names = hud.team, names.count == 4 {
-                    updateTeam(names)
-                    let delay = names.contains(nil) ? 0.7 : 3.0
-                    nextTeamRead = .now + .seconds(delay)
+                if layout == nil || (hud.activeSlot == active?.slot && !inTransition(at: .now)) {
+                    updateLayout(offsetY: hud.offsetY, imageSize: MapRecognitionWorker.skillFrameSize(sample.image))
+                }
+                let activeSlot = repeated
+                    ? (hud.activeSlot == active?.slot ? hud.activeSlot : nil)
+                    : confirmedSlot(hud.activeSlot, at: displayedAt)
+                if didIdentify, activeSlot != nil, !inTransition(at: .now),
+                   let names = hud.team, names.count == 4 {
+                    let needsFollowUp = updateTeam(names) || names.contains(nil)
+                    nextTeamRead = .now + .seconds(needsFollowUp ? 0.7 : 3.0)
                 }
 
-                if let slot = confirmedSlot(hud.activeSlot) {
+                if let slot = activeSlot {
                     let prior = active
                     if let prior, prior.slot != slot {
+                        // 槽位判断已完成，先交接状态，等待 OCR 时输入仍会分配给新槽位。
+                        active = ActiveFrame(slot: slot, source: windowImage, number: nil, previousNumber: nil)
+                        transitionUntil = .now + .milliseconds(800)
                         // 切人动画可能先遮住战技数字，再改变出战槽位。
                         let pressedAt = skillUses[prior.slot]?.pressedAt
                             ?? (skillPress?.slot == prior.slot ? skillPress?.time : nil)
+                            ?? cooldowns[prior.slot]?.estimatedFrom
                         for number in [prior.number, prior.previousNumber].compactMap({ $0 })
                         where displayedAt - number.time < .milliseconds(500) {
                             if let pressedAt, number.time < pressedAt { continue }
@@ -149,7 +184,10 @@ final class SkillCooldownTrigger {
                         }
                     }
 
-                    if prior?.source !== windowImage || prior?.slot != slot {
+                    let leavingSlot = switchRequest.map {
+                        $0.from == slot && displayedAt >= $0.time && displayedAt - $0.time < .seconds(1)
+                    } ?? false
+                    if !leavingSlot, prior?.source !== windowImage || prior?.slot != slot {
                         let number = numberFrame(in: sample.image, at: displayedAt)
                         if settings.triggerOnSkillUse, !repeated, let number {
                             let remaining = try await readCooldown(number)
@@ -159,13 +197,13 @@ final class SkillCooldownTrigger {
                         active = ActiveFrame(slot: slot, source: windowImage, number: number,
                                              previousNumber: prior?.slot == slot ? prior?.number : nil)
                     }
-                    startSkillKeyPolling(in: app)
+                    startSkillKeyPolling(in: app, windowID: windowID)
                 }
                 applyPendingFallbacks(at: .now)
                 render(app: app, windowID: windowID)
             } catch {
                 guard !Task.isCancelled, token == generation, settings.enabled, isCurrent() else { return }
-                coOpSeen = false
+                clearCoOpObservation()
                 if lastError != error.localizedDescription {
                     lastError = error.localizedDescription
                     logger.error("冷却提示识别失败：\(error.localizedDescription, privacy: .public)")
@@ -182,9 +220,9 @@ final class SkillCooldownTrigger {
         cachedSample = nil
         nextSample = .now
         leaveHUD()
-        coOpSeen = false
+        clearCoOpObservation()
         if discardCooldowns {
-            deadlines = Array(repeating: nil, count: 4)
+            cooldowns = Array(repeating: nil, count: 4)
             team = Array(repeating: nil, count: 4)
         }
     }
@@ -202,12 +240,16 @@ final class SkillCooldownTrigger {
         layoutCandidate = nil
         active = nil
         switchCandidate = nil
+        switchRequest = nil
+        transitionUntil = nil
         keyPolling?.cancel()
         keyPolling = nil
         skillPress = nil
         skillUses.removeAll()
         keyWasDown = false
+        partyKeysDown = 0
         teamNeedsValidation = true
+        teamCandidates = Array(repeating: nil, count: 4)
         nextTeamRead = .now
         overlay.hide()
     }
@@ -216,17 +258,29 @@ final class SkillCooldownTrigger {
         !Task.isCancelled && token == generation && settings.enabled && isCurrent() && .now - time < .milliseconds(650)
     }
 
-    private func updateTeam(_ names: [String?]) {
-        for slot in deadlines.indices {
-            let name = names[slot]
-            guard teamNeedsValidation || name != nil else { continue }
+    private func updateTeam(_ names: [String?]) -> Bool {
+        for slot in cooldowns.indices {
+            guard let name = names[slot] else {
+                if teamNeedsValidation {
+                    cooldowns[slot] = nil
+                    team[slot] = nil
+                }
+                teamCandidates[slot] = nil
+                continue
+            }
             if let previous = team[slot], previous != name {
-                deadlines[slot] = nil
+                guard teamCandidates[slot] == name else {
+                    teamCandidates[slot] = name
+                    continue
+                }
+                cooldowns[slot] = nil
                 skillUses[slot] = nil
             }
             team[slot] = name
+            teamCandidates[slot] = nil
         }
         teamNeedsValidation = false
+        return teamCandidates.contains { $0 != nil }
     }
 
     /// 沿用最近一次确认的位置，持续出现的队伍布局变化才重新定位。
@@ -250,54 +304,109 @@ final class SkillCooldownTrigger {
 
     private func render(app: NSRunningApplication, windowID: CGWindowID) {
         let now = ContinuousClock.now
-        guard let lastHUD, now - lastHUD < Self.hudGrace, let layout,
+        guard let layout, lastHUD != nil,
               let bounds = PlayCoverGame.windowBounds(windowID, processID: app.processIdentifier) else { return }
-        let remaining = deadlines.map { max(0, $0.map { secondsValue($0 - now) } ?? 0) }
+        let remaining = cooldowns.map { max(0, $0.map { secondsValue($0.deadline - now) } ?? 0) }
         overlay.render(remaining: remaining, offsetY: layout.offsetY, imageSize: layout.imageSize, window: bounds)
     }
 
-    /// 切人动画可能在一帧中同时改变编号和技能区，连续两次识别再关联冷却。
-    private func confirmedSlot(_ slot: Int?) -> Int? {
-        guard let slot, deadlines.indices.contains(slot) else {
-            switchCandidate = nil
-            return nil
-        }
-        if let active, slot != active.slot, switchCandidate != slot {
-            switchCandidate = slot
-            return nil
+    /// 编号键与画面一致可确认切换。没有按键线索时，允许两次有效观测之间漏识。
+    private func confirmedSlot(_ slot: Int?, at time: ContinuousClock.Instant) -> Int? {
+        guard let slot, cooldowns.indices.contains(slot) else { return nil }
+        if let active, slot != active.slot {
+            let matchesKey = switchRequest.map { $0.from == active.slot && $0.to == slot &&
+                time >= $0.time && time - $0.time < .seconds(1) } ?? false
+            let matchesCandidate = switchCandidate.map { $0.slot == slot &&
+                time > $0.time && time - $0.time < .milliseconds(400) } ?? false
+            if !matchesKey, !matchesCandidate {
+                switchCandidate = SlotObservation(slot: slot, time: time)
+                layoutCandidate = nil
+                transitionUntil = .now + .milliseconds(800)
+                return nil
+            }
         }
         switchCandidate = nil
         return slot
     }
 
-    /// 独立于取帧和识别轮询按键，保留两帧之间的点按。
-    private func startSkillKeyPolling(in app: NSRunningApplication) {
+    private func inTransition(at now: ContinuousClock.Instant) -> Bool {
+        transitionUntil.map { now < $0 } ?? false
+    }
+
+    private func expireHUD(at now: ContinuousClock.Instant) {
+        guard let lastHUD, !inTransition(at: now), now - lastHUD >= Self.hudGrace else { return }
+        leaveHUD()
+    }
+
+    private func clearCoOpObservation() {
+        coOpSince = nil
+        coOpSource = nil
+    }
+
+    /// 轮询按键并独立刷新计时，识别延迟期间沿用已经确认的布局。
+    private func startSkillKeyPolling(in app: NSRunningApplication, windowID: CGWindowID) {
         guard keyPolling == nil else { return }
-        keyWasDown = skillKeyIsDown()
+        keyWasDown = keyIsDown(CGKeyCode(kVK_ANSI_E))
+        partyKeysDown = partyKeyMask()
         keyPolling = Task { [weak self] in
+            var nextRender = ContinuousClock.now
             while !Task.isCancelled, self != nil {
-                self?.pollSkillKey(in: app)
+                guard let self else { return }
+                let now = ContinuousClock.now
+                self.pollKeys(in: app, at: now)
+                if now >= nextRender {
+                    guard self.settings.enabled, PlayCoverGame.isForeground(app) else {
+                        self.leaveHUD()
+                        return
+                    }
+                    self.expireHUD(at: now)
+                    if Task.isCancelled { return }
+                    self.applyPendingFallbacks(at: now)
+                    self.render(app: app, windowID: windowID)
+                    nextRender = now + .milliseconds(100)
+                }
                 do { try await Task.sleep(for: .milliseconds(10)) }
                 catch { return }
             }
         }
     }
 
-    private func pollSkillKey(in app: NSRunningApplication) {
-        let down = skillKeyIsDown()
-        guard down != keyWasDown else { return }
+    private func partyKeyMask() -> Int {
+        Self.partyKeys.enumerated().reduce(0) { mask, key in
+            keyIsDown(key.element) ? mask | (1 << key.offset) : mask
+        }
+    }
+
+    private func pollKeys(in app: NSRunningApplication, at now: ContinuousClock.Instant) {
+        let down = keyIsDown(CGKeyCode(kVK_ANSI_E))
+        let partyDown = partyKeyMask()
+        let newPartyKeys = partyDown & ~partyKeysDown
+        let skillChanged = down != keyWasDown
         keyWasDown = down
-        guard settings.enabled, let lastHUD, ContinuousClock.now - lastHUD < Self.hudGrace,
+        partyKeysDown = partyDown
+        guard skillChanged || newPartyKeys != 0 else { return }
+        guard settings.enabled, lastHUD != nil,
               PlayCoverGame.isForeground(app) else {
             skillPress = nil
             return
         }
-        let now = ContinuousClock.now
-        if down {
-            if let slot = active?.slot { skillPress = SkillPress(slot: slot, time: now) }
-        } else if let press = skillPress {
-            skillUses[press.slot] = SkillUse(pressedAt: press.time, releasedAt: now)
-            skillPress = nil
+        if skillChanged {
+            if down, let slot = active?.slot {
+                skillPress = SkillPress(slot: slot, time: now)
+            } else if let press = skillPress {
+                skillUses[press.slot] = SkillUse(pressedAt: press.time, releasedAt: now)
+                skillPress = nil
+                nextSample = now
+            }
+        }
+        if let slot = active?.slot, newPartyKeys.nonzeroBitCount == 1 {
+            let target = newPartyKeys.trailingZeroBitCount
+            if target != slot {
+                switchRequest = SwitchRequest(from: slot, to: target, time: now)
+                transitionUntil = now + .milliseconds(1250)
+                layoutCandidate = nil
+                nextSample = now
+            }
         }
     }
 
@@ -318,12 +427,12 @@ final class SkillCooldownTrigger {
     private func setCooldown(_ seconds: Double, slot: Int, at time: ContinuousClock.Instant) {
         let deadline = time + .seconds(seconds)
         let matchesUse = skillUses[slot].map { time >= $0.pressedAt && time - $0.releasedAt < .seconds(1.2) } ?? false
-        if let previous = deadlines[slot], previous > time + .milliseconds(200),
-           abs(secondsValue(previous - deadline)) >= 2, !matchesUse {
+        if let previous = cooldowns[slot], previous.estimatedFrom == nil, previous.deadline > time + .milliseconds(200),
+           abs(secondsValue(previous.deadline - deadline)) >= 2, !matchesUse {
             // 单帧 OCR 不能把正在正常递减的数字跳到另一个量级。
             return
         }
-        deadlines[slot] = deadline
+        cooldowns[slot] = Cooldown(deadline: deadline, estimatedFrom: nil)
         if matchesUse { skillUses[slot] = nil }
     }
 
@@ -333,16 +442,20 @@ final class SkillCooldownTrigger {
     }
 
     private func applyPendingFallbacks(at now: ContinuousClock.Instant) {
-        for slot in deadlines.indices {
+        for slot in cooldowns.indices {
             guard let use = skillUses[slot] else { continue }
             let age = now - use.releasedAt
-            if age >= .seconds(1.2) || deadlines[slot].map({ $0 > use.releasedAt }) == true {
+            if age >= .seconds(1.2) || cooldowns[slot].map({ $0.deadline > use.releasedAt }) == true {
                 skillUses[slot] = nil
                 continue
             }
-            guard active?.slot != slot || (settings.triggerOnSkillUse && age >= .milliseconds(400)),
+            let requestedSwitch = switchRequest.map {
+                $0.from == slot && use.pressedAt <= $0.time && now - $0.time >= .milliseconds(120)
+                    && now - $0.time < .seconds(1)
+            } ?? false
+            guard active?.slot != slot || requestedSwitch || (settings.triggerOnSkillUse && age >= .milliseconds(400)),
                   let identity = team[slot], let seconds = settings.fallbackSeconds(for: identity) else { continue }
-            deadlines[slot] = use.releasedAt + .seconds(seconds)
+            cooldowns[slot] = Cooldown(deadline: use.releasedAt + .seconds(seconds), estimatedFrom: use.pressedAt)
             skillUses[slot] = nil
         }
     }

@@ -66,9 +66,9 @@ final class SkillCooldownSettings {
 
         var initial: String {
             switch self {
-            case .textNormal: "#DA4A23FF"
-            case .textReady: "#5DCC17FF"
-            case .backgroundNormal, .backgroundReady: "#FFFFFFFF"
+            case .textNormal: "#F9F6EEFF"
+            case .textReady: "#B8E6C8FF"
+            case .backgroundNormal, .backgroundReady: "#182027DF"
             }
         }
     }

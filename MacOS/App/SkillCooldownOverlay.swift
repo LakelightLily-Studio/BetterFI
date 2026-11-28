@@ -1,11 +1,52 @@
 import AppKit
 
-/// 在原神窗口上按原版样式绘制四个计时器，并让鼠标事件穿过整个窗口。
+/// 在原神窗口上绘制四个圆角计时器，并让鼠标事件穿过整个窗口。
 @MainActor
 final class SkillCooldownOverlay {
+    final class Badge: NSView {
+        private let label = NSTextField(labelWithString: "")
+
+        init() {
+            super.init(frame: .zero)
+            wantsLayer = true
+            layer?.cornerCurve = .continuous
+            label.alignment = .center
+            label.cell?.usesSingleLineMode = true
+            addSubview(label)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        func update(_ text: String, font: NSFont, foreground: NSColor, background: NSColor,
+                    unit: CGFloat, minimumTextWidth: CGFloat, topLeft: CGPoint, backingScale: CGFloat) {
+            if label.stringValue != text { label.stringValue = text }
+            if label.font != font { label.font = font }
+            if label.textColor != foreground { label.textColor = foreground }
+
+            let textWidth = (text as NSString).size(withAttributes: [.font: font]).width
+            let textHeight = label.intrinsicContentSize.height
+            let horizontalInset = 8 * unit
+            let width = ceil(max(minimumTextWidth, textWidth) + 2 * horizontalInset)
+            let height = ceil(textHeight + 6 * unit)
+            let badgeFrame = CGRect(x: topLeft.x, y: topLeft.y - height, width: width, height: height)
+            let textFrame = CGRect(x: horizontalInset, y: (height - textHeight) / 2,
+                                   width: width - 2 * horizontalInset, height: textHeight)
+            if frame != badgeFrame { frame = badgeFrame }
+            if label.frame != textFrame { label.frame = textFrame }
+
+            let fill = background.cgColor
+            let border = foreground.withAlphaComponent(0.16 * foreground.alphaComponent * background.alphaComponent).cgColor
+            if layer?.backgroundColor != fill { layer?.backgroundColor = fill }
+            if layer?.borderColor != border { layer?.borderColor = border }
+            layer?.borderWidth = 1 / backingScale
+            layer?.cornerRadius = min(9 * unit, height / 2)
+        }
+    }
+
     private let settings: SkillCooldownSettings
     private var panel: NSPanel?
-    private var labels: [NSTextField] = []
+    private var badges: [Badge] = []
 
     init(settings: SkillCooldownSettings) {
         self.settings = settings
@@ -20,26 +61,30 @@ final class SkillCooldownOverlay {
 
         let scale = min(imageSize.width / 1920, 1)
         let pointsPerPixel = window.width / imageSize.width
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 26 * scale * pointsPerPixel * settings[.scale], weight: .regular)
+        let unit = scale * pointsPerPixel * settings[.scale]
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 22 * unit, weight: .semibold)
+        let format = FloatingPointFormatStyle<Double>.number.grouping(.never).precision(.fractionLength(1))
+        let minimumTextWidth = (88.8.formatted(format) as NSString).size(withAttributes: [.font: font]).width
         let x = window.width - (1920 - settings[.x]) * scale * pointsPerPixel
         let normalText = settings.color(.textNormal)
         let normalBackground = settings.color(.backgroundNormal)
         let readyText = settings.color(.textReady)
         let readyBackground = settings.color(.backgroundReady)
-        for (i, label) in labels.enumerated() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (i, badge) in badges.enumerated() {
             let seconds = remaining[i]
-            label.isHidden = settings.hideWhenZero && seconds <= 0
-            guard !label.isHidden else { continue }
+            badge.isHidden = settings.hideWhenZero && seconds <= 0
+            guard !badge.isHidden else { continue }
             let displayed = (seconds * 10).rounded() / 10
             let ready = displayed < 0.8
             let y = (settings[.y] + offsetY + Double(i) * settings[.gap]) * scale / imageSize.height
-            label.stringValue = displayed.formatted(.number.grouping(.never).precision(.fractionLength(1)))
-            label.font = font
-            label.textColor = ready ? readyText : normalText
-            label.backgroundColor = ready ? readyBackground : normalBackground
-            label.sizeToFit()
-            label.setFrameOrigin(CGPoint(x: x, y: frame.height * (1 - y) - label.frame.height))
+            badge.update(displayed.formatted(format), font: font, foreground: ready ? readyText : normalText,
+                         background: ready ? readyBackground : normalBackground, unit: unit,
+                         minimumTextWidth: minimumTextWidth, topLeft: CGPoint(x: x, y: frame.height * (1 - y)),
+                         backingScale: panel.backingScaleFactor)
         }
+        CATransaction.commit()
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
 
@@ -61,11 +106,10 @@ final class SkillCooldownOverlay {
         window.level = .floating
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         let canvas = NSView()
-        labels = (0..<4).map { _ in
-            let label = NSTextField(labelWithString: "")
-            label.drawsBackground = true
-            canvas.addSubview(label)
-            return label
+        badges = (0..<4).map { _ in
+            let badge = Badge()
+            canvas.addSubview(badge)
+            return badge
         }
         window.contentView = canvas
         panel = window

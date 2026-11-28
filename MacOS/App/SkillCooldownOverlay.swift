@@ -4,36 +4,41 @@ import AppKit
 @MainActor
 final class SkillCooldownOverlay {
     final class Badge: NSView {
-        private let label = NSTextField(labelWithString: "")
+        private var textLayout: NSAttributedString?
+        private var textOrigin = CGPoint.zero
 
         init() {
             super.init(frame: .zero)
             wantsLayer = true
             layer?.cornerCurve = .continuous
-            label.alignment = .center
-            label.cell?.usesSingleLineMode = true
-            addSubview(label)
+            setAccessibilityElement(true)
+            setAccessibilityRole(.staticText)
         }
 
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError() }
 
+        override func draw(_ dirtyRect: NSRect) {
+            super.draw(dirtyRect)
+            textLayout?.draw(at: textOrigin)
+        }
+
         func update(_ text: String, font: NSFont, foreground: NSColor, background: NSColor,
                     unit: CGFloat, minimumTextWidth: CGFloat, topLeft: CGPoint, backingScale: CGFloat) {
-            if label.stringValue != text { label.stringValue = text }
-            if label.font != font { label.font = font }
-            if label.textColor != foreground { label.textColor = foreground }
-
-            let textWidth = (text as NSString).size(withAttributes: [.font: font]).width
-            let textHeight = label.intrinsicContentSize.height
-            let horizontalInset = 8 * unit
-            let width = ceil(max(minimumTextWidth, textWidth) + 2 * horizontalInset)
-            let height = ceil(textHeight + 6 * unit)
+            // 测量和绘制使用同一段文字，保留字形周围完整的标签留白。
+            let layout = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: foreground])
+            let textSize = layout.size()
+            let width = ceil(max(minimumTextWidth, textSize.width) + 16 * unit)
+            let height = ceil(textSize.height + 6 * unit)
             let badgeFrame = CGRect(x: topLeft.x, y: topLeft.y - height, width: width, height: height)
-            let textFrame = CGRect(x: horizontalInset, y: (height - textHeight) / 2,
-                                   width: width - 2 * horizontalInset, height: textHeight)
             if frame != badgeFrame { frame = badgeFrame }
-            if label.frame != textFrame { label.frame = textFrame }
+            let origin = CGPoint(x: (width - textSize.width) / 2, y: (height - textSize.height) / 2)
+            if textLayout != layout || textOrigin != origin {
+                if textLayout?.string != text { setAccessibilityValue(text) }
+                textLayout = layout
+                textOrigin = origin
+                needsDisplay = true
+            }
 
             let fill = background.cgColor
             let border = foreground.withAlphaComponent(0.16 * foreground.alphaComponent * background.alphaComponent).cgColor

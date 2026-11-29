@@ -46,15 +46,6 @@ struct BetterFI: App {
             }
         }
 
-        Window("拾取过滤设置", id: PickFilterSettingsView.sceneID) {
-            PickFilterSettingsView(model: model)
-                .toggleStyle(FluentToggleStyle())
-                .font(fluentFont())
-        }
-        .windowResizability(.contentMinSize)
-        .defaultSize(width: 420, height: 480)
-        .commandsRemoved()
-
         WindowGroup("选择捕获窗口", id: CaptureWindowPicker.sceneID, for: CaptureWindowPicker.Purpose.self) { $purpose in
             if let purpose {
                 CaptureWindowPicker(purpose: purpose, model: model) { target in

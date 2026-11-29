@@ -4,22 +4,27 @@ import Foundation
 /// 识别 ScreenCaptureKit 单窗口捕获中的透明留边和内容实际范围。
 enum MapCaptureContent {
     /// 完整窗口捕获可能在缓冲区内缩放并留边，实际窗口仍对应其中的游戏画面。
-    static func cropWindowSurface(_ image: CGImage, reportedContent: CGRect?) -> (image: CGImage, rectangle: CGRect) {
+    static func cropWindowSurface(_ image: CGImage, reportedContent: CGRect?, windowSize: CGSize? = nil)
+        -> (image: CGImage, rectangle: CGRect) {
         let full = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let windowAspect = windowSize.map { $0.width / $0.height } ?? full.width / full.height
+        let relativeAspect = windowAspect / (full.width / full.height)
         let transparent = crop(image)
-        if transparent.image !== image, isWindowSized(transparent.rectangle) { return transparent }
+        if transparent.image !== image, isWindowSized(transparent.rectangle, relativeAspect: relativeAspect) {
+            return transparent
+        }
         if let pixels = reportedContent?.intersection(full), !pixels.isEmpty, pixels != full {
             let relative = normalized(pixels, in: full)
             // 台前调度等场景有时只报告可见片段。留下完整窗口的 HUD 供识别。
-            if isWindowSized(relative), let cropped = image.cropping(to: pixels) {
+            if isWindowSized(relative, relativeAspect: relativeAspect), let cropped = image.cropping(to: pixels) {
                 return (cropped, relative)
             }
         }
         return (image, CGRect(x: 0, y: 0, width: 1, height: 1))
     }
 
-    private static func isWindowSized(_ bounds: CGRect) -> Bool {
-        bounds.width > 0.5 && bounds.height > 0.5 && abs(bounds.width / bounds.height - 1) < 0.02
+    private static func isWindowSized(_ bounds: CGRect, relativeAspect: CGFloat) -> Bool {
+        bounds.width > 0.5 && bounds.height > 0.5 && abs(bounds.width / bounds.height / relativeAspect - 1) < 0.02
     }
 
     private static func normalized(_ pixels: CGRect, in full: CGRect) -> CGRect {

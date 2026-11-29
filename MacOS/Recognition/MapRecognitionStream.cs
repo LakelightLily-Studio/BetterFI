@@ -166,9 +166,9 @@ internal sealed class MapRecognitionStream : IDisposable
     }
 
     /// <summary>使用原版左上角范围截取并归一化小地图。</summary>
-    private static Mat GetMiniMap(Mat frame)
+    private static Mat GetMiniMap(Mat frame, Rect? area = null)
     {
-        using var mini = new Mat(frame, GetMiniMapRect(frame));
+        using var mini = new Mat(frame, area ?? GetMiniMapRect(frame));
         var normalized = new Mat();
         Cv2.Resize(mini, normalized, new Size(212, 212), interpolation: InterpolationFlags.Linear);
         return normalized;
@@ -319,8 +319,9 @@ internal sealed class MapRecognitionStream : IDisposable
         var rect = GetMiniMapRect(frame);
         if (rect.Width < 2 || rect.Right > frame.Width || rect.Bottom > frame.Height)
             return null;
+        rect = MiniMapOverlayBounds.Locate(frame, rect);
 
-        using var normalized = GetMiniMap(frame);
+        using var normalized = GetMiniMap(frame, rect);
         using var mask = CreateMiniMapMask(normalized.Size());
         using var transform = MatchMiniMapGround(normalized, mask, LastMiniMapFeaturePosition(), allowRotation: true);
         if (transform is null)
@@ -697,8 +698,43 @@ internal sealed class MapRecognitionStream : IDisposable
         using var otherPage = frame.CvtColor(ColorConversionCodes.GRAY2BGR);
         if (worker.FindMapMask(otherPage, showMiniMap: true) is not { Mini: null, Status: MapMaskStatus.OtherInterface })
             throw new InvalidOperationException("菜单页未报告退出小地图场景。");
+        worker.CheckMiniMapBounds(patch, icon);
         worker.CheckMiniMapTerrainRefinement();
         Console.WriteLine("小地图遮罩识别、旋转、比例、裁剪与开关门控校验通过。");
+    }
+
+    /// <summary>用偏移并缩小的圆形地形校验定位和绘制使用同一小地图范围。</summary>
+    private void CheckMiniMapBounds(Mat patch, Mat icon)
+    {
+        const int width = 1920;
+        const int height = 1200;
+        const int radius = 88;
+        var center = new Point(190, 143);
+        var area = new Rect(center.X - radius, center.Y - radius, 2 * radius, 2 * radius);
+        using var frame = new Mat(height, width, MatType.CV_8UC1, Scalar.All(42));
+        if (MiniMapOverlayBounds.Locate(frame, GetMiniMapRect(frame)) != GetMiniMapRect(frame))
+            throw new InvalidOperationException("没有圆周证据时未保留原版小地图范围。");
+
+        using var minimap = new Mat(frame, area);
+        using var terrain = new Mat();
+        Cv2.Resize(patch, terrain, area.Size);
+        using var circle = new Mat(area.Size, MatType.CV_8UC1, Scalar.Black);
+        Cv2.Circle(circle, new Point(radius, radius), radius - 1, Scalar.White, -1, LineTypes.AntiAlias);
+        terrain.CopyTo(minimap, circle);
+        Cv2.Circle(frame, center, radius, Scalar.All(238), 2, LineTypes.AntiAlias);
+        using var header = new Mat(frame, new Rect(15, 21, icon.Width, icon.Height));
+        icon.CopyTo(header);
+
+        using var color = frame.CvtColor(ColorConversionCodes.GRAY2BGR);
+        var mini = FindMapMask(color, showMiniMap: true).Mini
+            ?? throw new InvalidOperationException("偏移并缩放后未定位圆形小地图。");
+        var x = (mini.Area.X + mini.Area.Width / 2) * width;
+        var y = (mini.Area.Y + mini.Area.Height / 2) * height;
+        if (double.Hypot(x - center.X, y - center.Y) > 3
+            || Math.Abs(mini.Area.Width * width - area.Width) > 6
+            || double.Hypot(mini.Center.X + 782, mini.Center.Y - 2276.5) > 3)
+            throw new InvalidOperationException($"小地图识别范围与绘制范围不一致：{mini}");
+        Console.WriteLine("小地图真实圆边、缩放和偏移校验通过。");
     }
 
     /// <summary>用世界坐标已知的野外地形检查亚像素校正、旋转方向和无纹理回退。</summary>

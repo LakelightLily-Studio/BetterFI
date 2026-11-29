@@ -13,6 +13,7 @@ final class MapMaskCanvas: NSView {
 
     var markers: [Marker] = [] { didSet { needsDisplay = true } }
     var isMiniMap = false
+    var miniMapArea: CGRect?
     var onMarker: ((Int, Bool, CGPoint) -> Void)?
     override var isFlipped: Bool { true }
 
@@ -20,6 +21,9 @@ final class MapMaskCanvas: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        if let miniMapArea { NSBezierPath(ovalIn: miniMapArea).addClip() }
         for marker in markers {
             let side = marker.size
             let box = CGRect(x: marker.location.x - side / 2, y: marker.location.y - side / 2, width: side, height: side)

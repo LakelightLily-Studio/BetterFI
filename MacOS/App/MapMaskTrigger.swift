@@ -26,6 +26,7 @@ final class MapMaskTrigger {
         let repeated: Bool
         let app: NSRunningApplication
         let windowID: CGWindowID
+        let windowSize: CGSize
         let generation: UInt64
         let isCurrent: @MainActor () -> Bool
     }
@@ -34,6 +35,7 @@ final class MapMaskTrigger {
         let image: CGImage
         let command: MapRecognitionWorker.Command
         let result: Result
+        let surfaceContent: CGRect?
         let recognizedArea: CGRect
         let capturedContent: CGRect
     }
@@ -70,7 +72,7 @@ final class MapMaskTrigger {
     }
 
     func submit(_ image: CGImage, surfaceContent: CGRect?, at displayedAt: ContinuousClock.Instant, repeated: Bool,
-                streamGeneration: UInt64?, app: NSRunningApplication, windowID: CGWindowID,
+                streamGeneration: UInt64?, app: NSRunningApplication, windowID: CGWindowID, windowSize: CGSize,
                 isCurrent: @escaping @MainActor () -> Bool) {
         if self.streamGeneration != streamGeneration {
             reset(captureChanged: true)
@@ -84,7 +86,7 @@ final class MapMaskTrigger {
             nextSampleAt = now + .milliseconds(lastRecognition?.result.mini != nil ? 75 : 180)
         }
         pending = Frame(image: image, surfaceContent: surfaceContent, displayedAt: displayedAt, repeated: repeated,
-                        app: app, windowID: windowID, generation: generation, isCurrent: isCurrent)
+                        app: app, windowID: windowID, windowSize: windowSize, generation: generation, isCurrent: isCurrent)
         startIfNeeded()
     }
 
@@ -155,7 +157,8 @@ final class MapMaskTrigger {
         }
         let command: MapRecognitionWorker.Command = model.miniMapEnabled ? .mapMaskWithMiniMap : .mapMask
         let recognition: Recognition
-        if let cached = lastRecognition, cached.image === frame.image, cached.command == command {
+        if let cached = lastRecognition, cached.image === frame.image, cached.command == command,
+           cached.surfaceContent == frame.surfaceContent {
             recognition = cached
         } else {
             recognition = try await recognize(frame, command: command)
@@ -167,7 +170,8 @@ final class MapMaskTrigger {
             return
         }
         guard !model.points.isEmpty,
-              let window = PlayCoverGame.windowBounds(frame.windowID, processID: frame.app.processIdentifier) else {
+              let window = PlayCoverGame.windowBounds(frame.windowID, processID: frame.app.processIdentifier),
+              window.size == frame.windowSize else {
             overlay.hide()
             return
         }
@@ -213,11 +217,13 @@ final class MapMaskTrigger {
 
     private func recognize(_ frame: Frame, command: MapRecognitionWorker.Command) async throws -> Recognition {
         let fullArea = MapMaskProjection.fullArea
-        let content = MapCaptureContent.cropWindowSurface(frame.image, reportedContent: frame.surfaceContent)
+        let content = MapCaptureContent.cropWindowSurface(frame.image, reportedContent: frame.surfaceContent,
+                                                         windowSize: frame.windowSize)
         var cropped: Recognition?
         if content.image !== frame.image {
             let result = try await worker.recognize(Result.self, command: command, image: content.image)
             let recognition = Recognition(image: frame.image, command: command, result: result,
+                                          surfaceContent: frame.surfaceContent,
                                           recognizedArea: content.rectangle, capturedContent: content.rectangle)
             if result.map != nil || result.mini != nil || frame.generation != generation || !frame.isCurrent() {
                 return recognition
@@ -228,6 +234,7 @@ final class MapMaskTrigger {
         let full = try await worker.recognize(Result.self, command: command, image: frame.image)
         if full.status == .mainHUDNotFound, let cropped { return cropped }
         return Recognition(image: frame.image, command: command, result: full,
+                           surfaceContent: frame.surfaceContent,
                            recognizedArea: fullArea, capturedContent: content.rectangle)
     }
 

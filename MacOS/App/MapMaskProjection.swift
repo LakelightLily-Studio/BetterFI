@@ -48,7 +48,7 @@ enum MapMaskProjection {
     static func location(_ projected: CGPoint?, in drawingArea: CGRect, circle: Bool) -> CGPoint? {
         guard let position = projected,
               (0...1).contains(position.x), (0...1).contains(position.y) else { return nil }
-        if circle, hypot(position.x - 0.5, position.y - 0.5) > 0.47 { return nil }
+        if circle, hypot(position.x - 0.5, position.y - 0.5) > 0.5 { return nil }
         return CGPoint(x: drawingArea.minX + position.x * drawingArea.width,
                        y: drawingArea.minY + position.y * drawingArea.height)
     }

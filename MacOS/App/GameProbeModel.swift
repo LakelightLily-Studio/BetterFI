@@ -709,10 +709,10 @@ final class GameProbeModel {
                             self.presentMessage("检测到联机状态，已关闭冷却提示。")
                         })
                     }
-                    if runMapMask {
+                    if runMapMask, let captureWindowSize {
                         mapMask.submit(image, surfaceContent: surfaceContent, at: displayedAt,
                                        repeated: repeated, streamGeneration: streamGeneration,
-                                       app: app, windowID: source.windowID, isCurrent: isValid)
+                                       app: app, windowID: source.windowID, windowSize: captureWindowSize, isCurrent: isValid)
                     }
                 }
 

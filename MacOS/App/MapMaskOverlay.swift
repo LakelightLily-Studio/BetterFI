@@ -75,6 +75,7 @@ final class MapMaskOverlay {
         targetBounds = windowBounds
         isCurrentCapture = isCurrent
         canvas.isMiniMap = isMiniMap
+        canvas.miniMapArea = isMiniMap ? drawingArea : nil
         canvas.markers = markers
         visibleUntil = .now + .milliseconds(isMiniMap ? (stableFrame ? 400 : 200) : 800)
         if !window.isVisible { window.orderFrontRegardless() }

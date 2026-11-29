@@ -63,6 +63,8 @@ struct MapRouteChecks {
         precondition(mini.project(x: 160, y: -30) == CGPoint(x: 0.75, y: 0.5))
         precondition(mini.project(x: 210, y: 20) == CGPoint(x: 0.5, y: 0.75))
         precondition(MapMaskProjection.location(mini.project(x: 260, y: -80), in: area, circle: true) == nil)
+        precondition(MapMaskProjection.location(CGPoint(x: 0.99, y: 0.5), in: area, circle: true) != nil)
+        precondition(MapMaskProjection.location(CGPoint(x: 0.99, y: 0.6), in: area, circle: true) == nil)
         let rect = mini.area.inContent(CGRect(x: 0.1, y: 0, width: 0.8, height: 1))
         precondition(abs(rect.minX - 0.14) < 0.001 && abs(rect.width - 0.08) < 0.001)
         precondition(rect.minY == 0.02 && rect.height == 0.2)
@@ -124,6 +126,12 @@ struct MapRouteChecks {
         precondition(location.map { hypot($0.x - 1595, $0.y - 331) < 0.01 } == true)
         let clipped = MapCaptureContent.cropWindowSurface(surface, reportedContent: CGRect(x: 0, y: 0, width: 2746, height: 1800))
         precondition(clipped.image === surface, "只有水平裁剪的可见片段不能作为完整窗口")
+        let widescreen = MapCaptureContent.cropWindowSurface(surface,
+                                                            reportedContent: CGRect(x: 0, y: 90, width: 2880, height: 1620),
+                                                            windowSize: CGSize(width: 1440, height: 810))
+        precondition(widescreen.image.width == 2880 && widescreen.image.height == 1620)
+        precondition(MapMaskProjection.windowArea(of: widescreen.rectangle, capturedContent: widescreen.rectangle)
+                     == MapMaskProjection.fullArea)
     }
 
     private static func checkScript(executable: URL) throws {

@@ -1,9 +1,15 @@
 import CoreGraphics
 import Darwin
 import Foundation
+import os
 
 /// 在一次任务内复用识别进程，通过管道传输缩小后的灰度像素。
 actor PickPromptRecognizer {
+    // 等待管道就绪时占用专用队列，避免定时轮询和识别请求之间的 actor 重入。
+    private let queue = DispatchSerialQueue(label: "BetterFI.PickRecognition", qos: .userInitiated)
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+    private static let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "AutoPick")
+
     /// 选窗变化时可能暂时收到小图，调用方可以清除捕获缓存并重试。
     struct UnsupportedFrameSize: LocalizedError {
         let width: Int
@@ -50,8 +56,9 @@ actor PickPromptRecognizer {
     }
 
     func detect(in image: CGImage, pickKey: String = "F", needsName: Bool = false,
-                needsExcludedName: Bool = false, transitionWaitExpired: Bool = false) async throws -> PickPrompt {
+                needsExcludedName: Bool = false, transitionWaitExpired: Bool = false) throws -> PickPrompt {
         try Task.checkCancellation()
+        let started = ContinuousClock.now
         let scale = min(1080 / Double(image.height), 1)
         let width = Int((Double(image.width) * scale).rounded())
         let height = Int((Double(image.height) * scale).rounded())
@@ -61,6 +68,7 @@ actor PickPromptRecognizer {
         }
         do {
             try startIfNeeded(templateName: pickKey)
+            let workerReadyAt = ContinuousClock.now
             // 与识别进程使用相同的搜索区和图标留边，保留右侧 L 图标及名称区域。
             let templateScale = Double(height) / 1080
             let left = Int(Double(width) / 2 + 105 * templateScale)
@@ -89,8 +97,17 @@ actor PickPromptRecognizer {
                 context.interpolationQuality = .medium
                 context.draw(image, in: CGRect(x: -left, y: bottom - height, width: width, height: height))
             }
-            let response = try await exchange(request)
+            let preparedAt = ContinuousClock.now
+            let (response, sentAt) = try exchange(request)
             let prompt = try JSONDecoder().decode(PickPrompt.self, from: response)
+            let finishedAt = ContinuousClock.now
+            if prompt.detected, finishedAt - started >= .milliseconds(25) {
+                let startTime = (workerReadyAt - started) / .milliseconds(1)
+                let prepareTime = (preparedAt - workerReadyAt) / .milliseconds(1)
+                let writeTime = (sentAt - preparedAt) / .milliseconds(1)
+                let responseTime = (finishedAt - sentAt) / .milliseconds(1)
+                Self.logger.debug("\(pickKey, privacy: .public) 识别较慢 · 进程准备 \(Int(startTime)) ms · 灰度转换 \(Int(prepareTime)) ms · 管道写入 \(Int(writeTime)) ms · 等待响应 \(Int(responseTime)) ms · 模板和图标 \(prompt.matchMilliseconds ?? 0) ms · 名称 \(prompt.nameMilliseconds ?? 0) ms")
+            }
             return prompt.scaled(xScale: Double(image.width) / Double(width),
                                  yScale: Double(image.height) / Double(height))
         } catch {
@@ -155,7 +172,7 @@ actor PickPromptRecognizer {
     }
 
     /// 通过同一个工作进程，用原版 Paddle 模型识别已经裁剪好的物品名称。
-    func recognizeName(in image: CGImage, pickKey: String) async throws -> ItemNameResult {
+    func recognizeName(in image: CGImage, pickKey: String) throws -> ItemNameResult {
         try Task.checkCancellation()
         do {
             try startIfNeeded(templateName: pickKey)
@@ -179,7 +196,7 @@ actor PickPromptRecognizer {
                 context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
             }
 
-            let response = try await exchange(request)
+            let (response, _) = try exchange(request)
             return try JSONDecoder().decode(ItemNameResult.self, from: response)
         } catch {
             close()
@@ -187,10 +204,9 @@ actor PickPromptRecognizer {
         }
     }
 
-    /// 与识别进程交换一次请求，复用现有的取消和超时检查。
-    private func exchange(_ request: Data) async throws -> Data {
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(3)
+    /// 管道就绪时立即读写。每次 poll 最多阻塞 20 ms，以便检查取消。
+    private func exchange(_ request: Data) throws -> (Data, sentAt: ContinuousClock.Instant) {
+        let deadline = ContinuousClock.now + .seconds(3)
         guard let input, let output else { throw failure("识别进程未启动。") }
         var sent = 0
         while sent < request.count {
@@ -199,22 +215,36 @@ actor PickPromptRecognizer {
                 Darwin.write(input.fileHandleForWriting.fileDescriptor, buffer.baseAddress!.advanced(by: sent), request.count - sent)
             }
             if count > 0 { sent += count }
-            else if count < 0 && errno != EAGAIN && errno != EINTR { throw failure("识别进程已断开。") }
-            else { try await Task.sleep(for: .microseconds(100)) }
+            else if count == 0 || errno == EAGAIN { try wait(input.fileHandleForWriting.fileDescriptor, for: POLLOUT, until: deadline) }
+            else if errno != EINTR { throw failure("识别进程已断开。") }
         }
 
+        let sentAt = ContinuousClock.now
         var response = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
-        while !response.contains(10) {
+        while response.last != 10 {
             try check(deadline: deadline)
             let count = Darwin.read(output.fileHandleForReading.fileDescriptor, &buffer, buffer.count)
             if count > 0 { response.append(contentsOf: buffer.prefix(count)) }
             else if count == 0 { throw failure("识别进程已退出。") }
-            else if errno != EAGAIN && errno != EINTR { throw failure("读取识别结果失败。") }
-            else { try await Task.sleep(for: .milliseconds(1)) }
+            else if errno == EAGAIN { try wait(output.fileHandleForReading.fileDescriptor, for: POLLIN, until: deadline) }
+            else if errno != EINTR { throw failure("读取识别结果失败。") }
             guard response.count <= 4096 else { throw failure("识别结果格式异常。") }
         }
-        return response
+        return (response, sentAt)
+    }
+
+    private func wait(_ fd: Int32, for event: Int32, until deadline: ContinuousClock.Instant) throws {
+        var descriptor = pollfd(fd: fd, events: Int16(event), revents: 0)
+        while true {
+            try check(deadline: deadline)
+            let ready = poll(&descriptor, 1, 20)
+            if ready > 0 {
+                guard descriptor.revents & descriptor.events != 0 else { throw failure("识别管道已断开。") }
+                return
+            }
+            if ready < 0, errno != EINTR { throw failure("无法等待识别管道。") }
+        }
     }
 
     private func startIfNeeded(templateName: String) throws {

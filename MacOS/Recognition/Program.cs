@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BetterFI.Mac.Recognition;
 using System.Buffers.Binary;
+using System.Diagnostics;
 using BetterGenshinImpact.Core.Recognition.OpenCv.TemplateMatch;
 using OpenCvSharp;
 
@@ -122,10 +123,12 @@ try
                 pixels = new byte[length];
             input.ReadExactly(pixels);
             using var image = Mat.FromPixelData(cropHeight, cropWidth, MatType.CV_8UC1, pixels);
+            var matchStarted = Stopwatch.GetTimestamp();
             var match = cropped
                 ? MatchPromptRegion(image, new Size(width, height), new Point(left, top), 1, 1,
                     streamTemplate, settingsTemplate, chatTemplate, lTemplate, scrollVisible, transitionState)
                 : MatchPrompt(image, streamTemplate, settingsTemplate, chatTemplate);
+            match = match with { MatchMilliseconds = (int)Stopwatch.GetElapsedTime(matchStarted).TotalMilliseconds };
             if (cropped && match.Detected && (match.IsExcludedIcon ? needsExcludedName : needsName)
                 && !match.IsLKeyPresent && (!match.IsTransitioning || transitionWaitExpired) && itemOcr is not null)
             {
@@ -137,8 +140,14 @@ try
                     && textLeft + textWidth <= image.Width && textTop + textHeight <= image.Height)
                 {
                     using var textRegion = new Mat(image, new Rect(textLeft, textTop, textWidth, textHeight));
+                    var nameStarted = Stopwatch.GetTimestamp();
                     var name = itemOcr.ReadGray(textRegion);
-                    match = match with { Text = name?.Text ?? "", Confidence = name?.Score ?? 0 };
+                    match = match with
+                    {
+                        Text = name?.Text ?? "",
+                        Confidence = name?.Score ?? 0,
+                        NameMilliseconds = (int)Stopwatch.GetElapsedTime(nameStarted).TotalMilliseconds
+                    };
                 }
             }
             Console.WriteLine(JsonSerializer.Serialize(match, options));
@@ -469,4 +478,5 @@ internal sealed class PromptTransitionState
 /// <summary>输出可供 macOS 客户端解析的识别结果，坐标使用原截图像素。</summary>
 internal readonly record struct PromptMatch(bool Detected, double Score, int X, int Y,
     int TextX, int TextY, int TextWidth, int TextHeight, bool IsTransitioning, bool IsExcludedIcon,
-    bool IsLKeyPresent, bool RequiresScroll, string Text = "", float Confidence = 0);
+    bool IsLKeyPresent, bool RequiresScroll, string Text = "", float Confidence = 0,
+    int MatchMilliseconds = 0, int NameMilliseconds = 0);

@@ -14,6 +14,8 @@ struct PickPrompt: Decodable, Sendable {
     let requiresScroll: Bool
     let text: String
     let confidence: Float
+    var matchMilliseconds: Int? = nil
+    var nameMilliseconds: Int? = nil
 
     /// 将识别画面中的坐标换算为原始截图像素，供 OCR 裁剪使用。
     func scaled(xScale: Double, yScale: Double) -> Self {

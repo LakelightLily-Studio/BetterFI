@@ -311,24 +311,31 @@ struct RecognitionBenchmark {
         let start = ContinuousClock.now
         var capture = PickFrameStream.Activity(at: start)
         capture.receiveIdle()
-        precondition(!capture.receivedFrame && !capture.isReceiving(at: start + .seconds(1)),
-                     "无画面的 idle 不能被视为截图成功")
+        precondition(!capture.isReceiving(at: start + .seconds(1)), "无画面的 idle 不能维持截图流")
         precondition(capture.receiveFrame(at: start))
         let generation = capture.generation
+        let silent = start + .seconds(1)
+        precondition(capture.shouldKeepRunning(at: silent, movementKeyIsHeld: true)
+                        && !capture.canUseFrame(generation: generation, at: silent),
+                     "无回调时继续等待同一条流，但不能使用过期帧")
         capture.receiveIdle()
         let afterIdle = start + .seconds(3)
         precondition(capture.isReceiving(at: afterIdle) && capture.canUseFrame(generation: generation, at: afterIdle))
         capture.interrupt(at: afterIdle)
         precondition(capture.isReceiving(at: afterIdle) && !capture.canUseFrame(generation: generation, at: afterIdle))
         capture.interrupt(at: afterIdle + .milliseconds(500))
-        precondition(!capture.isReceiving(at: afterIdle + .seconds(1)), "重复空白不能无限续期")
+        let timedOut = afterIdle + .seconds(1)
+        precondition(!capture.shouldKeepRunning(at: timedOut, movementKeyIsHeld: false), "松开方向键后允许重连")
+        precondition(capture.shouldKeepRunning(at: timedOut, movementKeyIsHeld: true)
+                        && !capture.canUseFrame(generation: capture.generation, at: timedOut),
+                     "按住方向键期间避免主动停流，旧帧仍不可用")
         precondition(capture.receiveFrame(at: afterIdle + .milliseconds(600)))
         precondition(capture.canUseFrame(generation: capture.generation, at: afterIdle + .seconds(1)))
         precondition(!capture.canUseFrame(generation: generation, at: afterIdle + .seconds(1)), "恢复后拒绝中断前的帧")
         capture.stop()
-        precondition(capture.receivedFrame && !capture.receiveFrame(at: afterIdle + .seconds(1)),
-                     "停流后仍需保留本轮是否成功收过画面，并拒绝新帧")
-        print("持续取帧静止保活、短暂空白恢复、旧帧失效和停流检查通过")
+        precondition(!capture.receiveFrame(at: timedOut) && !capture.shouldKeepRunning(at: timedOut, movementKeyIsHeld: true),
+                     "已经被系统停止的流必须结束")
+        print("持续取帧静止保活、旧帧失效、方向键延后重连与停流检查通过")
     }
 
     private static func checkAlbumTitleBounds() async throws {

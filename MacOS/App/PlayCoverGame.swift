@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import CoreGraphics
 @preconcurrency import ScreenCaptureKit
 
@@ -61,8 +62,8 @@ enum PlayCoverGame {
         }
 
         /// 复用尺寸与过滤配置捕获原始像素，隐藏鼠标指针与系统窗影。
-        @MainActor func screenshot(configuration override: SCStreamConfiguration? = nil) async throws -> CGImage {
-            try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: override ?? configuration)
+        @MainActor func screenshot() async throws -> CGImage {
+            try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
         }
     }
 
@@ -130,6 +131,13 @@ enum PlayCoverGame {
         !app.isTerminated && NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
     }
 
+    /// 只读物理方向键状态，避免截图会话切换中断用户正在进行的移动。
+    static var movementKeyIsHeld: Bool {
+        [kVK_ANSI_W, kVK_ANSI_A, kVK_ANSI_S, kVK_ANSI_D].contains {
+            CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0))
+        }
+    }
+
     /// 选窗时主动申请屏幕录制权限，与启动截图器使用相同的权限提示。
     static func requireScreenAccess() throws {
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
@@ -167,9 +175,9 @@ enum PlayCoverGame {
     }
 
     /// 复用已解析的窗口过滤器，避免自动拾取每帧重新枚举全系统窗口。
-    static func capture(source: WindowSource, configuration: SCStreamConfiguration? = nil) async throws -> CGImage {
+    static func capture(source: WindowSource) async throws -> CGImage {
         do {
-            return try await source.screenshot(configuration: configuration)
+            return try await source.screenshot()
         } catch let error as SCStreamError where isTransientCaptureError(error) {
             throw CaptureUnavailable()
         }

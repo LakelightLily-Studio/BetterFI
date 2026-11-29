@@ -716,41 +716,29 @@ final class GameProbeModel {
                                    repeated: frame.repeated, canObserve: canObserve)
                 }
 
-                let captureSize = CGSize(width: picking ? 3888 : 1920, height: 1080)
-                let frameRate: Int32 = picking || runSkillCooldown ? 60 : 20
-                let streamConfiguration = PickFrameStream.configuration(for: source, maximumSize: captureSize,
-                    framesPerSecond: frameRate, capturesFullWindow: runMapMask || runSkillCooldown)
-                let screenshotConfiguration = PickFrameStream.configuration(for: source, maximumSize: captureSize,
-                    framesPerSecond: frameRate, capturesFullWindow: false)
-                let firstRetryDelay = Duration.milliseconds(350)
-                var retryDelay = firstRetryDelay
                 while isCurrent(), sourceIsCurrent() {
+                    if PlayCoverGame.movementKeyIsHeld {
+                        try await Task.sleep(for: .milliseconds(75))
+                        continue
+                    }
                     do {
-                        try await PickFrameStream.run(source: source, configuration: streamConfiguration,
-                                                      isCurrent: isCurrent, sourceIsCurrent: sourceIsCurrent,
+                        try await PickFrameStream.run(source: source, isCurrent: isCurrent, sourceIsCurrent: sourceIsCurrent,
+                                                      framesPerSecond: picking || runSkillCooldown ? 60 : 20,
+                                                      maximumSize: CGSize(width: picking ? 3888 : 1920, height: 1080),
+                                                      capturesFullWindow: runMapMask || runSkillCooldown,
                                                       observe: runSkillCooldown || runMapMask ? observeOverlays : nil) { frame, canConsume in
                             try await consume(frame.image, capturedAt: frame.capturedAt, at: frame.displayedAt,
                                               maxAge: .milliseconds(runStory || runTeleport ? 200 : 150),
                                               canConsume: canConsume)
                         }
                         break
-                    } catch let interruption as PickFrameStream.Unavailable {
-                        // 同一窗口短暂断流时保留触发器状态。持续失败时逐步放缓重试。
-                        if interruption.receivedFrame { retryDelay = firstRetryDelay }
-                        let deadline = ContinuousClock.now + retryDelay
-                        retryDelay = min(.seconds(2), retryDelay * 2)
-                        while isCurrent(), sourceIsCurrent(), ContinuousClock.now < deadline {
+                    } catch is PickFrameStream.Unavailable {
+                        // 回退期间保留触发器状态，并给窗口捕获留出稳定的重连间隔。
+                        let deadline = ContinuousClock.now + .seconds(2)
+                        while isCurrent(), sourceIsCurrent(), ContinuousClock.now < deadline,
+                              !PlayCoverGame.movementKeyIsHeld {
                             let started = ContinuousClock.now
-                            let image: CGImage
-                            do {
-                                image = try await PlayCoverGame.capture(source: source, configuration: screenshotConfiguration)
-                            } catch let error as PlayCoverGame.CaptureUnavailable {
-                                // 回退截图也可能撞到短暂空白。连续失败时交给外层重新选窗。
-                                if retryDelay == .seconds(2) { throw error }
-                                let wait = deadline - .now
-                                if wait > .zero { try await Task.sleep(for: wait) }
-                                break
-                            }
+                            let image = try await PlayCoverGame.capture(source: source)
                             let canUseScreenshot: @MainActor () -> Bool = { isCurrent() && sourceIsCurrent() }
                             guard canUseScreenshot() else { break }
                             submitOverlays(image, surfaceContent: nil, displayedAt: started, repeated: false,

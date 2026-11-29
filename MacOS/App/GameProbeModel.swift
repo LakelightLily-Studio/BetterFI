@@ -142,6 +142,7 @@ final class GameProbeModel {
     @ObservationIgnored private var cachedNameFilter: PickNameFilter?
     /// 当前连续过渡的起始时间，限制动态背景造成的长时间暂停。
     @ObservationIgnored private var pickTransitionSince: ContinuousClock.Instant?
+    @ObservationIgnored private var pickNameFallback = PickFrameRunner.NameFallback()
     /// 列表没有提示但出现滚动图标时的节流时间。
     @ObservationIgnored private var lastPickScroll: ContinuousClock.Instant?
     private let recognizer = PickPromptRecognizer()
@@ -253,6 +254,7 @@ final class GameProbeModel {
         mapMaskOverlay.hide()
         autoPickRestorePending = false
         pickTransitionSince = nil
+        pickNameFallback = .init()
         lastPickScroll = nil
         maps.stopRecording()
         updateStoryAudio()
@@ -275,6 +277,7 @@ final class GameProbeModel {
             autoPickRestorePending = false
             isAutoPicking = false
             pickTransitionSince = nil
+            pickNameFallback = .init()
             lastPickScroll = nil
             if !hasRealtimeTriggers { realtimeTask?.cancel() }
             return
@@ -560,6 +563,7 @@ final class GameProbeModel {
                              skillCooldown: SkillCooldownTrigger, autoEat: AutoEatTrigger) async throws {
         let storyLogger = Logger(subsystem: "io.bettergi.mac.prototype", category: "AutoStory")
         pickTransitionSince = nil
+        pickNameFallback = .init()
         lastPickScroll = nil
         let teleportLogger = Logger(subsystem: "io.bettergi.mac.prototype", category: "QuickTeleport")
         var lastInput: ContinuousClock.Instant?
@@ -739,11 +743,15 @@ final class GameProbeModel {
                                                                    pickKey: pickKey, isCurrent: canPick)
                         if try await storyOwnsFrame() {
                             _ = try? await earlyPick
+                            pickNameFallback = .init()
                             return
                         }
                         prepared = try await earlyPick
                     } else {
-                        if runStory, try await storyOwnsFrame() { return }
+                        if runStory, try await storyOwnsFrame() {
+                            pickNameFallback = .init()
+                            return
+                        }
                         prepared = shouldReadPick ? try await prepareAutoPickFrame(image, pixels: pixels, displayedAt: displayedAt,
                             maxAge: pickMaxAge, lastInput: previousInput, pickKey: pickKey, isCurrent: canPick) : nil
                     }
@@ -865,6 +873,7 @@ final class GameProbeModel {
             pickTransitionSince = nil
         }
         guard match.detected else {
+            pickNameFallback = .init()
             if match.requiresScroll, canScrollPickList() {
                 lastPickScroll = .now
                 do {
@@ -881,13 +890,24 @@ final class GameProbeModel {
         }
 
         if match.isLKeyPresent {
+            pickNameFallback = .init()
             status = "检测到 L 键提示，跳过本次交互。"
             return lastInput
         }
 
         if match.isTransitioning && !PickFrameRunner.transitionWaitExpired(transitionAge) {
+            pickNameFallback = .init()
             status = "拾取列表正在变化，等待下一帧。"
             return lastInput
+        }
+
+        if match.text.isEmpty, nameFilter.decisionWithoutName(isExcludedIcon: match.isExcludedIcon) == nil {
+            guard pickNameFallback.shouldRecognize(match, at: displayedAt) else {
+                status = "等待物品名称画面。"
+                return lastInput
+            }
+        } else {
+            pickNameFallback = .init()
         }
 
         let decision = try await evaluatePick(match: match, in: image, pickKey: pickKey,
@@ -909,6 +929,7 @@ final class GameProbeModel {
             }
             if sent {
                 pickTransitionSince = nil
+                pickNameFallback = .init()
                 interactionCount += 1
                 status = "自动拾取运行中，已发送 \(interactionCount) 次交互。"
                 return .now

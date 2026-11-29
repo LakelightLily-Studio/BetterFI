@@ -19,6 +19,25 @@ struct RecognitionBenchmark {
         let ready = PickPrompt(detected: true, score: 1, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1,
                                isTransitioning: false, isExcludedIcon: false, isLKeyPresent: false, requiresScroll: false,
                                text: "", confidence: 0)
+        let noNameStart = ContinuousClock.now
+        var fadingName = ready
+        fadingName.nameHasVisibleText = false
+        var visibleName = ready
+        visibleName.nameHasVisibleText = true
+        var nameFallback = PickFrameRunner.NameFallback()
+        guard !nameFallback.shouldRecognize(fadingName, at: noNameStart),
+              !nameFallback.shouldRecognize(fadingName, at: noNameStart + .milliseconds(49)),
+              nameFallback.shouldRecognize(fadingName, at: noNameStart + .milliseconds(50)),
+              !nameFallback.shouldRecognize(fadingName, at: noNameStart + .milliseconds(129)),
+              nameFallback.shouldRecognize(fadingName, at: noNameStart + .milliseconds(130)) else {
+            fatalError("空名称引导帧未让给后续画面，或持续出现的提示失去后备识别")
+        }
+        nameFallback = .init()
+        guard !nameFallback.shouldRecognize(fadingName, at: noNameStart),
+              nameFallback.shouldRecognize(visibleName, at: noNameStart + .milliseconds(8)) else {
+            fatalError("名称在下一帧出现后应立即允许后备识别")
+        }
+        print("空名称淡入复查、可见名称立即回退及后备识别节流检查通过")
         let sent = try await PickFrameRunner.run(prompt: ready, isForeground: { true }) {
             presses += 1
         }
@@ -313,11 +332,15 @@ struct RecognitionBenchmark {
             nameContext.textPosition = CGPoint(x: 1210, y: 653)
             CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: item, attributes: attributes)), nameContext)
             let match = try await recognizer.detect(in: nameContext.makeImage()!, needsName: true)
-            guard match.text == item, match.nameEngine == expectedEngine else {
+            guard match.text == item, match.nameEngine == expectedEngine, match.nameHasVisibleText == true else {
                 fatalError("名称专用模型或 Paddle 回退异常：\(item) · \(match)")
             }
         }
         print("Yap 高置信已知名称和低置信文本回退 Paddle 检查通过")
+        let blankName = try await recognizer.detect(in: image, needsName: true)
+        guard blankName.detected, blankName.text.isEmpty, blankName.nameHasVisibleText == false else {
+            fatalError("只出现拾取键时，名称区应报告尚无明显文字")
+        }
 
         var brightBackground = pixels
         for row in 398..<405 {

@@ -66,41 +66,41 @@ internal sealed class PickItemOcr(string directory) : IDisposable
     }
 
     /// <summary>识别已经裁剪好的灰度名称区域，并在相同像素时复用结果。</summary>
-    public (OcrRecognizerResult? Name, string Engine) ReadGray(Mat image)
+    public (OcrRecognizerResult? Name, string Engine, bool? HasVisibleText) ReadGray(Mat image)
     {
         var yap = _yap.IsCompletedSuccessfully ? _yap.Result : null;
         if (yap is null && (!_model.IsCompletedSuccessfully || _model.Result is null))
-            return (null, "");
+            return (null, "", null);
 
         try
         {
             var bounds = TextRectExtractor.GetTextBoundingRect(image);
             if (bounds.X >= 20 || bounds.Width <= 5 || bounds.Height <= 5)
-                return (null, "");
+                return (null, "", false);
 
             using var line = new Mat(image, new Rect(0, 0,
                 Math.Min(bounds.Right + 5, image.Width), image.Height));
             var cachedInput = _lastEngine == "Yap" ? image : line;
             var pixels = CopyPixels(cachedInput);
             if (_lastWidth == cachedInput.Width && _lastPixels is not null && pixels.AsSpan().SequenceEqual(_lastPixels))
-                return (_lastResult, _lastEngine);
+                return (_lastResult, _lastEngine, true);
 
             var quick = TryYap(yap, image);
             var result = quick ?? RecognizeLine(line);
             if (result is null)
-                return (null, "");
+                return (null, "", true);
 
             var actualInput = quick is null ? line : image;
             _lastResult = result;
             _lastWidth = actualInput.Width;
             _lastPixels = ReferenceEquals(cachedInput, actualInput) ? pixels : CopyPixels(actualInput);
             _lastEngine = quick is null ? "Paddle" : "Yap";
-            return (_lastResult, _lastEngine);
+            return (_lastResult, _lastEngine, true);
         }
         catch (Exception error) when (error is OnnxRuntimeException or OpenCVException)
         {
             Console.Error.WriteLine(error.Message);
-            return (null, "");
+            return (null, "", null);
         }
     }
 

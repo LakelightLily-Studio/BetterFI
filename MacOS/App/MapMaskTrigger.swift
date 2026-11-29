@@ -12,6 +12,7 @@ final class MapMaskTrigger {
             case mainHUDNotFound = "MainHudNotFound"
             case terrainNotFound = "TerrainNotFound"
             case located = "Located"
+            case tracked = "Tracked"
         }
 
         let map: MapScreenBounds?
@@ -63,6 +64,7 @@ final class MapMaskTrigger {
     private var lastRecognition: Recognition?
     private var lastMiniMapStatus: MiniMapStatus?
     private var lastMiniMapFixAt: ContinuousClock.Instant?
+    private var reportedTerrainTracking = false
     private var preparedMiniMap = false
     private var streamGeneration: UInt64?
     private var latestImage: CGImage?
@@ -107,6 +109,7 @@ final class MapMaskTrigger {
         lastRecognition = nil
         lastMiniMapStatus = nil
         lastMiniMapFixAt = nil
+        reportedTerrainTracking = false
         nextSampleAt = .now
     }
 
@@ -204,6 +207,10 @@ final class MapMaskTrigger {
             }
             lastMiniMapFixAt = now
             nextSampleAt = min(nextSampleAt, now + .milliseconds(75))
+            if recognition.result.status == .tracked, !reportedTerrainTracking {
+                reportedTerrainTracking = true
+                logger.notice("小地图特征短暂漏识，已由当前帧地形复核恢复。")
+            }
             let area = MapMaskProjection.windowArea(of: mini.area.inContent(gameArea),
                                                    capturedContent: recognition.capturedContent)
             let count = overlay.render(area: area, isMiniMap: true,

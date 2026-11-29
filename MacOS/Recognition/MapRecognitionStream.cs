@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using BetterGenshinImpact.Core.Recognition.OpenCv.TemplateMatch;
@@ -34,6 +35,12 @@ internal sealed class MapRecognitionStream : IDisposable
     /// <summary>队伍和战技识别只在冷却提示进程首次收到对应命令时初始化。</summary>
     private SkillCooldownVision? _skillCooldown;
     private Point2f? _lastPosition;
+    /// <summary>最近一次可信的遮罩位置和投影，仅用于同一画面范围内的地形跟踪。</summary>
+    private MiniMapPose? _lastMiniMapPose;
+    /// <summary>仅保留最近一次 SIFT 定位的实机画面，短时匹配时不累积漂移。</summary>
+    private (MiniMapPose Pose, Mat Gray)? _miniMapReference;
+    /// <summary>上次全图搜索完成的时刻，避免连续搜索拖住后续实时帧。</summary>
+    private long? _lastMiniMapGlobalSearch;
 
     private MapRecognitionStream(string root, string uiDirectory, string scene, string method)
     {
@@ -198,12 +205,12 @@ internal sealed class MapRecognitionStream : IDisposable
         : null;
 
     /// <summary>优先匹配附近的特征，失败时搜索整张底图。</summary>
-    private Mat? MatchMiniMapGround(Mat gray, Mat mask, Point2f? nearby, bool allowRotation = false)
+    private Mat? MatchMiniMapGround(Mat gray, Mat mask, Point2f? nearby, bool allowRotation = false, bool searchGlobalAfterMiss = true)
     {
         _miniFeatures ??= OpenFeatures(big: false);
         var projection = allowRotation ? MapFeatureMatcher.Projection.Rotating : MapFeatureMatcher.Projection.Homography;
         return _miniFeatures.Match(gray, mask, nearby, 0.25, 6, projection)
-            ?? (nearby is null ? null : _miniFeatures.Match(gray, mask, null, 0.25, 6, projection));
+            ?? (nearby is null || !searchGlobalAfterMiss ? null : _miniFeatures.Match(gray, mask, null, 0.25, 6, projection));
     }
 
     /// <summary>将已按小地图中心估计的投影转换为路线坐标。</summary>
@@ -304,9 +311,15 @@ internal sealed class MapRecognitionStream : IDisposable
     private MapMaskUi FindMapMaskInGame(Mat frame, Mat gray, bool showMiniMap)
     {
         if (IsBigMap(gray))
+        {
+            ResetMiniMapTracking();
             return new MapMaskUi(ProjectMap(frame, MapFeatureMatcher.Projection.AxisAligned), null, MapMaskStatus.BigMap);
+        }
         if (!showMiniMap)
+        {
+            ResetMiniMapTracking();
             return new MapMaskUi(null, null, MapMaskStatus.Disabled);
+        }
 
         var scale = gray.Width / 1920d;
         var mainHud = FindIcon(gray, "paimon_menu", 0, 0, 145 * scale, 130 * scale, scale, 0.82, false)
@@ -314,11 +327,24 @@ internal sealed class MapRecognitionStream : IDisposable
         if (mainHud is null)
         {
             var pageClose = FindIcon(gray, "page_close_white", gray.Width - 130 * scale, 0, 130 * scale, 110 * scale, scale, 0.85, false);
+            if (pageClose is not null)
+                ResetMiniMapTracking();
             return new MapMaskUi(null, null, pageClose is null ? MapMaskStatus.MainHudNotFound : MapMaskStatus.OtherInterface);
         }
 
         var mini = FindMiniMapMask(gray);
-        return new MapMaskUi(null, mini, mini is null ? MapMaskStatus.TerrainNotFound : MapMaskStatus.Located);
+        var status = mini is null ? MapMaskStatus.TerrainNotFound
+            : mini.Tracked ? MapMaskStatus.Tracked : MapMaskStatus.Located;
+        return new MapMaskUi(null, mini, status);
+    }
+
+    /// <summary>离开主界面后，旧帧的朝向和比例不再用于跟踪。</summary>
+    private void ResetMiniMapTracking()
+    {
+        _lastMiniMapPose = null;
+        _lastMiniMapGlobalSearch = null;
+        _miniMapReference?.Gray.Dispose();
+        _miniMapReference = null;
     }
 
     /// <summary>在不占用任何实时画面的情况下准备小地图首次定位所需的索引。</summary>
@@ -337,10 +363,32 @@ internal sealed class MapRecognitionStream : IDisposable
 
         using var normalized = GetMiniMap(frame, rect);
         using var mask = CreateMiniMapMask(normalized.Size());
-        using var transform = MatchMiniMapGround(normalized, mask, LastMiniMapFeaturePosition(), allowRotation: true);
-        if (transform is null)
+        // 尝试附近地形，再决定是否让全图搜索占用识别进程。
+        var nearby = LastMiniMapFeaturePosition();
+        using var local = nearby is { } hint
+            ? MatchMiniMapGround(normalized, mask, hint, allowRotation: true, searchGlobalAfterMiss: false)
+            : null;
+        using var terrainMask = CreateMiniMapMask(normalized.Size(), outerRadius: 86, innerRadius: 30);
+        var frameSize = frame.Size();
+        if (local is not null && ReadMiniMapPose(local, normalized, terrainMask, rect, frameSize) is { } located)
+            return StoreMiniMapViewport(located, normalized);
+
+        if (TrackMiniMapPose(normalized, terrainMask, rect, frameSize) is { } tracked)
+            return StoreMiniMapViewport(tracked);
+
+        if ((_lastMiniMapPose is { } recent && Stopwatch.GetElapsedTime(recent.VerifiedAt).TotalMilliseconds < 400)
+            || (_lastMiniMapGlobalSearch is { } lastSearch && Stopwatch.GetElapsedTime(lastSearch).TotalMilliseconds < 450))
             return null;
 
+        using var global = MatchMiniMapGround(normalized, mask, null, allowRotation: true);
+        var found = global is null ? null : ReadMiniMapPose(global, normalized, terrainMask, rect, frameSize);
+        _lastMiniMapGlobalSearch = Stopwatch.GetTimestamp();
+        return found is { } pose ? StoreMiniMapViewport(pose, normalized) : null;
+    }
+
+    /// <summary>从 SIFT 变换读出世界坐标并尝试亚像素校正。</summary>
+    private MiniMapPose? ReadMiniMapPose(Mat transform, Mat normalized, Mat terrainMask, Rect rect, Size frameSize)
+    {
         // OpenCV 的整数坐标在像素中心，212 像素宽的裁剪区域的几何中心是 105.5。
         var middle = (normalized.Width - 1) / 2d;
         var sample = MapFeatureMatcher.Project(transform, middle, middle);
@@ -349,8 +397,6 @@ internal sealed class MapRecognitionStream : IDisposable
         if (!double.IsFinite(center.X) || !double.IsFinite(center.Y) || !double.IsFinite(step.X) || !double.IsFinite(step.Y))
             return null;
 
-        // 扩大地形采样范围，并避开玩家箭头和其周围的高亮。
-        using var terrainMask = CreateMiniMapMask(normalized.Size(), outerRadius: 86, innerRadius: 30);
         try
         {
             _templateMatcher ??= new MapTemplateMatcher(_root);
@@ -360,11 +406,61 @@ internal sealed class MapRecognitionStream : IDisposable
         {
             // 底图无法用于复核时仍可绘制特征匹配得到的位置。
         }
-        _lastPosition = new Point2f((float)center.X, (float)center.Y);
-        var right = new UiPoint(step.X * normalized.Width / 2, step.Y * normalized.Width / 2);
-        var area = new UiRegion(rect.X / (double)frame.Width, rect.Y / (double)frame.Height,
-            rect.Width / (double)frame.Width, rect.Height / (double)frame.Height);
-        return new MiniMaskViewport(new UiPoint(center.X, center.Y), right, area);
+        return new MiniMapPose(center, step, rect, frameSize, normalized.Width, Stopwatch.GetTimestamp());
+    }
+
+    /// <summary>验证新帧地形后，才用上一笔位置和方向恢复定位。</summary>
+    private MiniMapPose? TrackMiniMapPose(Mat normalized, Mat terrainMask, Rect rect, Size frameSize)
+    {
+        if (_lastMiniMapPose is not { } last || last.FrameSize != frameSize
+            || Stopwatch.GetElapsedTime(last.VerifiedAt).TotalMilliseconds >= 900)
+            return null;
+
+        // 圆边估计的微小差异需要映射到上一笔投影，防止裁剪偏移被当作地图移动。
+        var ratio = rect.Width / (double)last.Area.Width;
+        var dx = (rect.X - last.Area.X + (rect.Width - last.Area.Width) / 2d) * normalized.Width / last.Area.Width;
+        var dy = (rect.Y - last.Area.Y + (rect.Height - last.Area.Height) / 2d) * normalized.Width / last.Area.Width;
+        if (Math.Abs(ratio - 1) > 0.03 || double.Hypot(dx, dy) > 6)
+            return null;
+
+        var step = new Point2d(last.Step.X * ratio, last.Step.Y * ratio);
+        var seed = new Point2d(last.Center.X + dx * last.Step.X - dy * last.Step.Y,
+            last.Center.Y + dx * last.Step.Y + dy * last.Step.X);
+        try
+        {
+            if (_miniMapReference is { } reference && reference.Pose.VerifiedAt == last.VerifiedAt
+                && reference.Pose.Area == rect
+                && MapTemplateMatcher.TrackOverlayFrame(normalized, terrainMask, reference.Gray) is { } offset)
+            {
+                var pose = reference.Pose;
+                var moved = new Point2d(pose.Center.X + offset.X * pose.Step.X - offset.Y * pose.Step.Y,
+                    pose.Center.Y + offset.X * pose.Step.Y + offset.Y * pose.Step.X);
+                return pose with { Center = moved };
+            }
+            var center = _templateMatcher?.TrackOverlayCenter(normalized, terrainMask, seed, step);
+            return center is { } found ? last with { Center = found, Step = step, Area = rect } : null;
+        }
+        catch (OpenCVException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>发布当前帧的变换，并留下下一帧局部定位的已验证位置。</summary>
+    private MiniMaskViewport StoreMiniMapViewport(MiniMapPose pose, Mat? reference = null)
+    {
+        if (reference is not null)
+        {
+            var gray = reference.Clone();
+            _miniMapReference?.Gray.Dispose();
+            _miniMapReference = (pose, gray);
+        }
+        _lastMiniMapPose = pose;
+        _lastPosition = new Point2f((float)pose.Center.X, (float)pose.Center.Y);
+        var right = new UiPoint(pose.Step.X * pose.SampleSize / 2, pose.Step.Y * pose.SampleSize / 2);
+        var area = new UiRegion(pose.Area.X / (double)pose.FrameSize.Width, pose.Area.Y / (double)pose.FrameSize.Height,
+            pose.Area.Width / (double)pose.FrameSize.Width, pose.Area.Height / (double)pose.FrameSize.Height);
+        return new MiniMaskViewport(new UiPoint(pose.Center.X, pose.Center.Y), right, area, Tracked: reference is null);
     }
 
     /// <summary>按比例缩放原生像素，传送和遮罩都用 1920 像素宽的基准。</summary>
@@ -715,7 +811,56 @@ internal sealed class MapRecognitionStream : IDisposable
         worker.CheckMiniMapBounds(patch, icon);
         worker.CheckMiniMapWithTitleBar(patch, icon);
         worker.CheckMiniMapTerrainRefinement();
+        worker.CheckMiniMapTerrainTracking(icon);
         Console.WriteLine("小地图遮罩识别、旋转、比例、裁剪与开关门控校验通过。");
+    }
+
+    /// <summary>近邻特征丢失时，应从当前帧恢复位置并拒绝无纹理或已经失效的旧姿态。</summary>
+    private void CheckMiniMapTerrainTracking(Mat icon)
+    {
+        using var ground = Cv2.ImRead(Path.Combine(_root, "MapBack_2_gray.webp"), ImreadModes.Grayscale);
+        var region = new Rect(3739, 2689, 212, 212);
+        var expected = new Point2d(2318 - region.X - 105.5, 5120 - region.Y - 105.5);
+        using var patch = new Mat(ground, region);
+        using var rotated = new Mat();
+        Cv2.Rotate(patch, rotated, RotateFlags.Rotate90Clockwise);
+
+        using var frame = new Mat(1200, 1920, MatType.CV_8UC1, Scalar.All(96));
+        var rect = GetMiniMapRect(frame);
+        using var terrain = new Mat(frame, rect);
+        using var header = new Mat(frame, new Rect(15, 21, icon.Width, icon.Height));
+        icon.CopyTo(header);
+        foreach (var (sample, step) in new[] { (patch, new Point2d(-1, 0)), (rotated, new Point2d(0, 1)) })
+        {
+            // 模拟局部特征搜索未返回结果，但上次验证的地形及方向仍可复用。
+            _lastPosition = new Point2f(90_000, 90_000);
+            _lastMiniMapPose = new MiniMapPose(new Point2d(expected.X + 4, expected.Y - 3), step,
+                rect, frame.Size(), patch.Width, Stopwatch.GetTimestamp());
+            sample.CopyTo(terrain);
+            using var color = frame.CvtColor(ColorConversionCodes.GRAY2BGR);
+            var result = FindMapMask(color, showMiniMap: true);
+            if (result is not { Status: MapMaskStatus.Tracked, Mini: { } mini }
+                || double.Hypot(mini.Center.X - expected.X, mini.Center.Y - expected.Y) > 0.35
+                || double.Hypot(mini.HalfWidth.X - 106 * step.X, mini.HalfWidth.Y - 106 * step.Y) > 0.01)
+                throw new InvalidOperationException($"小地图漏识后的局部地形跟踪错误：{result}");
+        }
+
+        terrain.SetTo(Scalar.All(96));
+        _lastPosition = new Point2f(90_000, 90_000);
+        using var flat = frame.CvtColor(ColorConversionCodes.GRAY2BGR);
+        if (FindMapMask(flat, showMiniMap: true) is not { Mini: null, Status: MapMaskStatus.TerrainNotFound })
+            throw new InvalidOperationException("无纹理画面继续绘制了旧小地图位置。");
+
+        patch.CopyTo(terrain);
+        using var mask = CreateMiniMapMask(patch.Size(), outerRadius: 86, innerRadius: 30);
+        using var shifted = new Mat(ground, new Rect(region.X + 4, region.Y - 3, region.Width, region.Height));
+        if (MapTemplateMatcher.TrackOverlayFrame(shifted, mask, patch) is not { } offset
+            || double.Hypot(offset.X - 4, offset.Y + 3) > 0.25)
+            throw new InvalidOperationException("使用上一张实机画面跟踪时，未还原当前地形位移。");
+        ResetMiniMapTracking();
+        if (TrackMiniMapPose(terrain, mask, rect, frame.Size()) is not null)
+            throw new InvalidOperationException("离开主界面后仍尝试复用旧小地图位置。");
+        Console.WriteLine("小地图漏识恢复、旋转跟踪和无纹理拒绝校验通过。");
     }
 
     /// <summary>标题栏计入帧高后，小地图仍按包括标题栏的坐标绘制。</summary>
@@ -843,6 +988,7 @@ internal sealed class MapRecognitionStream : IDisposable
 
     public void Dispose()
     {
+        _miniMapReference?.Gray.Dispose();
         _miniFeatures?.Dispose();
         if (_undergroundFeatures is not null)
             foreach (var features in _undergroundFeatures)
@@ -870,10 +1016,13 @@ internal sealed class MapRecognitionStream : IDisposable
 
     /// <summary>分别报告界面判断与地形匹配的结果。</summary>
     [JsonConverter(typeof(JsonStringEnumConverter<MapMaskStatus>))]
-    private enum MapMaskStatus { Disabled, BigMap, OtherInterface, MainHudNotFound, TerrainNotFound, Located }
+    private enum MapMaskStatus { Disabled, BigMap, OtherInterface, MainHudNotFound, TerrainNotFound, Located, Tracked }
 
     /// <summary>小地图绘制所需的世界坐标中心、向右半径和归一化截图区域。</summary>
-    private sealed record MiniMaskViewport(UiPoint Center, UiPoint HalfWidth, UiRegion Area);
+    private sealed record MiniMaskViewport(UiPoint Center, UiPoint HalfWidth, UiRegion Area, bool Tracked);
+
+    /// <summary>带裁剪边界和 SIFT 最近校验时间的小地图投影。</summary>
+    private sealed record MiniMapPose(Point2d Center, Point2d Step, Rect Area, Size FrameSize, int SampleSize, long VerifiedAt);
 
     /// <summary>图标的截图归一化坐标。</summary>
     private sealed record UiPoint(double X, double Y);

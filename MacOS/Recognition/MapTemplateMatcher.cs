@@ -83,14 +83,37 @@ internal sealed class MapTemplateMatcher : IDisposable
     }
 
     /// <summary>用特征定位给出的缩放和旋转将附近底图采样到截图，复核亚像素平移。</summary>
-    public Point2d RefineOverlayCenter(Mat gray, Mat mask, Point2d center, Point2d step)
+    public Point2d RefineOverlayCenter(Mat gray, Mat mask, Point2d center, Point2d step) =>
+        MatchOverlayCenter(gray, mask, center, step, padding: 4, maxOffset: 2, minimumScore: 0.70) ?? center;
+
+    /// <summary>特征暂时不足时，用最近的朝向和比例与底图重新验证当前帧。</summary>
+    public Point2d? TrackOverlayCenter(Mat gray, Mat mask, Point2d center, Point2d step) =>
+        MatchOverlayCenter(gray, mask, center, step, padding: 10, maxOffset: 8, minimumScore: 0.80);
+
+    /// <summary>底图纹理与实机不同的场景，可用最近已定位的实机帧验证局部位移。</summary>
+    public static Point2d? TrackOverlayFrame(Mat gray, Mat mask, Mat reference)
     {
-        const int padding = 4;
+        const int padding = 10;
+        var area = new Rect(padding, padding, gray.Width - 2 * padding, gray.Height - 2 * padding);
+        using var referenceEdges = TerrainEdges(reference);
+        using var currentEdges = TerrainEdges(gray);
+        using var template = new Mat(currentEdges, area);
+        using var templateMask = new Mat(mask, area);
+        Cv2.MeanStdDev(template, out _, out var texture, templateMask);
+        if (texture.Val0 < 1)
+            return null;
+        return MatchOverlayShift(referenceEdges, template, templateMask, padding, maxOffset: 8, minimumScore: 0.88);
+    }
+
+    /// <summary>在附近的同一张底图上搜索当前位置，返回通过置信度检查的亚像素位置。</summary>
+    private Point2d? MatchOverlayCenter(Mat gray, Mat mask, Point2d center, Point2d step,
+        int padding, double maxOffset, double minimumScore)
+    {
         var half = (gray.Width - 1) / 2d + padding;
         var span = double.Hypot(step.X, step.Y) * half * Math.Sqrt(2);
         var layer = OverlayLayer(center, span);
         if (layer is null || _overlayTerrain is null)
-            return center;
+            return null;
 
         var scale = layer.Scale;
         var x = step.X * scale;
@@ -105,19 +128,28 @@ internal sealed class MapTemplateMatcher : IDisposable
             InterpolationFlags.Linear | InterpolationFlags.WarpInverseMap);
         using var templateEdges = TerrainEdges(gray);
         using var terrainEdges = TerrainEdges(terrain);
+        var shift = MatchOverlayShift(terrainEdges, templateEdges, mask, padding, maxOffset, minimumScore);
+        return shift is { } offset
+            ? new Point2d(center.X + offset.X * step.X - offset.Y * step.Y, center.Y + offset.X * step.Y + offset.Y * step.X)
+            : null;
+    }
+
+    /// <summary>从遮罩相关性的峰值读取有限的亚像素位移。</summary>
+    private static Point2d? MatchOverlayShift(Mat search, Mat template, Mat mask, int padding, double maxOffset, double minimumScore)
+    {
         using var scores = new Mat();
-        Cv2.MatchTemplate(terrainEdges, templateEdges, scores, TemplateMatchModes.CCoeffNormed, mask);
+        Cv2.MatchTemplate(search, template, scores, TemplateMatchModes.CCoeffNormed, mask);
         Cv2.MinMaxLoc(scores, out _, out var score, out _, out var peak);
-        if (!double.IsFinite(score) || score < 0.70 || peak.X <= 0 || peak.Y <= 0 ||
+        if (!double.IsFinite(score) || score < minimumScore || score > 1.01 || peak.X <= 0 || peak.Y <= 0 ||
             peak.X >= scores.Width - 1 || peak.Y >= scores.Height - 1)
-            return center;
+            return null;
 
         var dx = peak.X - padding + PeakOffset(scores.At<float>(peak.Y, peak.X - 1), score, scores.At<float>(peak.Y, peak.X + 1));
         var dy = peak.Y - padding + PeakOffset(scores.At<float>(peak.Y - 1, peak.X), score, scores.At<float>(peak.Y + 1, peak.X));
-        if (!double.IsFinite(dx) || !double.IsFinite(dy) || double.Hypot(dx, dy) > 2)
-            return center;
+        if (!double.IsFinite(dx) || !double.IsFinite(dy) || double.Hypot(dx, dy) > maxOffset)
+            return null;
 
-        return new Point2d(center.X + dx * step.X - dy * step.Y, center.Y + dx * step.Y + dy * step.X);
+        return new Point2d(dx, dy);
     }
 
     /// <summary>用峰值两侧的分数拟合亚像素坐标。</summary>

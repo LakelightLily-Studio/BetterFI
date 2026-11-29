@@ -288,9 +288,23 @@ internal sealed class MapRecognitionStream : IDisposable
     private MapMaskUi FindMapMask(Mat frame, bool showMiniMap)
     {
         using var normalized = NormalizeMapMaskFrame(frame);
-        using var gray = normalized.CvtColor(ColorConversionCodes.BGR2GRAY);
+        using var windowGray = normalized.CvtColor(ColorConversionCodes.BGR2GRAY);
+        var top = MiniMapOverlayBounds.GameContentTop(windowGray);
+        if (top == 0)
+            return FindMapMaskInGame(normalized, windowGray, showMiniMap);
+
+        var area = new Rect(0, top, normalized.Width, normalized.Height - top);
+        using var game = new Mat(normalized, area);
+        using var gray = new Mat(windowGray, area);
+        var result = FindMapMaskInGame(game, gray, showMiniMap);
+        return result with { Content = new UiRegion(0, top / (double)normalized.Height, 1, area.Height / (double)normalized.Height) };
+    }
+
+    /// <summary>只在游戏画面内识别地图，标题栏位置由调用者投影回整帧。</summary>
+    private MapMaskUi FindMapMaskInGame(Mat frame, Mat gray, bool showMiniMap)
+    {
         if (IsBigMap(gray))
-            return new MapMaskUi(ProjectMap(normalized, MapFeatureMatcher.Projection.AxisAligned), null, MapMaskStatus.BigMap);
+            return new MapMaskUi(ProjectMap(frame, MapFeatureMatcher.Projection.AxisAligned), null, MapMaskStatus.BigMap);
         if (!showMiniMap)
             return new MapMaskUi(null, null, MapMaskStatus.Disabled);
 
@@ -699,8 +713,36 @@ internal sealed class MapRecognitionStream : IDisposable
         if (worker.FindMapMask(otherPage, showMiniMap: true) is not { Mini: null, Status: MapMaskStatus.OtherInterface })
             throw new InvalidOperationException("菜单页未报告退出小地图场景。");
         worker.CheckMiniMapBounds(patch, icon);
+        worker.CheckMiniMapWithTitleBar(patch, icon);
         worker.CheckMiniMapTerrainRefinement();
         Console.WriteLine("小地图遮罩识别、旋转、比例、裁剪与开关门控校验通过。");
+    }
+
+    /// <summary>标题栏计入帧高后，小地图仍按包括标题栏的坐标绘制。</summary>
+    private void CheckMiniMapWithTitleBar(Mat patch, Mat icon)
+    {
+        const int width = 1920;
+        const int height = 1200;
+        const int title = 54;
+        foreach (var gray in new[] { 247, 38 })
+        {
+            using var frame = new Mat(height + title, width, MatType.CV_8UC1, Scalar.All(gray));
+            using var game = new Mat(frame, new Rect(0, title, width, height));
+            game.SetTo(Scalar.All(96));
+            using var terrain = new Mat(game, GetMiniMapRect(game));
+            patch.CopyTo(terrain);
+            using var header = new Mat(game, new Rect(15, 21, icon.Width, icon.Height));
+            icon.CopyTo(header);
+            using var color = frame.CvtColor(ColorConversionCodes.GRAY2BGR);
+            var result = FindMapMask(color, showMiniMap: true);
+            var mini = result.Mini
+                ?? throw new InvalidOperationException("带标题栏的窗口未定位小地图。");
+            if (result.Content is not { } content
+                || Math.Abs(content.Y * frame.Height - title) > 1
+                || Math.Abs((content.Y + content.Height * mini.Area.Y) * frame.Height - (19 + title)) > 1
+                || double.Hypot(mini.Center.X + 782, mini.Center.Y - 2276.5) > 3)
+                throw new InvalidOperationException($"标题栏偏移没有计入小地图绘制坐标：{mini}");
+        }
     }
 
     /// <summary>用偏移并缩小的圆形地形校验定位和绘制使用同一小地图范围。</summary>
@@ -824,7 +866,7 @@ internal sealed class MapRecognitionStream : IDisposable
     private sealed record UiRegion(double X, double Y, double Width, double Height);
 
     /// <summary>当前画面命中的大地图或小地图视口。</summary>
-    private sealed record MapMaskUi(object? Map, MiniMaskViewport? Mini, MapMaskStatus Status);
+    private sealed record MapMaskUi(object? Map, MiniMaskViewport? Mini, MapMaskStatus Status, UiRegion? Content = null);
 
     /// <summary>分别报告界面判断与地形匹配的结果。</summary>
     [JsonConverter(typeof(JsonStringEnumConverter<MapMaskStatus>))]

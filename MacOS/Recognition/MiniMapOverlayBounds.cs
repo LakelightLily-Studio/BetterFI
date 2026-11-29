@@ -5,6 +5,50 @@ namespace BetterFI.Mac.Recognition;
 /// <summary>在原版 HUD 位置附近寻找小地图圆边，使用同一范围截取地形和绘制点位。</summary>
 internal static class MiniMapOverlayBounds
 {
+    /// <summary>识别随游戏一起捕获的 PlayCover 标题栏，返回游戏内容顶部的像素坐标。</summary>
+    public static int GameContentTop(Mat gray)
+    {
+        var scanHeight = gray.Height / 10;
+        if (gray.Width < 320 || scanHeight < 24)
+            return 0;
+
+        // 标题和按钮位于中央或两端，用中央两侧的背景判断标题栏底边。
+        using var top = new Mat(gray, new Rect(gray.Width / 4, 0, gray.Width / 2, scanHeight));
+        using var strip = new Mat();
+        Cv2.Resize(top, strip, new Size(24, scanHeight), interpolation: InterpolationFlags.Area);
+        var background = strip.At<byte>(2, 3);
+        if (background is > 65 and < 215)
+            return 0;
+
+        int y;
+        for (y = 0; y < scanHeight; y++)
+        {
+            if (!HasTitleBackground(strip, y, background))
+                break;
+        }
+
+        if (y < Math.Max(8, gray.Height / 65) || y + 2 >= scanHeight)
+            return 0;
+        // 取样到的均匀区域应刚好覆盖窗口标题栏，剩下的内容回到游戏的标准宽高比。
+        var aspect = gray.Width / (double)(gray.Height - y);
+        if (Math.Min(Math.Abs(aspect / (16d / 10) - 1), Math.Abs(aspect / (16d / 9) - 1)) > 0.015)
+            return 0;
+        return HasTitleBackground(strip, y + 1, background) || HasTitleBackground(strip, y + 2, background) ? 0 : y;
+    }
+
+    /// <summary>允许局部标题或录制指示遮住少量取样列。</summary>
+    private static bool HasTitleBackground(Mat strip, int y, byte background)
+    {
+        var width = strip.Width;
+        var count = 0;
+        for (var x = 0; x < width; x++)
+        {
+            if ((x < 9 || x > 14) && Math.Abs(strip.At<byte>(y, x) - background) <= 8)
+                count++;
+        }
+        return count >= 16;
+    }
+
     /// <summary>只接受多个方向均有圆周证据的候选，圆边不清楚时沿用原版范围。</summary>
     public static Rect Locate(Mat frame, Rect expected)
     {

@@ -17,6 +17,7 @@ final class MapMaskTrigger {
         let map: MapScreenBounds?
         let mini: MapMaskProjection.MiniViewport?
         let status: Status
+        let content: MapMaskProjection.MiniViewport.Area?
     }
 
     private struct Frame {
@@ -178,11 +179,12 @@ final class MapMaskTrigger {
         // 特征首次加载可能超时。保留识别结果，供取帧器确认仍是同一张静止画面时复用。
         lastRecognition = recognition
         let age = ContinuousClock.now - frame.displayedAt
+        let gameArea = recognition.result.content?.inContent(recognition.recognizedArea) ?? recognition.recognizedArea
         if recognition.result.status == .bigMap || recognition.result.status == .otherInterface {
             if model.miniMapEnabled { reportMiniMap(.otherInterface, image: frame.image) }
         }
         if let map = recognition.result.map, age < .milliseconds(800) {
-            let area = MapMaskProjection.windowArea(of: recognition.recognizedArea, capturedContent: recognition.capturedContent)
+            let area = MapMaskProjection.windowArea(of: gameArea, capturedContent: recognition.capturedContent)
             overlay.render(area: area, isMiniMap: false,
                            app: frame.app, windowID: frame.windowID, windowBounds: window,
                            isCurrent: frame.isCurrent, project: map.project)
@@ -194,7 +196,7 @@ final class MapMaskTrigger {
                 nextSampleAt = .now
                 return
             }
-            let area = MapMaskProjection.windowArea(of: mini.area.inContent(recognition.recognizedArea),
+            let area = MapMaskProjection.windowArea(of: mini.area.inContent(gameArea),
                                                    capturedContent: recognition.capturedContent)
             let count = overlay.render(area: area, isMiniMap: true,
                                        app: frame.app, windowID: frame.windowID, windowBounds: window,

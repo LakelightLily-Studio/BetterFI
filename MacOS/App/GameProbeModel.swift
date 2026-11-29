@@ -625,23 +625,26 @@ final class GameProbeModel {
                     return captureWindowSize.map { $0 == size } ?? true
                 }
 
-                func submitCooldown(_ image: CGImage, surfaceContent: CGRect?, displayedAt: ContinuousClock.Instant,
-                                    repeated: Bool, canConsume: @escaping @MainActor () -> Bool) {
-                    skillCooldown.submit(image, surfaceContent: surfaceContent, at: displayedAt,
-                                         repeated: repeated, app: app, windowID: source.windowID,
-                                         isCurrent: { canConsume() && sourceIsCurrent() }, onCoOp: {
-                        self.setSkillCooldownEnabled(false)
-                        self.presentMessage("检测到联机状态，已关闭冷却提示。")
-                    })
+                func submitOverlays(_ image: CGImage, surfaceContent: CGRect?, displayedAt: ContinuousClock.Instant,
+                                    repeated: Bool, canObserve: @escaping @MainActor () -> Bool) {
+                    let isValid: @MainActor () -> Bool = { canObserve() && sourceIsCurrent() }
+                    if runSkillCooldown {
+                        skillCooldown.submit(image, surfaceContent: surfaceContent, at: displayedAt,
+                                             repeated: repeated, app: app, windowID: source.windowID,
+                                             isCurrent: isValid, onCoOp: {
+                            self.setSkillCooldownEnabled(false)
+                            self.presentMessage("检测到联机状态，已关闭冷却提示。")
+                        })
+                    }
+                    if runMapMask {
+                        mapMask.submit(image, surfaceContent: surfaceContent, at: displayedAt,
+                                       app: app, windowID: source.windowID, isCurrent: isValid)
+                    }
                 }
 
-                func consume(_ image: CGImage, windowImage: CGImage, surfaceContent: CGRect? = nil,
-                             capturedAt: ContinuousClock.Instant, at displayedAt: ContinuousClock.Instant, maxAge: Duration,
+                func consume(_ image: CGImage, capturedAt: ContinuousClock.Instant,
+                             at displayedAt: ContinuousClock.Instant, maxAge: Duration,
                              canConsume: @escaping @MainActor () -> Bool) async throws {
-                    if runMapMask {
-                        mapMask.submit(windowImage, surfaceContent: surfaceContent, at: displayedAt, app: app, windowID: source.windowID,
-                                       isCurrent: { canConsume() && sourceIsCurrent() })
-                    }
                     if let teleportGame {
                         do {
                             let inMap = try await quickTeleport.process(image, displayedAt: displayedAt, maxAge: maxAge,
@@ -708,38 +711,58 @@ final class GameProbeModel {
                     }
                 }
 
-                func observeCooldown(_ frame: PickFrameStream.Frame, _ canObserve: @escaping @MainActor () -> Bool) {
-                    submitCooldown(frame.windowImage, surfaceContent: frame.surfaceContent, displayedAt: frame.displayedAt,
-                                   repeated: frame.repeated, canConsume: canObserve)
+                func observeOverlays(_ frame: PickFrameStream.Frame, _ canObserve: @escaping @MainActor () -> Bool) {
+                    submitOverlays(frame.windowImage, surfaceContent: frame.surfaceContent, displayedAt: frame.displayedAt,
+                                   repeated: frame.repeated, canObserve: canObserve)
                 }
 
-                do {
-                    try await PickFrameStream.run(source: source, isCurrent: isCurrent, sourceIsCurrent: sourceIsCurrent,
-                                                  framesPerSecond: picking || runSkillCooldown ? 60 : 20,
-                                                  maximumSize: CGSize(width: picking ? 3888 : 1920, height: 1080),
-                                                  capturesFullWindow: runMapMask || runSkillCooldown,
-                                                  observe: runSkillCooldown ? observeCooldown : nil) { frame, canConsume in
-                        try await consume(frame.image, windowImage: frame.windowImage, surfaceContent: frame.surfaceContent,
-                                          capturedAt: frame.capturedAt, at: frame.displayedAt,
-                                          maxAge: .milliseconds(runStory || runTeleport ? 200 : 150),
-                                          canConsume: canConsume)
-                    }
-                } catch is PickFrameStream.Unavailable {
-                    let deadline = ContinuousClock.now + .seconds(2)
-                    while isCurrent(), sourceIsCurrent(), ContinuousClock.now < deadline {
-                        let started = ContinuousClock.now
-                        let image = try await PlayCoverGame.capture(source: source)
-                        if runSkillCooldown {
-                            submitCooldown(image, surfaceContent: nil, displayedAt: started, repeated: false,
-                                           canConsume: { isCurrent() && sourceIsCurrent() })
+                let captureSize = CGSize(width: picking ? 3888 : 1920, height: 1080)
+                let frameRate: Int32 = picking || runSkillCooldown ? 60 : 20
+                let streamConfiguration = PickFrameStream.configuration(for: source, maximumSize: captureSize,
+                    framesPerSecond: frameRate, capturesFullWindow: runMapMask || runSkillCooldown)
+                let screenshotConfiguration = PickFrameStream.configuration(for: source, maximumSize: captureSize,
+                    framesPerSecond: frameRate, capturesFullWindow: false)
+                let firstRetryDelay = Duration.milliseconds(350)
+                var retryDelay = firstRetryDelay
+                while isCurrent(), sourceIsCurrent() {
+                    do {
+                        try await PickFrameStream.run(source: source, configuration: streamConfiguration,
+                                                      isCurrent: isCurrent, sourceIsCurrent: sourceIsCurrent,
+                                                      observe: runSkillCooldown || runMapMask ? observeOverlays : nil) { frame, canConsume in
+                            try await consume(frame.image, capturedAt: frame.capturedAt, at: frame.displayedAt,
+                                              maxAge: .milliseconds(runStory || runTeleport ? 200 : 150),
+                                              canConsume: canConsume)
                         }
-                        let previous = lastInput
-                        try await consume(image, windowImage: image, capturedAt: started, at: started, maxAge: .milliseconds(750),
-                                          canConsume: { isCurrent() && sourceIsCurrent() })
-                        let remaining = previous == lastInput ? .milliseconds(triggerInterval) - (ContinuousClock.now - started)
-                            : .milliseconds(10)
-                        let wait = min(remaining, deadline - ContinuousClock.now)
-                        if wait > .zero { try await Task.sleep(for: wait) }
+                        break
+                    } catch let interruption as PickFrameStream.Unavailable {
+                        // 同一窗口短暂断流时保留触发器状态。持续失败时逐步放缓重试。
+                        if interruption.receivedFrame { retryDelay = firstRetryDelay }
+                        let deadline = ContinuousClock.now + retryDelay
+                        retryDelay = min(.seconds(2), retryDelay * 2)
+                        while isCurrent(), sourceIsCurrent(), ContinuousClock.now < deadline {
+                            let started = ContinuousClock.now
+                            let image: CGImage
+                            do {
+                                image = try await PlayCoverGame.capture(source: source, configuration: screenshotConfiguration)
+                            } catch let error as PlayCoverGame.CaptureUnavailable {
+                                // 回退截图也可能撞到短暂空白。连续失败时交给外层重新选窗。
+                                if retryDelay == .seconds(2) { throw error }
+                                let wait = deadline - .now
+                                if wait > .zero { try await Task.sleep(for: wait) }
+                                break
+                            }
+                            let canUseScreenshot: @MainActor () -> Bool = { isCurrent() && sourceIsCurrent() }
+                            guard canUseScreenshot() else { break }
+                            submitOverlays(image, surfaceContent: nil, displayedAt: started, repeated: false,
+                                           canObserve: canUseScreenshot)
+                            let previous = lastInput
+                            try await consume(image, capturedAt: started, at: started, maxAge: .milliseconds(750),
+                                              canConsume: canUseScreenshot)
+                            let remaining = previous == lastInput ? .milliseconds(triggerInterval) - (ContinuousClock.now - started)
+                                : .milliseconds(10)
+                            let wait = min(remaining, deadline - ContinuousClock.now)
+                            if wait > .zero { try await Task.sleep(for: wait) }
+                        }
                     }
                 }
             } catch let error as AutoStoryVision.UnsupportedFrameSize {

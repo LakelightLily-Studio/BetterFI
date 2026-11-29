@@ -8,7 +8,9 @@ import os
 enum PickFrameStream {
     private nonisolated static let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "PickCapture")
 
-    struct Unavailable: Error {}
+    struct Unavailable: Error {
+        var receivedFrame = false
+    }
 
     struct Frame: Sendable {
         let image: CGImage
@@ -27,6 +29,7 @@ enum PickFrameStream {
         private var state = State.awaitingFrame
         private var lastActivity: ContinuousClock.Instant
         private(set) var generation: UInt64 = 0
+        private(set) var receivedFrame = false
 
         init(at now: ContinuousClock.Instant) { lastActivity = now }
 
@@ -35,6 +38,7 @@ enum PickFrameStream {
         mutating func receiveFrame(at now: ContinuousClock.Instant) -> Bool {
             guard state != .stopped else { return false }
             state = .live
+            receivedFrame = true
             lastActivity = now
             return true
         }
@@ -61,15 +65,11 @@ enum PickFrameStream {
         }
     }
 
-    /// 前台窗口变化或流停止时结束等待，并在任务退出前归还捕获资源。
-    static func run(source: PlayCoverGame.WindowSource, isCurrent: @escaping @MainActor () -> Bool,
-                    sourceIsCurrent: @escaping @MainActor () -> Bool = { true }, framesPerSecond: Int32 = 60, maximumSize: CGSize? = nil,
-                    capturesFullWindow: Bool = false,
-                    observe: (@MainActor (Frame, @escaping @MainActor () -> Bool) -> Void)? = nil,
-                    consume: @MainActor (Frame, @escaping @MainActor () -> Bool) async throws -> Void) async throws {
-        let output = Output(observeFrames: observe != nil)
+    /// 持续流与回退截图使用相同的像素上限，减少 Retina 回退截图的转换开销。
+    static func configuration(for source: PlayCoverGame.WindowSource, maximumSize: CGSize,
+                              framesPerSecond: Int32, capturesFullWindow: Bool) -> SCStreamConfiguration {
         let configuration = SCStreamConfiguration()
-        let scale = maximumSize.map { min(1, $0.width / source.width, $0.height / source.height) } ?? 1
+        let scale = min(1, maximumSize.width / source.width, maximumSize.height / source.height)
         configuration.width = Int((source.width * scale).rounded())
         configuration.height = Int((source.height * scale).rounded())
         configuration.scalesToFit = true
@@ -80,6 +80,15 @@ enum PickFrameStream {
         configuration.showsCursor = false
         configuration.ignoreShadowsSingleWindow = true
         configuration.ignoreGlobalClipSingleWindow = capturesFullWindow
+        return configuration
+    }
+
+    /// 前台窗口变化或流停止时结束等待，并在任务退出前归还捕获资源。
+    static func run(source: PlayCoverGame.WindowSource, configuration: SCStreamConfiguration,
+                    isCurrent: @escaping @MainActor () -> Bool, sourceIsCurrent: @escaping @MainActor () -> Bool,
+                    observe: (@MainActor (Frame, @escaping @MainActor () -> Bool) -> Void)? = nil,
+                    consume: @MainActor (Frame, @escaping @MainActor () -> Bool) async throws -> Void) async throws {
+        let output = Output(observeFrames: observe != nil)
         let stream = SCStream(filter: source.filter, configuration: configuration, delegate: output)
         do {
             try stream.addStreamOutput(output, type: .screen,
@@ -137,7 +146,7 @@ enum PickFrameStream {
         try Task.checkCancellation()
         if isCurrent(), sourceIsCurrent() {
             logger.notice("持续取帧中断，暂时回退到单次截图。")
-            throw Unavailable()
+            throw Unavailable(receivedFrame: output.receivedFrame)
         }
     }
 
@@ -179,6 +188,10 @@ enum PickFrameStream {
 
         var isReceiving: Bool {
             state.withLock { $0.activity.isReceiving(at: .now) }
+        }
+
+        var receivedFrame: Bool {
+            state.withLock { $0.activity.receivedFrame }
         }
 
         func canUseFrame(_ generation: UInt64) -> Bool {

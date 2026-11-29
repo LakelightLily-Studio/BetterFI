@@ -61,8 +61,8 @@ enum PlayCoverGame {
         }
 
         /// 复用尺寸与过滤配置捕获原始像素，隐藏鼠标指针与系统窗影。
-        @MainActor func screenshot() async throws -> CGImage {
-            try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+        @MainActor func screenshot(configuration override: SCStreamConfiguration? = nil) async throws -> CGImage {
+            try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: override ?? configuration)
         }
     }
 
@@ -167,9 +167,9 @@ enum PlayCoverGame {
     }
 
     /// 复用已解析的窗口过滤器，避免自动拾取每帧重新枚举全系统窗口。
-    static func capture(source: WindowSource) async throws -> CGImage {
+    static func capture(source: WindowSource, configuration: SCStreamConfiguration? = nil) async throws -> CGImage {
         do {
-            return try await source.screenshot()
+            return try await source.screenshot(configuration: configuration)
         } catch let error as SCStreamError where isTransientCaptureError(error) {
             throw CaptureUnavailable()
         }

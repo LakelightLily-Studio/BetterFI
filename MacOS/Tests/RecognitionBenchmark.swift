@@ -311,7 +311,8 @@ struct RecognitionBenchmark {
         let start = ContinuousClock.now
         var capture = PickFrameStream.Activity(at: start)
         capture.receiveIdle()
-        precondition(!capture.isReceiving(at: start + .seconds(1)), "无画面的 idle 不能维持截图流")
+        precondition(!capture.receivedFrame && !capture.isReceiving(at: start + .seconds(1)),
+                     "无画面的 idle 不能被视为截图成功")
         precondition(capture.receiveFrame(at: start))
         let generation = capture.generation
         capture.receiveIdle()
@@ -325,7 +326,8 @@ struct RecognitionBenchmark {
         precondition(capture.canUseFrame(generation: capture.generation, at: afterIdle + .seconds(1)))
         precondition(!capture.canUseFrame(generation: generation, at: afterIdle + .seconds(1)), "恢复后拒绝中断前的帧")
         capture.stop()
-        precondition(!capture.receiveFrame(at: afterIdle + .seconds(1)))
+        precondition(capture.receivedFrame && !capture.receiveFrame(at: afterIdle + .seconds(1)),
+                     "停流后仍需保留本轮是否成功收过画面，并拒绝新帧")
         print("持续取帧静止保活、短暂空白恢复、旧帧失效和停流检查通过")
     }
 

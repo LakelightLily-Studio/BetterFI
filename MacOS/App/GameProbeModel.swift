@@ -904,7 +904,7 @@ final class GameProbeModel {
                 isCurrent() && ContinuousClock.now - displayedAt <= maxAge
             }) {
                 try await PlayCoverGame.tap(autoPickKeyCode, in: app, holdDuration: .milliseconds(10)) { downAt in
-                    Self.pickLogger.debug("\(pickKey, privacy: .public) 已发送 · 帧到键 \(Self.milliseconds(downAt - displayedAt)) ms · 请求 \(Self.milliseconds(prepared.finished - prepared.started)) ms · 返回到键 \(Self.milliseconds(downAt - prepared.finished)) ms")
+                    Self.pickLogger.debug("\(pickKey, privacy: .public) 已发送 · 帧到键 \(Self.milliseconds(downAt - displayedAt)) ms · 请求 \(Self.milliseconds(prepared.finished - prepared.started)) ms · 返回到键 \(Self.milliseconds(downAt - prepared.finished)) ms · 名称引擎 \(match.nameEngine ?? "", privacy: .public)")
                 }
             }
             if sent {

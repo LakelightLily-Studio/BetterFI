@@ -52,5 +52,7 @@
           TargetPath="MapModels/bgi_fish.onnx" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/PaddleOCR/Rec/V6/PP-OCRv6_small_rec_infer/slim.onnx;$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/PaddleOCR/Rec/V6/PP-OCRv6_small_rec_infer/inference.yml"
           TargetPath="PickOcr/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Yap/model_training.onnx;$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Yap/index_2_word.json;$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Yap/all_list.json"
+          TargetPath="PickOcr/Yap/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

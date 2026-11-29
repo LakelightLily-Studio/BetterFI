@@ -303,6 +303,22 @@ struct RecognitionBenchmark {
         }
         print("高分辨率画面完整识别并过滤风车菊检查通过，提示与名称同请求中位数 \(combinedTimes.sorted()[combinedTimes.count / 2]) ms")
 
+        for (item, expectedEngine) in [("树莓", "Yap"), ("进入靶场", "Paddle")] {
+            let nameContext = CGContext(data: nil, width: 1920, height: 1080, bitsPerComponent: 8, bytesPerRow: 1920,
+                                        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+            nameContext.draw(image, in: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: CTFontCreateWithName("PingFang SC" as CFString, 28, nil), .foregroundColor: NSColor.white
+            ]
+            nameContext.textPosition = CGPoint(x: 1210, y: 653)
+            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: item, attributes: attributes)), nameContext)
+            let match = try await recognizer.detect(in: nameContext.makeImage()!, needsName: true)
+            guard match.text == item, match.nameEngine == expectedEngine else {
+                fatalError("名称专用模型或 Paddle 回退异常：\(item) · \(match)")
+            }
+        }
+        print("Yap 高置信已知名称和低置信文本回退 Paddle 检查通过")
+
         var brightBackground = pixels
         for row in 398..<405 {
             for column in 1214..<1221 {

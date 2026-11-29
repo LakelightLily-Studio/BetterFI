@@ -141,12 +141,13 @@ try
                 {
                     using var textRegion = new Mat(image, new Rect(textLeft, textTop, textWidth, textHeight));
                     var nameStarted = Stopwatch.GetTimestamp();
-                    var name = itemOcr.ReadGray(textRegion);
+                    var (name, engine) = itemOcr.ReadGray(textRegion);
                     match = match with
                     {
                         Text = name?.Text ?? "",
                         Confidence = name?.Score ?? 0,
                         NameAttempted = true,
+                        NameEngine = engine,
                         NameMilliseconds = (int)Stopwatch.GetElapsedTime(nameStarted).TotalMilliseconds
                     };
                 }
@@ -480,4 +481,4 @@ internal sealed class PromptTransitionState
 internal readonly record struct PromptMatch(bool Detected, double Score, int X, int Y,
     int TextX, int TextY, int TextWidth, int TextHeight, bool IsTransitioning, bool IsExcludedIcon,
     bool IsLKeyPresent, bool RequiresScroll, string Text = "", float Confidence = 0,
-    int MatchMilliseconds = 0, int NameMilliseconds = 0, bool NameAttempted = false);
+    int MatchMilliseconds = 0, int NameMilliseconds = 0, bool NameAttempted = false, string NameEngine = "");

@@ -9,15 +9,19 @@ using YamlDotNet.RepresentationModel;
 
 namespace BetterFI.Mac.Recognition;
 
-/// <summary>复用原版 PP-OCRv6 单行识别，模型在拾取进程启动时异步预热。</summary>
+/// <summary>复用原版 Yap 和 PP-OCRv6，模型在拾取进程启动时异步预热。</summary>
 internal sealed class PickItemOcr(string directory) : IDisposable
 {
     /// <summary>模型就绪前继续允许 Swift 使用系统 OCR。</summary>
     private readonly Task<Rec?> _model = Task.Run(() => Load(directory));
+    /// <summary>拾取专用模型先识别已知名称，其余画面交给 Paddle。</summary>
+    private readonly Task<PickYapOcr?> _yap = Task.Run(() => PickYapOcr.Load(Path.Combine(directory, "Yap")));
     /// <summary>实际送入 OCR 的文字行像素相同时复用结果，避免右方背景变化触发重复推理。</summary>
     private byte[]? _lastPixels;
     private int _lastWidth;
     private OcrRecognizerResult? _lastResult;
+    /// <summary>用于选择缓存所覆盖的区域并记录实际识别引擎。</summary>
+    private string _lastEngine = "";
 
     /// <summary>识别已分离的单行文字。调用方可为不能重取的画面短暂等待预热。</summary>
     public OcrRecognizerResult? RecognizeLine(Mat line, TimeSpan initialWait = default)
@@ -62,34 +66,61 @@ internal sealed class PickItemOcr(string directory) : IDisposable
     }
 
     /// <summary>识别已经裁剪好的灰度名称区域，并在相同像素时复用结果。</summary>
-    public OcrRecognizerResult? ReadGray(Mat image)
+    public (OcrRecognizerResult? Name, string Engine) ReadGray(Mat image)
     {
-        if (!_model.IsCompletedSuccessfully || _model.Result is null)
-            return null;
+        var yap = _yap.IsCompletedSuccessfully ? _yap.Result : null;
+        if (yap is null && (!_model.IsCompletedSuccessfully || _model.Result is null))
+            return (null, "");
 
         try
         {
             var bounds = TextRectExtractor.GetTextBoundingRect(image);
             if (bounds.X >= 20 || bounds.Width <= 5 || bounds.Height <= 5)
-                return null;
+                return (null, "");
 
             using var line = new Mat(image, new Rect(0, 0,
                 Math.Min(bounds.Right + 5, image.Width), image.Height));
-            using var contiguous = line.Clone();
-            contiguous.GetArray(out byte[] pixels);
-            if (_lastWidth == line.Width && _lastPixels is not null && pixels.AsSpan().SequenceEqual(_lastPixels))
-                return _lastResult;
+            var cachedInput = _lastEngine == "Yap" ? image : line;
+            var pixels = CopyPixels(cachedInput);
+            if (_lastWidth == cachedInput.Width && _lastPixels is not null && pixels.AsSpan().SequenceEqual(_lastPixels))
+                return (_lastResult, _lastEngine);
 
-            _lastResult = RecognizeLine(contiguous);
-            _lastWidth = line.Width;
-            _lastPixels = pixels;
-            return _lastResult;
+            var quick = TryYap(yap, image);
+            var result = quick ?? RecognizeLine(line);
+            if (result is null)
+                return (null, "");
+
+            var actualInput = quick is null ? line : image;
+            _lastResult = result;
+            _lastWidth = actualInput.Width;
+            _lastPixels = ReferenceEquals(cachedInput, actualInput) ? pixels : CopyPixels(actualInput);
+            _lastEngine = quick is null ? "Paddle" : "Yap";
+            return (_lastResult, _lastEngine);
         }
+        catch (Exception error) when (error is OnnxRuntimeException or OpenCVException)
+        {
+            Console.Error.WriteLine(error.Message);
+            return (null, "");
+        }
+    }
+
+    /// <summary>加速模型运行失败时继续尝试 Paddle，不使拾取流程中断。</summary>
+    private static OcrRecognizerResult? TryYap(PickYapOcr? yap, Mat image)
+    {
+        try { return yap?.Recognize(image); }
         catch (Exception error) when (error is OnnxRuntimeException or OpenCVException)
         {
             Console.Error.WriteLine(error.Message);
             return null;
         }
+    }
+
+    /// <summary>将 ROI 的有效字节连续保存，用于下一帧的等值比较。</summary>
+    private static byte[] CopyPixels(Mat image)
+    {
+        using var contiguous = image.Clone();
+        contiguous.GetArray(out byte[] pixels);
+        return pixels;
     }
 
     /// <summary>从原版资源包加载模型与标签，推理线程并行处理单行文字，空闲时停止自旋。</summary>
@@ -120,12 +151,14 @@ internal sealed class PickItemOcr(string directory) : IDisposable
         }
     }
 
-    /// <summary>关闭进程前按顺序释放 Paddle 会话和 ONNX Runtime 环境。</summary>
+    /// <summary>关闭进程前释放两套会话，再释放 ONNX Runtime 环境。</summary>
     public void Dispose()
     {
-        if (_model.GetAwaiter().GetResult() is not { } model)
-            return;
-        model.Dispose();
-        OrtEnv.Instance().Dispose();
+        var paddle = _model.GetAwaiter().GetResult();
+        var yap = _yap.GetAwaiter().GetResult();
+        paddle?.Dispose();
+        yap?.Dispose();
+        if (paddle is not null || yap is not null)
+            OrtEnv.Instance().Dispose();
     }
 }

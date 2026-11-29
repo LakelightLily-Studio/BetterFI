@@ -351,7 +351,8 @@ final class GameProbeModel {
 
     /// 只接受 60 或 120 FPS，保存后由下一次实时取帧会话生效。
     func setPickFrameRate(_ framesPerSecond: Int) {
-        guard Self.supportedPickFrameRates.contains(framesPerSecond) else { return }
+        guard !isAutoPicking, framesPerSecond != pickFrameRate,
+              Self.supportedPickFrameRates.contains(framesPerSecond) else { return }
         pickFrameRate = framesPerSecond
         UserDefaults.standard.set(framesPerSecond, forKey: Self.pickFrameRateKey)
     }

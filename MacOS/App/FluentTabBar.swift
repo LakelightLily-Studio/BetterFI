@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 原版 TabControl 的统一页签栏。默认样式来自 WPF-UI，记录页保留页面自定义下划线。
 struct FluentTabBar: View {
-    enum Style { case standard, underline, original }
+    enum Style { case standard, underline, original, compact }
 
     let titles: [String]
     let selectedIndex: Int
@@ -10,13 +10,64 @@ struct FluentTabBar: View {
     var style: Style = .standard
     let select: (Int) -> Void
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+    @FocusState private var focusedTab: Int?
 
     var body: some View {
         switch style {
         case .standard: standardBar
         case .underline: underlineBar
         case .original: originalBar
+        case .compact: compactBar
         }
+    }
+
+    private var compactBar: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(titles.enumerated()), id: \.offset) { index, title in
+                let selected = index == selectedIndex
+                Button {
+                    select(index)
+                } label: {
+                    Text(title)
+                        .font(fluentFont(13, selected ? .semibold : .regular))
+                        .fixedSize()
+                        .frame(minWidth: 76, minHeight: 32)
+                        .overlay(alignment: .bottom) {
+                            if selected {
+                                Capsule()
+                                    .fill(isEnabled ? theme.accent : theme.strongStrokeDisabled)
+                                    .frame(width: 18, height: 3)
+                                    .padding(.bottom, 2)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                }
+                .buttonStyle(FluentButtonStyle(appearance: .transparent, insets: EdgeInsets(), radius: 4))
+                .background(selected ? (isEnabled ? theme.tabSelected : theme.controlDisabled) : .clear,
+                            in: RoundedRectangle(cornerRadius: 4))
+                .focused($focusedTab, equals: index)
+                .onKeyPress(.leftArrow) { moveCompactFocus(from: index, by: -1) }
+                .onKeyPress(.rightArrow) { moveCompactFocus(from: index, by: 1) }
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(theme.controlAlt, in: RoundedRectangle(cornerRadius: 6))
+        .overlay {
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(theme.controlStroke, lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .fixedSize()
+    }
+
+    private func moveCompactFocus(from index: Int, by offset: Int) -> KeyPress.Result {
+        let target = index + offset
+        guard isEnabled, titles.indices.contains(target) else { return .ignored }
+        focusedTab = target
+        select(target)
+        return .handled
     }
 
     private var standardBar: some View {

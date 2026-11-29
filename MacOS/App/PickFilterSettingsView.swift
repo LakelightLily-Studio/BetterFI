@@ -2,6 +2,7 @@ import SwiftUI
 
 /// 在拾取窗口内设置过滤模式和该模式的自定义名单。
 struct PickFilterSettingsView: View {
+    static let sceneID = "pick-filter"
     @Bindable var model: GameProbeModel
 
     var body: some View {

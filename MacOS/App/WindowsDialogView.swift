@@ -24,10 +24,6 @@ struct WindowsDialogView: View {
             chrome("打开脚本目录") {
                 MapScriptView(model: session.model).frame(width: 680, height: 280)
             }
-        case .skillCooldownRules:
-            chrome("角色 CD 配置") {
-                SkillCooldownRuleEditor(settings: session.model.skillCooldownSettings) { session.dialog = nil }
-            }
         case .dispatcher:
             chrome("配置组") {
                 MapDispatcherView(model: session.model).frame(width: 840, height: 520)

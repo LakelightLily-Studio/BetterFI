@@ -7,7 +7,7 @@ import SwiftUI
 @Observable
 final class WindowsUISession {
     enum Dialog: String, Identifiable {
-        case routes, routeSettings, scripts, dispatcher, skillCooldownRules
+        case routes, routeSettings, scripts, dispatcher
         var id: String { rawValue }
     }
 
@@ -36,6 +36,7 @@ final class WindowsUISession {
     private let openCapturePicker: (CaptureWindowPicker.Purpose) -> Void
     private let openPickRules: (PickNameFilter.Mode) -> Void
     private let openMapMaskSettings: (() -> Void)?
+    private let openSkillCooldownRules: (() -> Void)?
     var closePickRules: (() -> Void)?
     var selectedPage = "HomePage"
     var dialog: Dialog?
@@ -81,11 +82,13 @@ final class WindowsUISession {
 
     init(model: GameProbeModel, openCapturePicker: @escaping (CaptureWindowPicker.Purpose) -> Void,
          openPickRules: @escaping (PickNameFilter.Mode) -> Void = { _ in },
-         openMapMaskSettings: (() -> Void)? = nil) {
+         openMapMaskSettings: (() -> Void)? = nil,
+         openSkillCooldownRules: (() -> Void)? = nil) {
         self.model = model
         self.openCapturePicker = openCapturePicker
         self.openPickRules = openPickRules
         self.openMapMaskSettings = openMapMaskSettings
+        self.openSkillCooldownRules = openSkillCooldownRules
     }
 
     func expanded(_ key: String, default initial: Bool) -> Binding<Bool> {
@@ -240,7 +243,7 @@ final class WindowsUISession {
         case "GoToHotKeyPageCommand" where page == "TriggerSettingsPage":
             return { self.selectedPage = "HotKeyPage" }
         case "EditSkillCdConfigCommand" where page == "TriggerSettingsPage":
-            return { self.dialog = .skillCooldownRules }
+            return openSkillCooldownRules
         case "OpenMapMaskSettingsCommand" where page == "TriggerSettingsPage":
             return openMapMaskSettings
         case "StartCaptureTestCommand":

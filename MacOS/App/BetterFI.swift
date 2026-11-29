@@ -29,6 +29,7 @@ struct BetterFI: App {
                     openWindow(id: purpose.sceneID)
                 },
                 openMapMaskSettings: { openWindow(id: MapMaskSettingsView.sceneID) },
+                openSkillCooldownRules: { openWindow(id: SkillCooldownRuleWindow.sceneID) },
                 onAttachWindow: { appDelegate.mainWindow = $0 }
             )
             .onDisappear(perform: model.stopCapture)
@@ -75,6 +76,14 @@ struct BetterFI: App {
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
         .defaultSize(width: 620, height: 560)
+        .commandsRemoved()
+
+        Window(SkillCooldownRuleWindow.title, id: SkillCooldownRuleWindow.sceneID) {
+            SkillCooldownRuleWindow(settings: model.skillCooldownSettings)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 560, height: 420)
         .commandsRemoved()
 
         Window("测试图像捕获", id: CapturePreviewWindow.sceneID) {

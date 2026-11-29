@@ -11,13 +11,15 @@ struct BetterFIWindowView: View {
     init(model: GameProbeModel, openCapturePicker: @escaping (CaptureWindowPicker.Purpose) -> Void,
          openPickRules: @escaping (PickNameFilter.Mode) -> Void,
          openMapMaskSettings: @escaping () -> Void,
+         openSkillCooldownRules: @escaping () -> Void,
          onAttachWindow: @escaping (NSWindow) -> Void) {
         _window = State(initialValue: FluentWindowBridge(onAttach: onAttachWindow))
         _session = State(initialValue: WindowsUISession(
             model: model,
             openCapturePicker: openCapturePicker,
             openPickRules: openPickRules,
-            openMapMaskSettings: openMapMaskSettings
+            openMapMaskSettings: openMapMaskSettings,
+            openSkillCooldownRules: openSkillCooldownRules
         ))
     }
 

@@ -90,16 +90,23 @@ final class SkillCooldownOverlay {
                          backingScale: panel.backingScaleFactor)
         }
         CATransaction.commit()
+        panel.contentView?.isHidden = false
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
 
     func hide() {
+        panel?.contentView?.isHidden = true
+    }
+
+    /// 会话结束才移出窗口排序。短暂漏识和零冷却只更新绘制内容。
+    func detach() {
+        hide()
         if panel?.isVisible == true { panel?.orderOut(nil) }
     }
 
     private func makePanel() -> NSPanel {
-        let window = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
-                             backing: .buffered, defer: true)
+        let window = DisplayPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                  backing: .buffered, defer: true)
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false
@@ -119,5 +126,11 @@ final class SkillCooldownOverlay {
         window.contentView = canvas
         panel = window
         return window
+    }
+
+    /// 只承载绘制，游戏继续拥有键盘焦点。
+    private final class DisplayPanel: NSPanel {
+        override var canBecomeKey: Bool { false }
+        override var canBecomeMain: Bool { false }
     }
 }

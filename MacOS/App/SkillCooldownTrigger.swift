@@ -80,12 +80,9 @@ final class SkillCooldownTrigger {
         let identity: String?
         let frames: [NumberFrame]
         let outgoing: Bool
-        let app: NSRunningApplication
-        let windowID: CGWindowID
         let isCurrent: @MainActor () -> Bool
     }
 
-    private static let hudGrace: Duration = .milliseconds(900)
     private static let partyKeys = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4].map { CGKeyCode($0) }
     private let settings: SkillCooldownSettings
     private let overlay: SkillCooldownOverlay
@@ -104,6 +101,7 @@ final class SkillCooldownTrigger {
     private var nextSample = ContinuousClock.now
     private var nextTeamRead = ContinuousClock.now
     private var lastHUD: ContinuousClock.Instant?
+    private var missingHUDSince: ContinuousClock.Instant?
     private var layout: OverlayLayout?
     private var layoutCandidate: Double?
     private var active: ActiveFrame?
@@ -150,7 +148,7 @@ final class SkillCooldownTrigger {
         let (app, windowID) = (frame.app, frame.windowID)
         let now = ContinuousClock.now
         expireHUD(at: now)
-        guard isCurrent(), now >= nextSample, now - displayedAt < .milliseconds(300) else { return }
+        guard now >= nextSample, now - displayedAt < .milliseconds(300), isCurrent() else { return }
         let recentCast = active.flatMap { skillUses[$0.slot] }.map { now - $0.releasedAt < .milliseconds(250) } ?? false
         nextSample = now + .milliseconds(lastHUD == nil ? 100 : (inTransition(at: now) || recentCast ? 16 : 48))
         let token = generation
@@ -172,6 +170,8 @@ final class SkillCooldownTrigger {
                 } else {
                     let (image, _) = MapCaptureContent.cropWindowSurface(windowImage, reportedContent: frame.content)
                     let command: MapRecognitionWorker.Command = identify ? .skillCooldownTeam : .skillCooldownHUD
+                    // 队伍头像识别可能尚未预热或漏识。下一帧优先恢复轻量 HUD 识别。
+                    if identify { nextTeamRead = now + .milliseconds(700) }
                     let hud = try await worker.recognize(HUD?.self, command: command, image: image)
                     sample = Sample(source: windowImage, image: image, hud: hud)
                     didIdentify = identify
@@ -196,10 +196,11 @@ final class SkillCooldownTrigger {
                 }
                 clearCoOpObservation()
                 guard let hud else {
-                    render(app: app, windowID: windowID)
+                    if missingHUDSince == nil { missingHUDSince = .now }
                     return
                 }
                 lastHUD = .now
+                missingHUDSince = nil
                 if layout == nil || (hud.activeSlot == active?.slot && !inTransition(at: .now)) {
                     updateLayout(offsetY: hud.offsetY, imageSize: MapRecognitionWorker.skillFrameSize(sample.image))
                 }
@@ -241,10 +242,8 @@ final class SkillCooldownTrigger {
                             }
                         }
                     }
-                    startSkillKeyPolling(in: app, windowID: windowID)
                 }
-                applyPendingFallbacks(at: .now)
-                render(app: app, windowID: windowID)
+                startSkillKeyPolling(in: app, windowID: windowID)
             } catch {
                 guard !Task.isCancelled, token == generation, settings.enabled, isCurrent() else { return }
                 clearCoOpObservation()
@@ -253,7 +252,6 @@ final class SkillCooldownTrigger {
                     logger.error("冷却提示识别失败：\(error.localizedDescription, privacy: .public)")
                 }
                 nextSample = .now + (lastHUD == nil ? .seconds(1) : .milliseconds(100))
-                render(app: app, windowID: windowID)
             }
         }
     }
@@ -264,6 +262,7 @@ final class SkillCooldownTrigger {
         cachedSample = nil
         nextSample = .now
         leaveHUD()
+        overlay.detach()
         clearCoOpObservation()
         if discardCooldowns {
             cooldowns = Array(repeating: nil, count: 4)
@@ -282,6 +281,7 @@ final class SkillCooldownTrigger {
 
     private func leaveHUD() {
         lastHUD = nil
+        missingHUDSince = nil
         layout = nil
         layoutCandidate = nil
         active = nil
@@ -386,7 +386,10 @@ final class SkillCooldownTrigger {
     }
 
     private func expireHUD(at now: ContinuousClock.Instant) {
-        guard let lastHUD, !inTransition(at: now), now - lastHUD >= Self.hudGrace else { return }
+        guard let lastHUD, !inTransition(at: now) else { return }
+        // 连续有效帧确认离开 HUD 可以更快收起，取帧重连或识别繁忙时保留上次布局。
+        guard missingHUDSince.map({ now - $0 >= .milliseconds(650) }) == true
+                || now - lastHUD >= .seconds(2) else { return }
         leaveHUD()
     }
 
@@ -408,7 +411,7 @@ final class SkillCooldownTrigger {
                 self.pollKeys(in: app, at: now)
                 if now >= nextRender {
                     guard self.settings.enabled, PlayCoverGame.isForeground(app) else {
-                        self.leaveHUD()
+                        self.reset()
                         return
                     }
                     self.expireHUD(at: now)
@@ -500,7 +503,7 @@ final class SkillCooldownTrigger {
         guard !frames.isEmpty, outgoing || !pendingNumbers.contains(where: { $0.slot == slot && $0.outgoing }) else { return }
         pendingNumbers.removeAll { $0.slot == slot }
         let job = NumberRead(slot: slot, identity: team[slot], frames: frames, outgoing: outgoing,
-                             app: context.app, windowID: context.windowID, isCurrent: context.isCurrent)
+                             isCurrent: context.isCurrent)
         if outgoing { pendingNumbers.insert(job, at: 0) }
         else { pendingNumbers.append(job) }
         startNumberRecognition()
@@ -522,7 +525,6 @@ final class SkillCooldownTrigger {
                         let remaining = try await numberWorker.recognize(Double?.self, command: .skillCooldownNumber, image: number.image)
                         guard validNumberRead(token, number: number, job: job), let remaining else { continue }
                         setCooldown(remaining, slot: job.slot, at: number.time)
-                        render(app: job.app, windowID: job.windowID)
                         break
                     } catch {
                         if !Task.isCancelled {

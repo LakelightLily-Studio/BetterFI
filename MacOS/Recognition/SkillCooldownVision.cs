@@ -15,8 +15,12 @@ internal sealed class SkillCooldownVision(string assets, string recognition) : I
     private const int ReferenceIndexY = 259;
     /// <summary>同一会话中仅从资源包载入一次各识别模板。</summary>
     private readonly Dictionary<string, Mat> _templates = [];
-    /// <summary>复用 Paddle 单行文字模型，启动时在后台预热。</summary>
-    private readonly PickItemOcr _ocr = new(Path.Combine(recognition, "PickOcr"));
+    /// <summary>同一画面尺寸复用缩放后的模板。</summary>
+    private readonly Dictionary<string, Mat> _scaledTemplates = [];
+    /// <summary>缩放模板当前使用的宽度比例。</summary>
+    private double _templateScale = 1d;
+    /// <summary>只有读取冷却数字的进程才加载 Paddle 模型。</summary>
+    private PickItemOcr? _ocr;
     /// <summary>首次同步队伍时才载入头像模型。</summary>
     private SkillCooldownAvatarClassifier? _classifier;
 
@@ -95,6 +99,7 @@ internal sealed class SkillCooldownVision(string assets, string recognition) : I
     /// <summary>仅识别客户端按原版位置截取的战技冷却文字区域。</summary>
     public double? ReadNumber(Mat image)
     {
+        _ocr ??= new PickItemOcr(Path.Combine(recognition, "PickOcr"));
         // 小窗口中的数字边缘经过缩放后不再是纯白，先恢复字形轮廓再取亮像素。
         using var enlarged = new Mat();
         var small = image.Width < 32;
@@ -134,8 +139,7 @@ internal sealed class SkillCooldownVision(string assets, string recognition) : I
         region &= new Rect(0, 0, gray.Width, gray.Height);
         if (region.Width <= 0 || region.Height <= 0)
             return null;
-        using var resized = new Mat();
-        Cv2.Resize(template, resized, default, scale, scale, InterpolationFlags.Area);
+        var resized = ScaledTemplate(name, template, scale);
         if (region.Width < resized.Width || region.Height < resized.Height)
             return null;
 
@@ -143,6 +147,27 @@ internal sealed class SkillCooldownVision(string assets, string recognition) : I
         var (point, score) = TemplateMatchHelper.MatchTemplate(search, resized, TemplateMatchModes.CCoeffNormed);
         return double.IsFinite(score) && score >= threshold
             ? new Rect(region.X + point.X, region.Y + point.Y, resized.Width, resized.Height) : null;
+    }
+
+    /// <summary>保留当前尺度的模板，窗口缩放时释放旧尺寸。</summary>
+    private Mat ScaledTemplate(string name, Mat template, double scale)
+    {
+        if (_templateScale != scale)
+        {
+            foreach (var cached in _scaledTemplates.Values)
+                cached.Dispose();
+            _scaledTemplates.Clear();
+            _templateScale = scale;
+        }
+        if (scale == 1d)
+            return template;
+        if (!_scaledTemplates.TryGetValue(name, out var resized))
+        {
+            resized = new Mat();
+            Cv2.Resize(template, resized, default, scale, scale, InterpolationFlags.Area);
+            _scaledTemplates.Add(name, resized);
+        }
+        return resized;
     }
 
     /// <summary>复用原版对非出战编号白底黑字的检查。仅在有唯一候选时回退到颜色判断。</summary>
@@ -248,7 +273,9 @@ internal sealed class SkillCooldownVision(string assets, string recognition) : I
     {
         foreach (var template in _templates.Values)
             template.Dispose();
+        foreach (var template in _scaledTemplates.Values)
+            template.Dispose();
         _classifier?.Dispose();
-        _ocr.Dispose();
+        _ocr?.Dispose();
     }
 }

@@ -62,6 +62,7 @@ final class MapMaskTrigger {
     private var lastError: String?
     private var lastRecognition: Recognition?
     private var lastMiniMapStatus: MiniMapStatus?
+    private var lastMiniMapFixAt: ContinuousClock.Instant?
     private var preparedMiniMap = false
     private var streamGeneration: UInt64?
     private var latestImage: CGImage?
@@ -84,7 +85,9 @@ final class MapMaskTrigger {
         let now = ContinuousClock.now
         guard now >= nextSampleAt, now - displayedAt < .milliseconds(650) else { return }
         if preparedMiniMap || !model.miniMapEnabled {
-            nextSampleAt = now + .milliseconds(lastRecognition?.result.mini != nil ? 75 : 180)
+            // 单帧丢失时维持跟踪频率，让下一帧在浮窗过期前有机会恢复定位。
+            let tracking = lastMiniMapFixAt.map { now - $0 < .milliseconds(400) } ?? false
+            nextSampleAt = now + .milliseconds(tracking ? 75 : 180)
         }
         pending = Frame(image: image, surfaceContent: surfaceContent, displayedAt: displayedAt, repeated: repeated,
                         app: app, windowID: windowID, windowSize: windowSize, generation: generation, isCurrent: isCurrent)
@@ -103,6 +106,7 @@ final class MapMaskTrigger {
         overlay.hide()
         lastRecognition = nil
         lastMiniMapStatus = nil
+        lastMiniMapFixAt = nil
         nextSampleAt = .now
     }
 
@@ -178,9 +182,11 @@ final class MapMaskTrigger {
         }
         // 特征首次加载可能超时。保留识别结果，供取帧器确认仍是同一张静止画面时复用。
         lastRecognition = recognition
-        let age = ContinuousClock.now - frame.displayedAt
+        let now = ContinuousClock.now
+        let age = now - frame.displayedAt
         let gameArea = recognition.result.content?.inContent(recognition.recognizedArea) ?? recognition.recognizedArea
         if recognition.result.status == .bigMap || recognition.result.status == .otherInterface {
+            if age < .milliseconds(800) { lastMiniMapFixAt = nil }
             if model.miniMapEnabled { reportMiniMap(.otherInterface, image: frame.image) }
         }
         if let map = recognition.result.map, age < .milliseconds(800) {
@@ -196,6 +202,8 @@ final class MapMaskTrigger {
                 nextSampleAt = .now
                 return
             }
+            lastMiniMapFixAt = now
+            nextSampleAt = min(nextSampleAt, now + .milliseconds(75))
             let area = MapMaskProjection.windowArea(of: mini.area.inContent(gameArea),
                                                    capturedContent: recognition.capturedContent)
             let count = overlay.render(area: area, isMiniMap: true,

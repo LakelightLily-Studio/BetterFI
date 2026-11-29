@@ -4,6 +4,8 @@ import SwiftUI
 /// 透明浮窗跟随独立游戏窗口。小地图和普通鼠标操作始终穿透。
 @MainActor
 final class MapMaskOverlay {
+    /// 覆盖跟踪中偶发丢帧和下一次识别的时间，同时限制旧点位在移动中的保留时间。
+    private static let movingMiniMapLifetime: Duration = .milliseconds(250)
     private let model: MapMaskModel
     private let canvas = MapMaskCanvas()
     private var panel: NSPanel?
@@ -77,7 +79,12 @@ final class MapMaskOverlay {
         canvas.isMiniMap = isMiniMap
         canvas.miniMapArea = isMiniMap ? drawingArea : nil
         canvas.markers = markers
-        visibleUntil = .now + .milliseconds(isMiniMap ? (stableFrame ? 400 : 200) : 800)
+        let lifetime: Duration = switch (isMiniMap, stableFrame) {
+        case (true, true): .milliseconds(400)
+        case (true, false): Self.movingMiniMapLifetime
+        case (false, _): .milliseconds(800)
+        }
+        visibleUntil = .now + lifetime
         if !window.isVisible { window.orderFrontRegardless() }
         startMonitor(app: app, windowID: windowID)
         updateMouseState()
@@ -100,7 +107,7 @@ final class MapMaskOverlay {
     /// 画面开始变化后，静止帧的定位只保留到下一次正常更新窗口。
     func noteNewFrame() {
         guard canvas.isMiniMap, let visibleUntil else { return }
-        self.visibleUntil = min(visibleUntil, .now + .milliseconds(200))
+        self.visibleUntil = min(visibleUntil, .now + Self.movingMiniMapLifetime)
     }
 
     /// 小地图短暂失去匹配时沿用上一帧，超过有效期由监视器收起。

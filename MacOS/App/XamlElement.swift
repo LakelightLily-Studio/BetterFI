@@ -325,7 +325,7 @@ enum WindowsViews {
         row.children.insert(detect, at: browseIndex)
     }
 
-    /// 移除自动配音入口，显示拾取使用的文字识别引擎和备用方式。
+    /// 移除未提供的触发入口，适配地图遮罩、传送和拾取的设置。
     private static func adaptTriggerSettings(in document: XamlElement) {
         if let container = document.first(where: { $0.children.contains(where: { $0.name == "QuestVoiceCard" }) }) {
             container.children.removeAll { $0.name == "QuestVoiceCard" }
@@ -341,6 +341,15 @@ enum WindowsViews {
                 "Margin": "16,0,16,16",
                 "HorizontalAlignment": "Left"
             ]))
+        }
+        let fishingBinding = "Config.AutoFishingConfig.Enabled"
+        let isHalfAutoFishing: (XamlElement) -> Bool = { card in
+            card.name == "CardExpander" && card.property("Header")?.first(where: {
+                XamlElement.binding($0["IsChecked"]) == fishingBinding
+            }) != nil
+        }
+        if let container = document.first(where: { $0.children.contains(where: isHalfAutoFishing) }) {
+            container.children.removeAll(where: isHalfAutoFishing)
         }
         updateDescendants(in: document) { element in
             if XamlElement.binding(element["IsChecked"]) == "Config.MapMaskConfig.MiniMapMaskEnabled" {

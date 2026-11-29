@@ -9,6 +9,13 @@ import UniformTypeIdentifiers
 @Observable
 final class GameProbeModel {
     private static let pickLogger = Logger(subsystem: "io.bettergi.mac.prototype", category: "AutoPick")
+
+    private struct PickFrameRecognition {
+        let prompt: PickPrompt
+        let started: ContinuousClock.Instant
+        let finished: ContinuousClock.Instant
+        let transitionAge: Duration?
+    }
     /// 截图器后台检测到的游戏运行状态。
     enum GameAvailability: String {
         case notRunning
@@ -699,33 +706,51 @@ final class GameProbeModel {
                             }
                         }
                     }
-                    if runStory {
+                    func storyOwnsFrame() async throws -> Bool {
                         do {
-                            if try await story.process(image, displayedAt: displayedAt, maxAge: maxAge, source: source,
-                                                       app: app, windowSize: captureWindowSize,
-                                                       key: pickKey, keyCode: autoPickKeyCode,
-                                                       isCurrent: canConsume, report: { message in
-                                                           if self.status != message { self.status = message }
-                                                       }, receivedFrame: {
-                                                           if storyCaptureIssue != nil {
-                                                               storyCaptureIssue = nil
-                                                               self.status = "自动剧情已就绪，等待识别对话。"
-                                                           }
-                                                       }) { return }
+                            return try await story.process(image, displayedAt: displayedAt, maxAge: maxAge, source: source,
+                                                           app: app, windowSize: captureWindowSize,
+                                                           key: pickKey, keyCode: autoPickKeyCode,
+                                                           isCurrent: canConsume, report: { message in
+                                                               if self.status != message { self.status = message }
+                                                           }, receivedFrame: {
+                                                               if storyCaptureIssue != nil {
+                                                                   storyCaptureIssue = nil
+                                                                   self.status = "自动剧情已就绪，等待识别对话。"
+                                                               }
+                                                           })
                         } catch {
                             try Task.checkCancellation()
                             if canConsume() { showStoryCaptureIssue(error.localizedDescription) }
-                            return
+                            return true
                         }
                     }
+
                     // 静止样本可补判一次过期或未就绪的识别，但同一个采集样本最多发送一次交互。
-                    if isAutoPicking, capturedAt != lastPickedCapture {
-                        let pickMaxAge = runTeleport && !runStory ? min(maxAge, .milliseconds(150)) : maxAge
-                        let previousInput = lastInput
-                        lastInput = try await processAutoPickFrame(image, pixels: pixels, displayedAt: displayedAt,
-                                                                   maxAge: pickMaxAge,
-                                                                   lastInput: lastInput, pickKey: pickKey, in: app,
-                                                                   isCurrent: { canConsume() && self.isAutoPicking })
+                    let shouldReadPick = isAutoPicking && capturedAt != lastPickedCapture
+                    let pickMaxAge = runTeleport && !runStory ? min(maxAge, .milliseconds(150)) : maxAge
+                    let previousInput = lastInput
+                    let canPick: @MainActor () -> Bool = { canConsume() && self.isAutoPicking }
+                    let prepared: PickFrameRecognition?
+                    if runStory && shouldReadPick && teleportGame == nil && story.canPreparePickConcurrently {
+                        // 同帧只并行做识别。名单判断和输入必须等剧情确认让出画面。
+                        async let earlyPick = prepareAutoPickFrame(image, pixels: pixels, displayedAt: displayedAt,
+                                                                   maxAge: pickMaxAge, lastInput: previousInput,
+                                                                   pickKey: pickKey, isCurrent: canPick)
+                        if try await storyOwnsFrame() {
+                            _ = try? await earlyPick
+                            return
+                        }
+                        prepared = try await earlyPick
+                    } else {
+                        if runStory, try await storyOwnsFrame() { return }
+                        prepared = shouldReadPick ? try await prepareAutoPickFrame(image, pixels: pixels, displayedAt: displayedAt,
+                            maxAge: pickMaxAge, lastInput: previousInput, pickKey: pickKey, isCurrent: canPick) : nil
+                    }
+                    if let prepared {
+                        lastInput = try await processAutoPickFrame(image, prepared: prepared, displayedAt: displayedAt,
+                                                                   maxAge: pickMaxAge, lastInput: previousInput,
+                                                                   pickKey: pickKey, in: app, isCurrent: canPick)
                         if lastInput != previousInput {
                             lastPickedCapture = capturedAt
                             return
@@ -804,16 +829,16 @@ final class GameProbeModel {
         }
     }
 
-    /// 截图和流帧走同一套名单、拾取动画与发键检查。
-    private func processAutoPickFrame(_ image: CGImage, pixels: PickFramePixels?,
+    /// 读取本帧的提示和必要的名称，剧情与拾取互斥的决定由调用方做出。
+    private func prepareAutoPickFrame(_ image: CGImage, pixels: PickFramePixels?,
                                       displayedAt: ContinuousClock.Instant, maxAge: Duration,
-                                      lastInput: ContinuousClock.Instant?, pickKey: String, in app: NSRunningApplication,
-                                      isCurrent: @MainActor () -> Bool) async throws -> ContinuousClock.Instant? {
+                                      lastInput: ContinuousClock.Instant?, pickKey: String,
+                                      isCurrent: @MainActor () -> Bool) async throws -> PickFrameRecognition? {
         try Task.checkCancellation()
         let sinceLastInput = lastInput.map { displayedAt - $0 }
         // 流可能在按键期间收到帧，松开后的 10 ms 内仍跳过这些画面。
-        if let sinceLastInput, sinceLastInput < .milliseconds(10) { return lastInput }
-        guard isCurrent(), ContinuousClock.now - displayedAt <= maxAge else { return lastInput }
+        if let sinceLastInput, sinceLastInput < .milliseconds(10) { return nil }
+        guard isCurrent(), ContinuousClock.now - displayedAt <= maxAge else { return nil }
         let started = ContinuousClock.now
         let filter = nameFilter
         let transitionAge = pickTransitionSince.map { displayedAt - $0 }
@@ -822,8 +847,17 @@ final class GameProbeModel {
                                            needsName: filter.decisionWithoutName(isExcludedIcon: false) == nil,
                                            needsExcludedName: filter.decisionWithoutName(isExcludedIcon: true) == nil,
                                            transitionWaitExpired: transitionWaitExpired)
-        let recognizedAt = ContinuousClock.now
+        return PickFrameRecognition(prompt: match, started: started, finished: .now, transitionAge: transitionAge)
+    }
+
+    /// 剧情放行后，按名单和当前帧有效期检查，再投递一次输入。
+    private func processAutoPickFrame(_ image: CGImage, prepared: PickFrameRecognition,
+                                      displayedAt: ContinuousClock.Instant, maxAge: Duration,
+                                      lastInput: ContinuousClock.Instant?, pickKey: String, in app: NSRunningApplication,
+                                      isCurrent: @MainActor () -> Bool) async throws -> ContinuousClock.Instant? {
         guard isCurrent(), ContinuousClock.now - displayedAt <= maxAge else { return lastInput }
+        let match = prepared.prompt
+        let transitionAge = prepared.transitionAge
 
         if match.isTransitioning {
             if pickTransitionSince == nil { pickTransitionSince = displayedAt }
@@ -851,12 +885,13 @@ final class GameProbeModel {
             return lastInput
         }
 
-        if match.isTransitioning && !transitionWaitExpired {
+        if match.isTransitioning && !PickFrameRunner.transitionWaitExpired(transitionAge) {
             status = "拾取列表正在变化，等待下一帧。"
             return lastInput
         }
 
-        let decision = try await evaluatePick(match: match, in: image, pickKey: pickKey)
+        let decision = try await evaluatePick(match: match, in: image, pickKey: pickKey,
+                                              retryPaddle: match.nameAttempted != true)
         guard isCurrent() else { return lastInput }
         guard decision.shouldPick else {
             status = decision.reason
@@ -869,7 +904,7 @@ final class GameProbeModel {
                 isCurrent() && ContinuousClock.now - displayedAt <= maxAge
             }) {
                 try await PlayCoverGame.tap(autoPickKeyCode, in: app, holdDuration: .milliseconds(10)) { downAt in
-                    Self.pickLogger.debug("\(pickKey, privacy: .public) 已发送 · 帧到键 \(Self.milliseconds(downAt - displayedAt)) ms · 请求 \(Self.milliseconds(recognizedAt - started)) ms · 返回到键 \(Self.milliseconds(downAt - recognizedAt)) ms")
+                    Self.pickLogger.debug("\(pickKey, privacy: .public) 已发送 · 帧到键 \(Self.milliseconds(downAt - displayedAt)) ms · 请求 \(Self.milliseconds(prepared.finished - prepared.started)) ms · 返回到键 \(Self.milliseconds(downAt - prepared.finished)) ms")
                 }
             }
             if sent {
@@ -1388,7 +1423,8 @@ final class GameProbeModel {
         }
     }
 
-    private func readItemName(match: PickPrompt, in image: CGImage?, pickKey: String) async throws -> String? {
+    private func readItemName(match: PickPrompt, in image: CGImage?, pickKey: String,
+                              retryPaddle: Bool = true) async throws -> String? {
         if !match.text.isEmpty {
             // 进程已经识别了本帧名称，无需再裁剪、计算指纹或调用另一个 actor。
             itemNameMilliseconds = 0
@@ -1398,22 +1434,27 @@ final class GameProbeModel {
         guard let image else { return nil }
         let started = ContinuousClock.now
         let result = try await itemNameRecognizer.recognize(in: image, prompt: match,
-                                                            paddle: recognizer, pickKey: pickKey)
+                                                            paddle: retryPaddle ? recognizer : nil, pickKey: pickKey)
         try Task.checkCancellation()
-        itemNameMilliseconds = Self.milliseconds(ContinuousClock.now - started)
+        let elapsed = Self.milliseconds(ContinuousClock.now - started)
+        itemNameMilliseconds = elapsed
+        if elapsed >= 25 {
+            Self.pickLogger.debug("\(pickKey, privacy: .public) 后备名称识别 \(elapsed) ms · 重试 Paddle \(retryPaddle)")
+        }
         let name = result.text.isEmpty ? nil : result.text
         lastItemName = name ?? ""
         return name
     }
 
-    private func evaluatePick(match: PickPrompt, in image: CGImage?, pickKey: String) async throws -> PickDecision {
+    private func evaluatePick(match: PickPrompt, in image: CGImage?, pickKey: String,
+                              retryPaddle: Bool = true) async throws -> PickDecision {
         let filter = nameFilter
         if let decision = filter.decisionWithoutName(isExcludedIcon: match.isExcludedIcon) {
             lastItemName = ""
             lastPickDecision = decision.reason
             return decision
         }
-        let name = try await readItemName(match: match, in: image, pickKey: pickKey)
+        let name = try await readItemName(match: match, in: image, pickKey: pickKey, retryPaddle: retryPaddle)
         let decision = nameFilter.decide(name, isExcludedIcon: match.isExcludedIcon)
         lastPickDecision = decision.reason
         return decision

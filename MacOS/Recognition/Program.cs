@@ -146,6 +146,7 @@ try
                     {
                         Text = name?.Text ?? "",
                         Confidence = name?.Score ?? 0,
+                        NameAttempted = true,
                         NameMilliseconds = (int)Stopwatch.GetElapsedTime(nameStarted).TotalMilliseconds
                     };
                 }
@@ -479,4 +480,4 @@ internal sealed class PromptTransitionState
 internal readonly record struct PromptMatch(bool Detected, double Score, int X, int Y,
     int TextX, int TextY, int TextWidth, int TextHeight, bool IsTransitioning, bool IsExcludedIcon,
     bool IsLKeyPresent, bool RequiresScroll, string Text = "", float Confidence = 0,
-    int MatchMilliseconds = 0, int NameMilliseconds = 0);
+    int MatchMilliseconds = 0, int NameMilliseconds = 0, bool NameAttempted = false);

@@ -14,6 +14,7 @@ struct PickPrompt: Decodable, Sendable {
     let requiresScroll: Bool
     let text: String
     let confidence: Float
+    var nameAttempted: Bool? = nil
     var matchMilliseconds: Int? = nil
     var nameMilliseconds: Int? = nil
 
@@ -28,6 +29,7 @@ struct PickPrompt: Decodable, Sendable {
                     textX: left, textY: top, textWidth: right - left, textHeight: bottom - top,
                     isTransitioning: isTransitioning, isExcludedIcon: isExcludedIcon,
                     isLKeyPresent: isLKeyPresent, requiresScroll: requiresScroll,
-                    text: text, confidence: confidence)
+                    text: text, confidence: confidence, nameAttempted: nameAttempted,
+                    matchMilliseconds: matchMilliseconds, nameMilliseconds: nameMilliseconds)
     }
 }

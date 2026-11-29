@@ -339,7 +339,8 @@ struct RecognitionBenchmark {
         let waiting = try await recognizer.detect(in: transitionFrame, needsName: true)
         _ = try await recognizer.detect(in: ocrImage)
         let expired = try await recognizer.detect(in: transitionFrame, needsName: true, transitionWaitExpired: true)
-        guard waiting.isTransitioning, waiting.text.isEmpty, expired.isTransitioning, expired.text == "薄荷" else {
+        guard waiting.isTransitioning, waiting.text.isEmpty, waiting.nameAttempted != true,
+              expired.isTransitioning, expired.text == "薄荷", expired.nameAttempted == true else {
             fatalError("过渡等待与同请求 OCR 的时序异常：\(waiting), \(expired)")
         }
         print("动画等待到期后同次请求返回名称检查通过")

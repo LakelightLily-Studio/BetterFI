@@ -62,6 +62,9 @@ final class AutoStoryTrigger {
         await vision.warmUp()
     }
 
+    /// 只有临近剧情检测且剧情尚未占用画面时，才在另一条队列提前跑同帧拾取识别。
+    var canPreparePickConcurrently: Bool { !handlesScreen && ContinuousClock.now >= nextCheck }
+
     /// 返回剧情是否占有画面，避免拾取把对话交互键当作地面拾取。
     func process(_ image: CGImage, displayedAt: ContinuousClock.Instant, maxAge: Duration,
                  source: PlayCoverGame.WindowSource, app: NSRunningApplication, windowSize: CGSize?,

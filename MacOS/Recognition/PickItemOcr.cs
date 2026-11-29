@@ -9,6 +9,9 @@ using YamlDotNet.RepresentationModel;
 
 namespace BetterFI.Mac.Recognition;
 
+/// <summary>与 macOS 区域识别请求的高四位对应，零值沿用自动切换。</summary>
+internal enum PickOcrEngine { Automatic = 0, Yap = 1, Paddle = 2 }
+
 /// <summary>复用原版 Yap 和 PP-OCRv6，模型在拾取进程启动时异步预热。</summary>
 internal sealed class PickItemOcr(string directory) : IDisposable
 {
@@ -22,6 +25,8 @@ internal sealed class PickItemOcr(string directory) : IDisposable
     private OcrRecognizerResult? _lastResult;
     /// <summary>用于选择缓存所覆盖的区域并记录实际识别引擎。</summary>
     private string _lastEngine = "";
+    /// <summary>缓存只复用于同一识别方式。</summary>
+    private PickOcrEngine _lastMode;
 
     /// <summary>识别已分离的单行文字。调用方可为不能重取的画面短暂等待预热。</summary>
     public OcrRecognizerResult? RecognizeLine(Mat line, TimeSpan initialWait = default)
@@ -66,10 +71,11 @@ internal sealed class PickItemOcr(string directory) : IDisposable
     }
 
     /// <summary>识别已经裁剪好的灰度名称区域，并在相同像素时复用结果。</summary>
-    public (OcrRecognizerResult? Name, string Engine, bool? HasVisibleText) ReadGray(Mat image)
+    public (OcrRecognizerResult? Name, string Engine, bool? HasVisibleText) ReadGray(Mat image, PickOcrEngine mode)
     {
-        var yap = _yap.IsCompletedSuccessfully ? _yap.Result : null;
-        if (yap is null && (!_model.IsCompletedSuccessfully || _model.Result is null))
+        var yap = mode != PickOcrEngine.Paddle && _yap.IsCompletedSuccessfully ? _yap.Result : null;
+        var canUsePaddle = mode != PickOcrEngine.Yap && _model.IsCompletedSuccessfully && _model.Result is not null;
+        if (yap is null && !canUsePaddle)
             return (null, "", null);
 
         try
@@ -82,11 +88,11 @@ internal sealed class PickItemOcr(string directory) : IDisposable
                 Math.Min(bounds.Right + 5, image.Width), image.Height));
             var cachedInput = _lastEngine == "Yap" ? image : line;
             var pixels = CopyPixels(cachedInput);
-            if (_lastWidth == cachedInput.Width && _lastPixels is not null && pixels.AsSpan().SequenceEqual(_lastPixels))
+            if (_lastMode == mode && _lastWidth == cachedInput.Width && _lastPixels is not null && pixels.AsSpan().SequenceEqual(_lastPixels))
                 return (_lastResult, _lastEngine, true);
 
             var quick = TryYap(yap, image);
-            var result = quick ?? RecognizeLine(line);
+            var result = quick ?? (canUsePaddle ? RecognizeLine(line) : null);
             if (result is null)
                 return (null, "", true);
 
@@ -95,6 +101,7 @@ internal sealed class PickItemOcr(string directory) : IDisposable
             _lastWidth = actualInput.Width;
             _lastPixels = ReferenceEquals(cachedInput, actualInput) ? pixels : CopyPixels(actualInput);
             _lastEngine = quick is null ? "Paddle" : "Yap";
+            _lastMode = mode;
             return (_lastResult, _lastEngine, true);
         }
         catch (Exception error) when (error is OnnxRuntimeException or OpenCVException)

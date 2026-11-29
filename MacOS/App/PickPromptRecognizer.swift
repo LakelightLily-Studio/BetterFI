@@ -56,7 +56,8 @@ actor PickPromptRecognizer {
     }
 
     func detect(in image: CGImage, pixels: PickFramePixels? = nil, pickKey: String = "F", needsName: Bool = false,
-                needsExcludedName: Bool = false, transitionWaitExpired: Bool = false) throws -> PickPrompt {
+                needsExcludedName: Bool = false, transitionWaitExpired: Bool = false,
+                ocrEngine: PickOCREngine = .automatic) throws -> PickPrompt {
         try Task.checkCancellation()
         let started = ContinuousClock.now
         let scale = min(1080 / Double(image.height), 1)
@@ -98,7 +99,7 @@ actor PickPromptRecognizer {
                     scrollVisible = scrollIndicatorVisible(in: image, referenceWidth: width, referenceHeight: height)
                 }
                 let flags = (scrollVisible ? 1 : 0) | (needsName ? 2 : 0)
-                    | (needsExcludedName ? 4 : 0) | (transitionWaitExpired ? 8 : 0)
+                    | (needsExcludedName ? 4 : 0) | (transitionWaitExpired ? 8 : 0) | ocrEngine.requestFlags
                 buffer.storeBytes(of: UInt8(flags), toByteOffset: 2 * MemoryLayout<UInt32>.size, as: UInt8.self)
             }
             let preparedAt = ContinuousClock.now

@@ -388,21 +388,12 @@ enum WindowsViews {
             }
             if element.name == "ComboBox",
                XamlElement.binding(element["SelectedItem"]) == "Config.AutoPickConfig.OcrEngine" {
-                return XamlElement(id: element.id, name: "ui:TextBlock", attributes: [
-                    "Grid.Row": "0",
-                    "Grid.RowSpan": "2",
-                    "Grid.Column": "1",
-                    "Width": "100",
-                    "Margin": "0,0,8,0",
-                    "VerticalAlignment": "Center",
-                    "TextWrapping": "Wrap",
-                    "Text": "{i18n:T PaddleOCR}"
-                ])
+                return element.updating(["Width": "132"])
             }
             if let text = XamlElement.display(element["Text"]),
                text == "Paddle可识别所有文字，速度慢，消耗少；Yap可识别部分文字，快且准，消耗大" {
                 return element.updating([
-                    "Text": "{i18n:T 拾取名称优先使用原版 PaddleOCR 单行识别，结果不确定时使用 Apple Vision。}"
+                    "Text": "{i18n:T 自动切换优先尝试 Yap，再用 Paddle 或 Apple Vision 补判。手动选择时只使用所选引擎。}"
                 ])
             }
             return nil

@@ -341,12 +341,31 @@ struct RecognitionBenchmark {
             ]
             nameContext.textPosition = CGPoint(x: 1210, y: 653)
             CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: item, attributes: attributes)), nameContext)
-            let match = try await recognizer.detect(in: nameContext.makeImage()!, needsName: true)
+            let nameImage = nameContext.makeImage()!
+            let match = try await recognizer.detect(in: nameImage, needsName: true)
             guard match.text == item, match.nameEngine == expectedEngine, match.nameHasVisibleText == true else {
                 fatalError("名称专用模型或 Paddle 回退异常：\(item) · \(match)")
             }
+            let paddleOnly = try await recognizer.detect(in: nameImage, needsName: true, ocrEngine: .paddle)
+            guard paddleOnly.text == item, paddleOnly.nameEngine == "Paddle" else {
+                fatalError("指定 Paddle 后使用了其他引擎或缓存：\(paddleOnly)")
+            }
+            let yapOnly = try await recognizer.detect(in: nameImage, needsName: true, ocrEngine: .yap)
+            if expectedEngine == "Yap" {
+                guard yapOnly.text == item, yapOnly.nameEngine == "Yap" else {
+                    fatalError("指定 Yap 后使用了其他引擎或缓存：\(yapOnly)")
+                }
+            } else {
+                guard yapOnly.text.isEmpty, yapOnly.nameAttempted == true else {
+                    fatalError("指定 Yap 后仍回退到 Paddle：\(yapOnly)")
+                }
+            }
+            let automatic = try await recognizer.detect(in: nameImage, needsName: true, ocrEngine: .automatic)
+            guard automatic.text == item, automatic.nameEngine == expectedEngine else {
+                fatalError("恢复自动切换后仍受其他模式的缓存影响：\(automatic)")
+            }
         }
-        print("Yap 高置信已知名称和低置信文本回退 Paddle 检查通过")
+        print("自动切换、手动 Yap 和 Paddle 以及跨模式缓存检查通过")
         let blankName = try await recognizer.detect(in: image, needsName: true)
         guard blankName.detected, blankName.text.isEmpty, blankName.nameHasVisibleText == false else {
             fatalError("只出现拾取键时，名称区应报告尚无明显文字")

@@ -71,6 +71,8 @@ final class GameProbeModel {
     @ObservationIgnored private var pickFrameRateRevision = 0
     private static let pickFrameRateKey = "AutoPickCaptureFrameRate"
     static let supportedPickFrameRates = [60, 120]
+    private(set) var pickOCREngine = PickOCREngine.automatic
+    private static let pickOCREngineKey = "AutoPickOCREngine"
     private static let linkedStartEnabledKey = "LinkedStartGenshinEnabled"
     private static let autoPickEnabledKey = "AutoPickEnabled"
     private static let autoPickKeyKey = "AutoPickKey"
@@ -209,6 +211,8 @@ final class GameProbeModel {
         if (1...Int(Int32.max)).contains(savedInterval) { triggerInterval = savedInterval }
         let savedPickFrameRate = UserDefaults.standard.integer(forKey: Self.pickFrameRateKey)
         if Self.supportedPickFrameRates.contains(savedPickFrameRate) { pickFrameRate = savedPickFrameRate }
+        if let savedEngine = UserDefaults.standard.string(forKey: Self.pickOCREngineKey),
+           let engine = PickOCREngine(rawValue: savedEngine) { pickOCREngine = engine }
         linkedStartEnabled = UserDefaults.standard.bool(forKey: Self.linkedStartEnabledKey)
         quickTeleportRunRequested = quickTeleportSettings.enabled
         mapMaskRunRequested = mapMask.enabled
@@ -379,6 +383,16 @@ final class GameProbeModel {
         pickFrameRate = framesPerSecond
         pickFrameRateRevision &+= 1
         UserDefaults.standard.set(framesPerSecond, forKey: Self.pickFrameRateKey)
+    }
+
+    /// 新画面使用所选引擎，结束上一种方式的 Vision 补判。
+    func setPickOCREngine(_ engine: PickOCREngine) {
+        guard pickOCREngine != engine else { return }
+        pickOCREngine = engine
+        UserDefaults.standard.set(engine.rawValue, forKey: Self.pickOCREngineKey)
+        pickNameFallback = .init()
+        pickNameBackgroundTask?.cancel()
+        pickNameObservation = nil
     }
 
     /// 使用系统模态文件选择器限定选择应用包，并保留到下次启动。
@@ -748,13 +762,16 @@ final class GameProbeModel {
                     let shouldReadPick = isAutoPicking && capturedAt != lastPickedCapture
                     let pickMaxAge = runTeleport && !runStory ? min(maxAge, .milliseconds(150)) : maxAge
                     let previousInput = lastInput
-                    let canPick: @MainActor () -> Bool = { canConsume() && self.isAutoPicking }
+                    let ocrEngine = pickOCREngine
+                    let canPick: @MainActor () -> Bool = {
+                        canConsume() && self.isAutoPicking && self.pickOCREngine == ocrEngine
+                    }
                     let prepared: PickFrameRecognition?
                     if runStory && shouldReadPick && teleportGame == nil && story.canPreparePickConcurrently {
                         // 同帧只并行做识别。名单判断和输入必须等剧情确认让出画面。
                         async let earlyPick = prepareAutoPickFrame(image, pixels: pixels, displayedAt: displayedAt,
                                                                    maxAge: pickMaxAge, lastInput: previousInput,
-                                                                   pickKey: pickKey, isCurrent: canPick)
+                                                                   pickKey: pickKey, ocrEngine: ocrEngine, isCurrent: canPick)
                         if try await storyOwnsFrame() {
                             _ = try? await earlyPick
                             pickNameFallback = .init()
@@ -767,12 +784,13 @@ final class GameProbeModel {
                             return
                         }
                         prepared = shouldReadPick ? try await prepareAutoPickFrame(image, pixels: pixels, displayedAt: displayedAt,
-                            maxAge: pickMaxAge, lastInput: previousInput, pickKey: pickKey, isCurrent: canPick) : nil
+                            maxAge: pickMaxAge, lastInput: previousInput, pickKey: pickKey,
+                            ocrEngine: ocrEngine, isCurrent: canPick) : nil
                     }
                     if let prepared {
                         lastInput = try await processAutoPickFrame(image, prepared: prepared, displayedAt: displayedAt,
                                                                    maxAge: pickMaxAge, lastInput: previousInput,
-                                                                   pickKey: pickKey, in: app, isCurrent: canPick)
+                                                                   pickKey: pickKey, ocrEngine: ocrEngine, in: app, isCurrent: canPick)
                         if lastInput != previousInput {
                             lastPickedCapture = capturedAt
                             return
@@ -860,7 +878,7 @@ final class GameProbeModel {
     /// 读取本帧的提示和必要的名称，剧情与拾取互斥的决定由调用方做出。
     private func prepareAutoPickFrame(_ image: CGImage, pixels: PickFramePixels?,
                                       displayedAt: ContinuousClock.Instant, maxAge: Duration,
-                                      lastInput: ContinuousClock.Instant?, pickKey: String,
+                                      lastInput: ContinuousClock.Instant?, pickKey: String, ocrEngine: PickOCREngine,
                                       isCurrent: @MainActor () -> Bool) async throws -> PickFrameRecognition? {
         try Task.checkCancellation()
         let sinceLastInput = lastInput.map { displayedAt - $0 }
@@ -874,14 +892,15 @@ final class GameProbeModel {
         let match = try await detectPrompt(in: image, pixels: pixels, pickKey: pickKey, started: displayedAt,
                                            needsName: filter.decisionWithoutName(isExcludedIcon: false) == nil,
                                            needsExcludedName: filter.decisionWithoutName(isExcludedIcon: true) == nil,
-                                           transitionWaitExpired: transitionWaitExpired)
+                                           transitionWaitExpired: transitionWaitExpired, ocrEngine: ocrEngine)
         return PickFrameRecognition(prompt: match, started: started, finished: .now, transitionAge: transitionAge)
     }
 
     /// 剧情放行后，按名单和当前帧有效期检查，再投递一次输入。
     private func processAutoPickFrame(_ image: CGImage, prepared: PickFrameRecognition,
                                       displayedAt: ContinuousClock.Instant, maxAge: Duration,
-                                      lastInput: ContinuousClock.Instant?, pickKey: String, in app: NSRunningApplication,
+                                      lastInput: ContinuousClock.Instant?, pickKey: String, ocrEngine: PickOCREngine,
+                                      in app: NSRunningApplication,
                                       isCurrent: @MainActor () -> Bool) async throws -> ContinuousClock.Instant? {
         guard isCurrent(), ContinuousClock.now - displayedAt <= maxAge else { return lastInput }
         let match = prepared.prompt
@@ -922,7 +941,8 @@ final class GameProbeModel {
         }
 
         let prefetchedName: ItemNameResult?
-        if match.text.isEmpty, nameFilter.decisionWithoutName(isExcludedIcon: match.isExcludedIcon) == nil {
+        if ocrEngine == .automatic, match.text.isEmpty,
+           nameFilter.decisionWithoutName(isExcludedIcon: match.isExcludedIcon) == nil {
             if match.nameAttempted == true, let sample = ItemNameRecognizer.prepare(in: image, prompt: match) {
                 if let observation = pickNameObservation, observation.key == sample.key,
                    ContinuousClock.now - observation.finishedAt <= .milliseconds(200) {
@@ -947,7 +967,7 @@ final class GameProbeModel {
             prefetchedName = nil
         }
 
-        let decision = try await evaluatePick(match: match, in: image, pickKey: pickKey,
+        let decision = try await evaluatePick(match: match, in: image, pickKey: pickKey, ocrEngine: ocrEngine,
                                               retryPaddle: match.nameAttempted != true, prefetchedName: prefetchedName)
         guard isCurrent() else { return lastInput }
         guard decision.shouldPick else {
@@ -1230,7 +1250,8 @@ final class GameProbeModel {
     func inspectPrompt() {
         run { app in
             try self.requireScreenAccess()
-            let match = try await self.capturePrompt(in: app)
+            let ocrEngine = self.pickOCREngine
+            let match = try await self.capturePrompt(in: app, ocrEngine: ocrEngine)
             let score = match.score.formatted(.percent.precision(.fractionLength(0)))
             guard match.detected else {
                 self.status = "未识别到 \(self.autoPickKey) 提示（最高匹配度 \(score)）。"
@@ -1242,7 +1263,8 @@ final class GameProbeModel {
                 self.status = "识别到 \(self.autoPickKey)（匹配度 \(score)）。\(decision.reason)"
                 return
             }
-            let name = try await self.readItemName(match: match, in: self.frame, pickKey: self.autoPickKey)
+            let name = try await self.readItemName(match: match, in: self.frame, pickKey: self.autoPickKey,
+                                                   ocrEngine: ocrEngine)
             let decision = self.nameFilter.decide(name, isExcludedIcon: match.isExcludedIcon)
             self.lastPickDecision = decision.reason
             self.status = "识别到 \(self.autoPickKey)（匹配度 \(score)），物品名称：\(name ?? "未识别")。\(decision.reason)"
@@ -1254,12 +1276,18 @@ final class GameProbeModel {
             try self.requireScreenAccess()
             try self.requireInputAccess()
             try await self.prepareInput(in: app)
-            let match = try await self.capturePrompt(in: app)
+            let ocrEngine = self.pickOCREngine
+            let match = try await self.capturePrompt(in: app, ocrEngine: ocrEngine)
             guard match.detected else {
                 self.status = "未发现 \(self.autoPickKey) 提示（最高匹配度 \(match.score.formatted(.percent.precision(.fractionLength(0))))）。"
                 return
             }
-            let decision = try await self.evaluatePick(match: match, in: self.frame, pickKey: self.autoPickKey)
+            let decision = try await self.evaluatePick(match: match, in: self.frame, pickKey: self.autoPickKey,
+                                                       ocrEngine: ocrEngine)
+            guard ocrEngine == self.pickOCREngine else {
+                self.status = "拾取文字识别引擎已切换，请重新尝试拾取。"
+                return
+            }
             guard decision.shouldPick else {
                 self.status = decision.reason
                 return
@@ -1268,7 +1296,7 @@ final class GameProbeModel {
             try await PlayCoverGame.tap(self.autoPickKeyCode, in: app)
             self.status = "已发送 \(self.autoPickKey)，正在复查提示…"
             try await Task.sleep(for: .milliseconds(250))
-            let remaining = try await self.capturePrompt(in: app)
+            let remaining = try await self.capturePrompt(in: app, ocrEngine: self.pickOCREngine)
             self.status = remaining.detected
                 ? "已发送 \(self.autoPickKey)，画面仍有 \(self.autoPickKey) 提示。"
                 : "已发送 \(self.autoPickKey)，当前画面未再识别到 \(self.autoPickKey) 提示。"
@@ -1422,7 +1450,8 @@ final class GameProbeModel {
                 self.frame = image
                 let prompt = try await self.recognizer.detect(in: image, pickKey: self.autoPickKey)
                 guard prompt.detected, !prompt.isTransitioning else { return false }
-                let decision = try await self.evaluatePick(match: prompt, in: image, pickKey: self.autoPickKey)
+                let decision = try await self.evaluatePick(match: prompt, in: image, pickKey: self.autoPickKey,
+                                                           ocrEngine: .automatic)
                 if decision.shouldPick { try await game.key(kVK_ANSI_F, .milliseconds(10)) }
                 return decision.shouldPick
             }
@@ -1497,14 +1526,18 @@ final class GameProbeModel {
     }
 
     private func readItemName(match: PickPrompt, in image: CGImage?, pickKey: String,
-                              retryPaddle: Bool = true) async throws -> String? {
+                              ocrEngine: PickOCREngine, retryPaddle: Bool = true) async throws -> String? {
         if !match.text.isEmpty {
             // 进程已经识别了本帧名称，无需再裁剪、计算指纹或调用另一个 actor。
             itemNameMilliseconds = 0
             lastItemName = match.text
             return match.text
         }
-        guard let image else { return nil }
+        guard ocrEngine == .automatic, let image else {
+            itemNameMilliseconds = 0
+            lastItemName = ""
+            return nil
+        }
         let started = ContinuousClock.now
         let result = try await itemNameRecognizer.recognize(in: image, prompt: match,
                                                             paddle: retryPaddle ? recognizer : nil, pickKey: pickKey)
@@ -1519,7 +1552,7 @@ final class GameProbeModel {
         return name
     }
 
-    private func evaluatePick(match: PickPrompt, in image: CGImage?, pickKey: String,
+    private func evaluatePick(match: PickPrompt, in image: CGImage?, pickKey: String, ocrEngine: PickOCREngine,
                               retryPaddle: Bool = true, prefetchedName: ItemNameResult? = nil) async throws -> PickDecision {
         let filter = nameFilter
         if let decision = filter.decisionWithoutName(isExcludedIcon: match.isExcludedIcon) {
@@ -1533,32 +1566,34 @@ final class GameProbeModel {
             itemNameMilliseconds = 0
             lastItemName = prefetchedName.text
         } else {
-            name = try await readItemName(match: match, in: image, pickKey: pickKey, retryPaddle: retryPaddle)
+            name = try await readItemName(match: match, in: image, pickKey: pickKey,
+                                          ocrEngine: ocrEngine, retryPaddle: retryPaddle)
         }
         let decision = nameFilter.decide(name, isExcludedIcon: match.isExcludedIcon)
         lastPickDecision = decision.reason
         return decision
     }
 
-    private func capturePrompt(in app: NSRunningApplication) async throws -> PickPrompt {
+    private func capturePrompt(in app: NSRunningApplication, ocrEngine: PickOCREngine) async throws -> PickPrompt {
         try Task.checkCancellation()
         let started = ContinuousClock.now
         let image = try await captureGameFrame(in: app)
         try Task.checkCancellation()
         frame = image
         return try await detectPrompt(in: image, pickKey: autoPickKey, started: started, needsName: true,
-                                      needsExcludedName: true)
+                                      needsExcludedName: true, ocrEngine: ocrEngine)
     }
 
     /// 持续取帧时直接使用回调交付的像素，不让预览持有流的缓冲区。
     private func detectPrompt(in image: CGImage, pixels: PickFramePixels? = nil, pickKey: String,
                               started: ContinuousClock.Instant, needsName: Bool = false,
-                              needsExcludedName: Bool = false, transitionWaitExpired: Bool = false) async throws -> PickPrompt {
+                              needsExcludedName: Bool = false, transitionWaitExpired: Bool = false,
+                              ocrEngine: PickOCREngine) async throws -> PickPrompt {
         let match: PickPrompt
         do {
             match = try await recognizer.detect(in: image, pixels: pixels, pickKey: pickKey, needsName: needsName,
                                                 needsExcludedName: needsExcludedName,
-                                                transitionWaitExpired: transitionWaitExpired)
+                                                transitionWaitExpired: transitionWaitExpired, ocrEngine: ocrEngine)
         } catch let error as PickPromptRecognizer.UnsupportedFrameSize {
             gameCaptureSource = nil
             throw error

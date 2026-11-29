@@ -349,6 +349,14 @@ extension XamlControl {
                 session.model.setStorySetting(key, value: $0)
             }
             .disabled(menu.values.isEmpty)
+        } else if selectedBinding == "Config.AutoPickConfig.OcrEngine" {
+            let engines = PickOCREngine.allCases
+            FluentComboBox(title: "自动拾取文字识别引擎", options: engines.map(\.label),
+                           selection: session.model.pickOCREngine.label, style: buttonStyle(options)) { label in
+                if let engine = engines.first(where: { $0.label == label }) {
+                    session.model.setPickOCREngine(engine)
+                }
+            }
         } else if selectedBinding == "Config.AutoPickConfig.PickKey" {
             FluentKeyPicker(keys: GameProbeModel.autoPickKeys, selection: session.model.autoPickKey) { key in
                 session.model.setAutoPickKey(key)

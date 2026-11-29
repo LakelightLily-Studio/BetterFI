@@ -129,7 +129,7 @@ final class WindowsUISession {
             if mask.issue != nil { return "地图点位加载失败，可在「地图点位设置」重试" }
             if mask.selected.isEmpty { return "请在「地图点位设置」选择要显示的点位" }
             return "在大地图上显示所选点位（\(mask.selected.count) 类）"
-        case "Config.AutoPickConfig.OcrEngine": return "PaddleOCR"
+        case "Config.AutoPickConfig.OcrEngine": return model.pickOCREngine.label
         case "InferenceRuntimeStatusText": return "Apple Vision"
         case "Config.CaptureMode", "Config.GameCaptureConfig.CaptureMode": return "ScreenCaptureKit"
         case "Config.AutoPickConfig.PickKey": return model.autoPickKey

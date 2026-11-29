@@ -101,6 +101,7 @@ try
             var needsName = false;
             var needsExcludedName = false;
             var transitionWaitExpired = false;
+            var ocrEngine = PickOcrEngine.Automatic;
             if (cropped)
             {
                 var flag = input.ReadByte();
@@ -110,6 +111,12 @@ try
                 needsName = (flag & 2) != 0;
                 needsExcludedName = (flag & 4) != 0;
                 transitionWaitExpired = (flag & 8) != 0;
+                ocrEngine = (flag >> 4) switch
+                {
+                    (int)PickOcrEngine.Yap => PickOcrEngine.Yap,
+                    (int)PickOcrEngine.Paddle => PickOcrEngine.Paddle,
+                    _ => PickOcrEngine.Automatic
+                };
             }
             // 区域协议保留原画面尺寸，像素覆盖提示搜索区、图标留边与整段名称。
             var scale = height / 1080d;
@@ -141,7 +148,7 @@ try
                 {
                     using var textRegion = new Mat(image, new Rect(textLeft, textTop, textWidth, textHeight));
                     var nameStarted = Stopwatch.GetTimestamp();
-                    var (name, engine, hasVisibleText) = itemOcr.ReadGray(textRegion);
+                    var (name, engine, hasVisibleText) = itemOcr.ReadGray(textRegion, ocrEngine);
                     match = match with
                     {
                         Text = name?.Text ?? "",

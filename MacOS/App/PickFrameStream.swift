@@ -95,7 +95,7 @@ enum PickFrameStream {
             try stream.addStreamOutput(output, type: .screen,
                                        sampleHandlerQueue: DispatchQueue(label: "BetterFI.PickCapture", qos: .userInitiated))
             try await setCapture(stream, running: true)
-            logger.notice("实时触发持续取帧已启动，窗口 \(source.windowID)，缓冲尺寸 \(configuration.width) × \(configuration.height)。")
+            logger.notice("实时触发持续取帧已启动，窗口 \(source.windowID)，上限 \(framesPerSecond) FPS，缓冲尺寸 \(configuration.width) × \(configuration.height)。")
         } catch {
             output.finish()
             try Task.checkCancellation()

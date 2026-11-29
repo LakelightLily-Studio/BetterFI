@@ -68,6 +68,7 @@ final class GameProbeModel {
     private static let triggerIntervalKey = "RealtimeTriggerIntervalMilliseconds"
     /// 自动拾取开启时使用的持续取帧上限。识别链路忙时会丢弃中间帧，只保留最新画面。
     private(set) var pickFrameRate = 60
+    @ObservationIgnored private var pickFrameRateRevision = 0
     private static let pickFrameRateKey = "AutoPickCaptureFrameRate"
     static let supportedPickFrameRates = [60, 120]
     private static let linkedStartEnabledKey = "LinkedStartGenshinEnabled"
@@ -371,11 +372,12 @@ final class GameProbeModel {
         UserDefaults.standard.set(triggerInterval, forKey: Self.triggerIntervalKey)
     }
 
-    /// 只接受 60 或 120 FPS，保存后由下一次实时取帧会话生效。
+    /// 保存取帧上限，并让运行中的捕获流重新读取设置。
     func setPickFrameRate(_ framesPerSecond: Int) {
-        guard !isAutoPicking, framesPerSecond != pickFrameRate,
+        guard framesPerSecond != pickFrameRate,
               Self.supportedPickFrameRates.contains(framesPerSecond) else { return }
         pickFrameRate = framesPerSecond
+        pickFrameRateRevision &+= 1
         UserDefaults.standard.set(framesPerSecond, forKey: Self.pickFrameRateKey)
     }
 
@@ -797,9 +799,15 @@ final class GameProbeModel {
                 }
 
                 while isCurrent(), sourceIsCurrent() {
+                    let frameRateRevision = pickFrameRateRevision
+                    let framesPerSecond = Int32(picking ? pickFrameRate : (runSkillCooldown ? 30 : 20))
+                    // 单独结束旧捕获流，让窗口、识别进程和各触发器的状态留在本轮。
+                    let isCaptureCurrent: @MainActor () -> Bool = {
+                        isCurrent() && (!picking || self.pickFrameRateRevision == frameRateRevision)
+                    }
                     do {
-                        try await PickFrameStream.run(source: source, isCurrent: isCurrent, sourceIsCurrent: sourceIsCurrent,
-                                                      framesPerSecond: Int32(picking ? pickFrameRate : (runSkillCooldown ? 30 : 20)),
+                        try await PickFrameStream.run(source: source, isCurrent: isCaptureCurrent, sourceIsCurrent: sourceIsCurrent,
+                                                      framesPerSecond: framesPerSecond,
                                                       maximumSize: CGSize(width: picking ? 3888 : 1920, height: 1080),
                                                       capturesFullWindow: runMapMask || runSkillCooldown,
                                                       observe: runSkillCooldown || runMapMask ? observeOverlays : nil) { frame, canConsume in
@@ -808,14 +816,14 @@ final class GameProbeModel {
                                               pixels: frame.pixels,
                                               canConsume: canConsume)
                         }
-                        break
+                        if isCaptureCurrent() { break }
                     } catch is PickFrameStream.Unavailable {
                         // 回退期间保留触发器状态；移动中也必须继续复查，不能把拾取绑定到松键。
                         let deadline = ContinuousClock.now + .seconds(2)
-                        while isCurrent(), sourceIsCurrent(), ContinuousClock.now < deadline {
+                        while isCaptureCurrent(), sourceIsCurrent(), ContinuousClock.now < deadline {
                             let started = ContinuousClock.now
                             let image = try await PlayCoverGame.capture(source: source)
-                            let canUseScreenshot: @MainActor () -> Bool = { isCurrent() && sourceIsCurrent() }
+                            let canUseScreenshot: @MainActor () -> Bool = { isCaptureCurrent() && sourceIsCurrent() }
                             guard canUseScreenshot() else { break }
                             submitOverlays(image, surfaceContent: nil, displayedAt: started, repeated: false,
                                            canObserve: canUseScreenshot)

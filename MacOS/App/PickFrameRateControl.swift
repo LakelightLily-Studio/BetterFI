@@ -24,8 +24,7 @@ struct PickFrameRateControl: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("连续取帧上限")
-            .disabled(model.isAutoPicking)
-            .help(model.isAutoPicking ? "关闭自动拾取后再修改" : "连续取帧上限")
+            .help("切换后应用到自动拾取的捕获流")
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
     }

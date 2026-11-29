@@ -25,10 +25,13 @@ actor PickPromptRecognizer {
     }
 
     /// 在用户开启自动拾取时提前启动工作进程，给 Paddle 模型留出加载时间。
-    func warmUp(pickKey: String = "F") async {
+    func warmUp(pickKey: String = "F") {
+        // 发出识别请求的任务负责切换模板。预热不能关闭正在读写的识别管道。
+        guard process?.isRunning != true else { return }
         do {
             try startIfNeeded(templateName: pickKey)
         } catch {
+            close()
             // 预热失败不影响首次识别，正式请求会再次尝试并报告错误。
         }
     }
@@ -46,7 +49,8 @@ actor PickPromptRecognizer {
         templateName = nil
     }
 
-    func detect(in image: CGImage, pickKey: String = "F", needsName: Bool = false) async throws -> PickPrompt {
+    func detect(in image: CGImage, pickKey: String = "F", needsName: Bool = false,
+                needsExcludedName: Bool = false, transitionWaitExpired: Bool = false) async throws -> PickPrompt {
         try Task.checkCancellation()
         let scale = min(1080 / Double(image.height), 1)
         let width = Int((Double(image.width) * scale).rounded())
@@ -57,11 +61,14 @@ actor PickPromptRecognizer {
         }
         do {
             try startIfNeeded(templateName: pickKey)
-            // 与识别进程约定只传画面右半部，覆盖提示、右缘 L 图标、保护图标和动画采样区域。
-            let left = width / 2
-            let top = height / 4
+            // 与识别进程使用相同的搜索区和图标留边，保留右侧 L 图标及名称区域。
+            let templateScale = Double(height) / 1080
+            let left = Int(Double(width) / 2 + 105 * templateScale)
+            let padding = Int(ceil(4 * templateScale))
+            let top = Int(315 * templateScale) - padding
+            let bottom = Int(315 * templateScale) + Int(460 * templateScale) + padding
             let cropWidth = width - left
-            let cropHeight = height - 2 * top
+            let cropHeight = bottom - top
             let headerSize = 2 * MemoryLayout<UInt32>.size + 1
             var request = Data(count: headerSize + cropWidth * cropHeight)
             try request.withUnsafeMutableBytes { buffer in
@@ -69,6 +76,8 @@ actor PickPromptRecognizer {
                 buffer.storeBytes(of: UInt32(height).littleEndian, toByteOffset: MemoryLayout<UInt32>.size, as: UInt32.self)
                 let flags = (scrollIndicatorVisible(in: image, referenceWidth: width, referenceHeight: height) ? 1 : 0)
                     | (needsName ? 2 : 0)
+                    | (needsExcludedName ? 4 : 0)
+                    | (transitionWaitExpired ? 8 : 0)
                 buffer.storeBytes(of: UInt8(flags),
                                   toByteOffset: 2 * MemoryLayout<UInt32>.size, as: UInt8.self)
                 guard let context = CGContext(data: buffer.baseAddress?.advanced(by: headerSize),
@@ -78,8 +87,7 @@ actor PickPromptRecognizer {
                     throw failure("无法转换游戏画面。")
                 }
                 context.interpolationQuality = .medium
-                let bottom = height - top - cropHeight
-                context.draw(image, in: CGRect(x: -left, y: -bottom, width: width, height: height))
+                context.draw(image, in: CGRect(x: -left, y: bottom - height, width: width, height: height))
             }
             let response = try await exchange(request)
             let prompt = try JSONDecoder().decode(PickPrompt.self, from: response)
@@ -96,9 +104,9 @@ actor PickPromptRecognizer {
         let scale = Double(referenceHeight) / 1080
         let centerX = Double(referenceWidth) / 2 + 102 * scale
         let topY = 524 * scale
-        let stripHeight = max(3, Int((31 * scale).rounded()))
         let sourceX = Int((centerX * Double(image.width) / Double(referenceWidth)).rounded())
         let sourceY = Int((topY * Double(image.height) / Double(referenceHeight)).rounded())
+        let stripHeight = max(3, Int((30 * scale * Double(image.height) / Double(referenceHeight)).rounded()) + 1)
         let x = min(max(0, sourceX), image.width - 1)
         let y = min(max(0, sourceY), image.height - 1)
         let height = min(stripHeight, image.height - y)
@@ -133,8 +141,8 @@ actor PickPromptRecognizer {
             return min(a, b, c) >= 230
         }
         func isYellow(_ row: Int) -> Bool {
-            let (a, b, c) = components(row)
-            return max(a, b, c) >= 225 && min(a, b, c) <= 100
+            let (blue, green, red) = components(row)
+            return red >= 225 && green >= 195 && blue <= 100
         }
         // 裁剪行序可能随 CGImage 方向变化，按“黄色点上下都有白点”判断，
         // 不依赖首行、中心行和末行的绝对索引。

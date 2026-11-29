@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 @MainActor
 @Observable
 final class GameProbeModel {
+    private static let pickLogger = Logger(subsystem: "io.bettergi.mac.prototype", category: "AutoPick")
     /// 截图器后台检测到的游戏运行状态。
     enum GameAvailability: String {
         case notRunning
@@ -131,6 +132,7 @@ final class GameProbeModel {
     @ObservationIgnored private var autoPickRestorePending = false
     /// 输入停止 300 ms 后落盘，避免连续按键触发大量磁盘写入。
     @ObservationIgnored private var filterSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var cachedNameFilter: PickNameFilter?
     /// 当前连续过渡的起始时间，限制动态背景造成的长时间暂停。
     @ObservationIgnored private var pickTransitionSince: ContinuousClock.Instant?
     /// 列表没有提示但出现滚动图标时的节流时间。
@@ -752,7 +754,6 @@ final class GameProbeModel {
                         try await PickFrameStream.run(source: source, isCurrent: isCurrent, sourceIsCurrent: sourceIsCurrent,
                                                       framesPerSecond: Int32(picking ? pickFrameRate : (runSkillCooldown ? 30 : 20)),
                                                       maximumSize: CGSize(width: picking ? 3888 : 1920, height: 1080),
-                                                      queueDepth: picking && pickFrameRate >= 120 ? 2 : 4,
                                                       capturesFullWindow: runMapMask || runSkillCooldown,
                                                       observe: runSkillCooldown || runMapMask ? observeOverlays : nil) { frame, canConsume in
                             try await consume(frame.image, capturedAt: frame.capturedAt, at: frame.displayedAt,
@@ -809,8 +810,15 @@ final class GameProbeModel {
         // 流可能在按键期间收到帧，松开后的 10 ms 内仍跳过这些画面。
         if let sinceLastInput, sinceLastInput < .milliseconds(10) { return lastInput }
         guard isCurrent(), ContinuousClock.now - displayedAt <= maxAge else { return lastInput }
+        let started = ContinuousClock.now
+        let filter = nameFilter
+        let transitionAge = pickTransitionSince.map { displayedAt - $0 }
+        let transitionWaitExpired = PickFrameRunner.transitionWaitExpired(transitionAge)
         let match = try await detectPrompt(in: image, pickKey: pickKey, started: displayedAt,
-                                           needsName: nameFilterEnabled)
+                                           needsName: filter.decisionWithoutName(isExcludedIcon: false) == nil,
+                                           needsExcludedName: filter.decisionWithoutName(isExcludedIcon: true) == nil,
+                                           transitionWaitExpired: transitionWaitExpired)
+        let recognizedAt = ContinuousClock.now
         guard isCurrent(), ContinuousClock.now - displayedAt <= maxAge else { return lastInput }
 
         if match.isTransitioning {
@@ -818,8 +826,6 @@ final class GameProbeModel {
         } else {
             pickTransitionSince = nil
         }
-        let transitionAge = pickTransitionSince.map { displayedAt - $0 }
-
         guard match.detected else {
             if match.requiresScroll, canScrollPickList() {
                 lastPickScroll = .now
@@ -841,7 +847,7 @@ final class GameProbeModel {
             return lastInput
         }
 
-        if PickFrameRunner.isSettling(match, sinceLastInput: sinceLastInput, transitionAge: transitionAge) {
+        if match.isTransitioning && !transitionWaitExpired {
             status = "拾取列表正在变化，等待下一帧。"
             return lastInput
         }
@@ -854,11 +860,13 @@ final class GameProbeModel {
         }
 
         do {
-            let sent = try await PickFrameRunner.run(prompt: match, sinceLastInput: sinceLastInput,
+            let sent = try await PickFrameRunner.run(prompt: match,
                                                      transitionAge: transitionAge, isForeground: {
                 isCurrent() && ContinuousClock.now - displayedAt <= maxAge
             }) {
-                try await PlayCoverGame.tap(autoPickKeyCode, in: app, holdDuration: .milliseconds(10))
+                try await PlayCoverGame.tap(autoPickKeyCode, in: app, holdDuration: .milliseconds(10)) { downAt in
+                    Self.pickLogger.debug("\(pickKey, privacy: .public) 已发送 · 帧到键 \(Self.milliseconds(downAt - displayedAt)) ms · 请求 \(Self.milliseconds(recognizedAt - started)) ms · 返回到键 \(Self.milliseconds(downAt - recognizedAt)) ms")
+                }
             }
             if sent {
                 pickTransitionSince = nil
@@ -1336,8 +1344,9 @@ final class GameProbeModel {
     }
 
     private var nameFilter: PickNameFilter {
+        if let cachedNameFilter { return cachedNameFilter }
         let isBlacklist = pickFilterMode == .blacklist
-        return PickNameFilter(enabled: nameFilterEnabled, mode: pickFilterMode, rules: pickNameRules,
+        let filter = PickNameFilter(enabled: nameFilterEnabled, mode: pickFilterMode, rules: pickNameRules,
                               skipNonPickIcons: skipNonPickIcons, ignoredKeywords: isBlacklist ? ignoredKeywords : "",
                               excludedNames: isBlacklist
                                   ? blacklistExcludedNames
@@ -1346,6 +1355,8 @@ final class GameProbeModel {
                               allowedNames: isBlacklist
                                   ? (blacklistAllowedEnabled ? blacklistAllowedNames : "")
                                   : whitelistAllowedNames)
+        cachedNameFilter = filter
+        return filter
     }
 
     /// 将当前过滤设置写入 JSON；窗口关闭或停止任务时也会立即落盘。
@@ -1364,6 +1375,7 @@ final class GameProbeModel {
 
     /// 输入过程中延迟保存，避免每敲一个字都写磁盘。
     private func scheduleFilterSave() {
+        cachedNameFilter = nil
         filterSaveTask?.cancel()
         filterSaveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(300))
@@ -1373,15 +1385,18 @@ final class GameProbeModel {
     }
 
     private func readItemName(match: PickPrompt, in image: CGImage?, pickKey: String) async throws -> String? {
+        if !match.text.isEmpty {
+            // 进程已经识别了本帧名称，无需再裁剪、计算指纹或调用另一个 actor。
+            itemNameMilliseconds = 0
+            lastItemName = match.text
+            return match.text
+        }
         guard let image else { return nil }
         let started = ContinuousClock.now
         let result = try await itemNameRecognizer.recognize(in: image, prompt: match,
-                                                            paddle: recognizer, pickKey: pickKey,
-                                                            prefetchedText: match.text,
-                                                            prefetchedConfidence: match.confidence)
+                                                            paddle: recognizer, pickKey: pickKey)
         try Task.checkCancellation()
-        let elapsed = ContinuousClock.now - started
-        itemNameMilliseconds = Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
+        itemNameMilliseconds = Self.milliseconds(ContinuousClock.now - started)
         let name = result.text.isEmpty ? nil : result.text
         lastItemName = name ?? ""
         return name
@@ -1406,23 +1421,31 @@ final class GameProbeModel {
         let image = try await captureGameFrame(in: app)
         try Task.checkCancellation()
         frame = image
-        return try await detectPrompt(in: image, pickKey: autoPickKey, started: started, needsName: true)
+        return try await detectPrompt(in: image, pickKey: autoPickKey, started: started, needsName: true,
+                                      needsExcludedName: true)
     }
 
     /// 持续取帧时直接使用回调交付的像素，不让预览持有流的缓冲区。
     private func detectPrompt(in image: CGImage, pickKey: String,
-                              started: ContinuousClock.Instant, needsName: Bool = false) async throws -> PickPrompt {
+                              started: ContinuousClock.Instant, needsName: Bool = false,
+                              needsExcludedName: Bool = false, transitionWaitExpired: Bool = false) async throws -> PickPrompt {
         let match: PickPrompt
         do {
-            match = try await recognizer.detect(in: image, pickKey: pickKey, needsName: needsName)
+            match = try await recognizer.detect(in: image, pickKey: pickKey, needsName: needsName,
+                                                needsExcludedName: needsExcludedName,
+                                                transitionWaitExpired: transitionWaitExpired)
         } catch let error as PickPromptRecognizer.UnsupportedFrameSize {
             gameCaptureSource = nil
             throw error
         }
         try Task.checkCancellation()
-        let elapsed = ContinuousClock.now - started
-        recognitionMilliseconds = Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
+        recognitionMilliseconds = Self.milliseconds(ContinuousClock.now - started)
         return match
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Int {
+        let (seconds, attoseconds) = duration.components
+        return Int(seconds * 1_000 + attoseconds / 1_000_000_000_000_000)
     }
 
     /// 优先复用监控缓存，截图失败时只重新解析一次窗口。

@@ -9,7 +9,7 @@ struct ItemNameResult: Decodable, Sendable {
     let confidence: Float
 }
 
-/// 优先用 Paddle 识别 F 提示右侧的名称，低置信度时交给 Vision。
+/// 优先用 Paddle 识别交互提示右侧的名称，未读出文字时交给 Vision。
 actor ItemNameRecognizer {
     /// 缓存同一画面区域的 OCR 结果，避免 F 提示停留时每帧重复识别。
     private struct CacheEntry {
@@ -41,8 +41,7 @@ actor ItemNameRecognizer {
     }
 
     func recognize(in image: CGImage, prompt: PickPrompt,
-                   paddle: PickPromptRecognizer? = nil, pickKey: String = "F",
-                   prefetchedText: String = "", prefetchedConfidence: Float = 0) async throws -> ItemNameResult {
+                   paddle: PickPromptRecognizer? = nil, pickKey: String = "F") async throws -> ItemNameResult {
         try Task.checkCancellation()
         guard image.width > 0, image.height > 0 else { return ItemNameResult(text: "", confidence: 0) }
         let minX = max(0, prompt.textX)
@@ -60,12 +59,6 @@ actor ItemNameRecognizer {
                            width: maxX - minX, height: maxY - minY, fingerprint: fingerprint)
         if let cache, cache.key == key {
             return cache.result
-        }
-
-        if !prefetchedText.isEmpty {
-            let result = ItemNameResult(text: prefetchedText, confidence: prefetchedConfidence)
-            cache = CacheEntry(key: key, result: result)
-            return result
         }
 
         // 一次识别恢复后再缓存成功名称，避免首帧读空影响后续帧。

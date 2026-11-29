@@ -231,7 +231,8 @@ enum PlayCoverGame {
         title == "原神" || title.localizedCaseInsensitiveCompare("Genshin Impact") == .orderedSame
     }
 
-    static func tap(_ key: Int, in app: NSRunningApplication, holdDuration: Duration = .milliseconds(10)) async throws {
+    static func tap(_ key: Int, in app: NSRunningApplication, holdDuration: Duration = .milliseconds(10),
+                    onKeyDown: ((ContinuousClock.Instant) -> Void)? = nil) async throws {
         try Task.checkCancellation()
         guard CGPreflightPostEventAccess() else { throw failure("缺少辅助功能授权，已取消发送按键。") }
         guard let source = CGEventSource(stateID: .combinedSessionState),
@@ -250,6 +251,7 @@ enum PlayCoverGame {
             if isForeground(app) { up.post(tap: .cghidEventTap) }
             else if !app.isTerminated { up.postToPid(app.processIdentifier) }
         }
+        onKeyDown?(.now)
         try await Task.sleep(for: holdDuration)
     }
 

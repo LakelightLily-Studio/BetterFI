@@ -98,6 +98,8 @@ try
 
             var scrollVisible = false;
             var needsName = false;
+            var needsExcludedName = false;
+            var transitionWaitExpired = false;
             if (cropped)
             {
                 var flag = input.ReadByte();
@@ -105,12 +107,16 @@ try
                     return 0;
                 scrollVisible = (flag & 1) != 0;
                 needsName = (flag & 2) != 0;
+                needsExcludedName = (flag & 4) != 0;
+                transitionWaitExpired = (flag & 8) != 0;
             }
-            // 区域协议的帧头仍给出完整的缩放后尺寸，像素只覆盖提示和图标搜索区。
-            var left = cropped ? width / 2 : 0;
-            var top = cropped ? height / 4 : 0;
+            // 区域协议保留原画面尺寸，像素覆盖提示搜索区、图标留边与整段名称。
+            var scale = height / 1080d;
+            var padding = (int)Math.Ceiling(4 * scale);
+            var left = cropped ? (int)(width / 2d + 105 * scale) : 0;
+            var top = cropped ? (int)(315 * scale) - padding : 0;
             var cropWidth = cropped ? width - left : width;
-            var cropHeight = height - 2 * top;
+            var cropHeight = cropped ? (int)(460 * scale) + 2 * padding : height;
             var length = checked(cropWidth * cropHeight);
             if (pixels.Length != length)
                 pixels = new byte[length];
@@ -120,8 +126,8 @@ try
                 ? MatchPromptRegion(image, new Size(width, height), new Point(left, top), 1, 1,
                     streamTemplate, settingsTemplate, chatTemplate, lTemplate, scrollVisible, transitionState)
                 : MatchPrompt(image, streamTemplate, settingsTemplate, chatTemplate);
-            if (cropped && needsName && match.Detected && !match.IsExcludedIcon
-                && !match.IsLKeyPresent && !match.IsTransitioning && itemOcr is not null)
+            if (cropped && match.Detected && (match.IsExcludedIcon ? needsExcludedName : needsName)
+                && !match.IsLKeyPresent && (!match.IsTransitioning || transitionWaitExpired) && itemOcr is not null)
             {
                 var textLeft = match.TextX - left;
                 var textTop = match.TextY - top;

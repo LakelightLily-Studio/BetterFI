@@ -16,6 +16,7 @@ internal sealed class PickItemOcr(string directory) : IDisposable
     private readonly Task<Rec?> _model = Task.Run(() => Load(directory));
     /// <summary>相同名称区像素复用上一帧结果，避免提示停留时重复推理。</summary>
     private byte[]? _lastPixels;
+    private int _lastWidth;
     private OcrRecognizerResult? _lastResult;
 
     /// <summary>识别已分离的单行文字。调用方可为不能重取的画面短暂等待预热。</summary>
@@ -63,18 +64,14 @@ internal sealed class PickItemOcr(string directory) : IDisposable
     /// <summary>识别已经裁剪好的灰度名称区域，并在相同像素时复用结果。</summary>
     public OcrRecognizerResult? ReadGray(Mat image)
     {
-        using var contiguous = new Mat();
-        image.CopyTo(contiguous);
-        contiguous.GetArray(out byte[] pixels);
         if (!_model.IsCompletedSuccessfully || _model.Result is null)
-        {
-            _lastPixels = null;
-            _lastResult = null;
             return null;
-        }
 
-        if (_lastPixels is not null && pixels.AsSpan().SequenceEqual(_lastPixels))
+        using var contiguous = image.Clone();
+        contiguous.GetArray(out byte[] pixels);
+        if (_lastWidth == image.Width && _lastPixels is not null && pixels.AsSpan().SequenceEqual(_lastPixels))
             return _lastResult;
+        _lastWidth = image.Width;
         _lastPixels = pixels;
 
         try

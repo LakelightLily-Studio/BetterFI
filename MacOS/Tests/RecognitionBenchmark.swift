@@ -34,7 +34,7 @@ struct RecognitionBenchmark {
                        PickPrompt(detected: true, score: 1, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1,
                                   isTransitioning: true, isExcludedIcon: false, isLKeyPresent: false, requiresScroll: false,
                                   text: "", confidence: 0)] {
-            _ = try await PickFrameRunner.run(prompt: prompt, sinceLastInput: .milliseconds(60), isForeground: { true }) {
+            _ = try await PickFrameRunner.run(prompt: prompt, isForeground: { true }) {
                 presses += 1
             }
         }
@@ -270,7 +270,14 @@ struct RecognitionBenchmark {
         guard scaledName.text == "风车菊", !flowerFilter.decide(scaledName.text).shouldPick else {
             fatalError("高分辨率拾取名称首字识别或过滤失败：\(scaledName.text)")
         }
-        print("高分辨率画面完整识别并过滤风车菊检查通过")
+        var combinedTimes: [Double] = []
+        for _ in 0..<20 {
+            let started = clock.now
+            let result = try await recognizer.detect(in: scaledImage, needsName: true)
+            guard result.text == "风车菊" else { fatalError("单次请求的名称发生变化") }
+            combinedTimes.append(milliseconds(clock.now - started))
+        }
+        print("高分辨率画面完整识别并过滤风车菊检查通过，提示与名称同请求中位数 \(combinedTimes.sorted()[combinedTimes.count / 2]) ms")
 
         var brightBackground = pixels
         for row in 398..<405 {
@@ -290,10 +297,28 @@ struct RecognitionBenchmark {
             fatalError("相同明亮背景未在下一帧恢复稳定")
         }
         let stablePick = try await PickFrameRunner.run(prompt: stableBackgroundPrompt, isForeground: { true }) { }
-        let cappedPick = try await PickFrameRunner.run(prompt: backgroundPrompt, transitionAge: .milliseconds(120),
+        let stillWaiting = try await PickFrameRunner.run(prompt: backgroundPrompt, transitionAge: .milliseconds(49),
+                                                          isForeground: { true }) { }
+        let cappedPick = try await PickFrameRunner.run(prompt: backgroundPrompt, transitionAge: .milliseconds(50),
                                                        isForeground: { true }) { }
-        guard !firstPick, stablePick, cappedPick else { fatalError("静止背景过渡帧或稳定帧判断失效") }
+        guard !firstPick, stablePick, !stillWaiting, cappedPick else { fatalError("静止背景过渡帧或稳定帧判断失效") }
         print("静止背景首帧拦截、下一帧恢复及过渡超时检查通过")
+
+        // 动画等待到期后的首次请求应返回名称，不再回到 Swift 发第二次 OCR 请求。
+        let transitionContext = CGContext(data: nil, width: 1920, height: 1080, bitsPerComponent: 8, bytesPerRow: 1920,
+                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+        transitionContext.draw(backgroundFrame, in: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        transitionContext.textPosition = CGPoint(x: 1210, y: 640)
+        CTLineDraw(CTLineCreateWithAttributedString(attributed), transitionContext)
+        let transitionFrame = transitionContext.makeImage()!
+        _ = try await recognizer.detect(in: ocrImage)
+        let waiting = try await recognizer.detect(in: transitionFrame, needsName: true)
+        _ = try await recognizer.detect(in: ocrImage)
+        let expired = try await recognizer.detect(in: transitionFrame, needsName: true, transitionWaitExpired: true)
+        guard waiting.isTransitioning, waiting.text.isEmpty, expired.isTransitioning, expired.text == "薄荷" else {
+            fatalError("过渡等待与同请求 OCR 的时序异常：\(waiting), \(expired)")
+        }
+        print("动画等待到期后同次请求返回名称检查通过")
         await recognizer.close()
         let blank = CGContext(data: nil, width: 1920, height: 1080, bitsPerComponent: 8, bytesPerRow: 1920,
                               space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
@@ -315,6 +340,9 @@ struct RecognitionBenchmark {
         guard !scrollMatch.detected, scrollMatch.requiresScroll else {
             fatalError("滚动图标采样或协议传递失败：\(scrollMatch)")
         }
+        fillScrollPixel(y: 537, color: .red)
+        let redMatch = try await recognizer.detect(in: scrollContext.makeImage()!)
+        guard !redMatch.requiresScroll else { fatalError("红色背景误触发列表滚动") }
         print("滚动图标黄白采样与识别协议检查通过")
         await recognizer.close()
         let pending = Task { try await recognizer.detect(in: image) }

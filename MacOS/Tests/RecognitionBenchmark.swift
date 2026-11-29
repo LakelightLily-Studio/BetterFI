@@ -37,6 +37,10 @@ struct RecognitionBenchmark {
               nameFallback.shouldRecognize(visibleName, at: noNameStart + .milliseconds(8)) else {
             fatalError("名称在下一帧出现后应立即允许后备识别")
         }
+        guard !nameFallback.shouldWaitForCurrentResult(visibleName, at: noNameStart + .milliseconds(149)),
+              nameFallback.shouldWaitForCurrentResult(visibleName, at: noNameStart + .milliseconds(150)) else {
+            fatalError("持续未命中的名称未在预定时刻恢复当前帧识别")
+        }
         print("空名称淡入复查、可见名称立即回退及后备识别节流检查通过")
         let sent = try await PickFrameRunner.run(prompt: ready, isForeground: { true }) {
             presses += 1
@@ -146,7 +150,13 @@ struct RecognitionBenchmark {
             .font: font,
             .foregroundColor: NSColor.white
         ])), changedContext)
-        let changedResult = try await itemNameRecognizer.recognize(in: changedContext.makeImage()!, prompt: ocrPrompt)
+        guard let originalSample = ItemNameRecognizer.prepare(in: ocrImage, prompt: ocrPrompt),
+              let repeatedSample = ItemNameRecognizer.prepare(in: ocrImage, prompt: ocrPrompt),
+              let changedSample = ItemNameRecognizer.prepare(in: changedContext.makeImage()!, prompt: ocrPrompt),
+              originalSample.key == repeatedSample.key, originalSample.key != changedSample.key else {
+            fatalError("后台结果的像素核验未区分变更后的名称")
+        }
+        let changedResult = try await itemNameRecognizer.recognize(changedSample)
         guard changedResult.text == "风车菊" else { fatalError("名称区域变化后未重新识别：\(changedResult.text)") }
         func milliseconds(_ duration: Duration) -> Double {
             Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15

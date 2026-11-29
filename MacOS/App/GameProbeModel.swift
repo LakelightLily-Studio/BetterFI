@@ -16,6 +16,12 @@ final class GameProbeModel {
         let finished: ContinuousClock.Instant
         let transitionAge: Duration?
     }
+
+    private struct PickNameObservation {
+        let key: ItemNameRecognizer.CacheKey
+        let result: ItemNameResult
+        let finishedAt: ContinuousClock.Instant
+    }
     /// 截图器后台检测到的游戏运行状态。
     enum GameAvailability: String {
         case notRunning
@@ -143,6 +149,8 @@ final class GameProbeModel {
     /// 当前连续过渡的起始时间，限制动态背景造成的长时间暂停。
     @ObservationIgnored private var pickTransitionSince: ContinuousClock.Instant?
     @ObservationIgnored private var pickNameFallback = PickFrameRunner.NameFallback()
+    @ObservationIgnored private var pickNameBackgroundTask: Task<Void, Never>?
+    @ObservationIgnored private var pickNameObservation: PickNameObservation?
     /// 列表没有提示但出现滚动图标时的节流时间。
     @ObservationIgnored private var lastPickScroll: ContinuousClock.Instant?
     private let recognizer = PickPromptRecognizer()
@@ -255,6 +263,8 @@ final class GameProbeModel {
         autoPickRestorePending = false
         pickTransitionSince = nil
         pickNameFallback = .init()
+        pickNameBackgroundTask?.cancel()
+        pickNameObservation = nil
         lastPickScroll = nil
         maps.stopRecording()
         updateStoryAudio()
@@ -278,6 +288,8 @@ final class GameProbeModel {
             isAutoPicking = false
             pickTransitionSince = nil
             pickNameFallback = .init()
+            pickNameBackgroundTask?.cancel()
+            pickNameObservation = nil
             lastPickScroll = nil
             if !hasRealtimeTriggers { realtimeTask?.cancel() }
             return
@@ -901,17 +913,34 @@ final class GameProbeModel {
             return lastInput
         }
 
+        let prefetchedName: ItemNameResult?
         if match.text.isEmpty, nameFilter.decisionWithoutName(isExcludedIcon: match.isExcludedIcon) == nil {
-            guard pickNameFallback.shouldRecognize(match, at: displayedAt) else {
-                status = "等待物品名称画面。"
-                return lastInput
+            if match.nameAttempted == true, let sample = ItemNameRecognizer.prepare(in: image, prompt: match) {
+                if let observation = pickNameObservation, observation.key == sample.key,
+                   ContinuousClock.now - observation.finishedAt <= .milliseconds(200) {
+                    prefetchedName = observation.result
+                } else {
+                    let waitForCurrentResult = pickNameFallback.shouldWaitForCurrentResult(match, at: displayedAt)
+                    guard pickNameBackgroundTask == nil, pickNameFallback.shouldRecognize(match, at: displayedAt) else {
+                        return lastInput
+                    }
+                    if !waitForCurrentResult {
+                        recognizePickNameInBackground(sample, pickKey: pickKey)
+                        return lastInput
+                    }
+                    prefetchedName = nil
+                }
+            } else {
+                guard pickNameFallback.shouldRecognize(match, at: displayedAt) else { return lastInput }
+                prefetchedName = nil
             }
         } else {
             pickNameFallback = .init()
+            prefetchedName = nil
         }
 
         let decision = try await evaluatePick(match: match, in: image, pickKey: pickKey,
-                                              retryPaddle: match.nameAttempted != true)
+                                              retryPaddle: match.nameAttempted != true, prefetchedName: prefetchedName)
         guard isCurrent() else { return lastInput }
         guard decision.shouldPick else {
             status = decision.reason
@@ -940,6 +969,21 @@ final class GameProbeModel {
             if isCurrent() { throw error }
         }
         return lastInput
+    }
+
+    /// Vision 可以比几帧画面更慢，后台任务只交回识别结果，下一帧复核像素后再按名单处理。
+    private func recognizePickNameInBackground(_ sample: ItemNameRecognizer.Sample, pickKey: String) {
+        pickNameBackgroundTask = Task { [weak self, itemNameRecognizer] in
+            defer { self?.pickNameBackgroundTask = nil }
+            let started = ContinuousClock.now
+            guard let result = try? await itemNameRecognizer.recognize(sample), !Task.isCancelled else { return }
+            let finished = ContinuousClock.now
+            self?.pickNameObservation = PickNameObservation(key: sample.key, result: result, finishedAt: finished)
+            let elapsed = Self.milliseconds(finished - started)
+            if elapsed >= 25 {
+                Self.pickLogger.debug("\(pickKey, privacy: .public) 后台 Vision 名称识别 \(elapsed) ms")
+            }
+        }
     }
 
     /// 滚动图标只在本帧没有提示时生效，并限制为每 250 ms 最多一次。
@@ -1468,14 +1512,21 @@ final class GameProbeModel {
     }
 
     private func evaluatePick(match: PickPrompt, in image: CGImage?, pickKey: String,
-                              retryPaddle: Bool = true) async throws -> PickDecision {
+                              retryPaddle: Bool = true, prefetchedName: ItemNameResult? = nil) async throws -> PickDecision {
         let filter = nameFilter
         if let decision = filter.decisionWithoutName(isExcludedIcon: match.isExcludedIcon) {
             lastItemName = ""
             lastPickDecision = decision.reason
             return decision
         }
-        let name = try await readItemName(match: match, in: image, pickKey: pickKey, retryPaddle: retryPaddle)
+        let name: String?
+        if let prefetchedName {
+            name = prefetchedName.text.isEmpty ? nil : prefetchedName.text
+            itemNameMilliseconds = 0
+            lastItemName = prefetchedName.text
+        } else {
+            name = try await readItemName(match: match, in: image, pickKey: pickKey, retryPaddle: retryPaddle)
+        }
         let decision = nameFilter.decide(name, isExcludedIcon: match.isExcludedIcon)
         lastPickDecision = decision.reason
         return decision

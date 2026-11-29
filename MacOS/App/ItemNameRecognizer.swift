@@ -18,7 +18,7 @@ actor ItemNameRecognizer {
     }
 
     /// 画面区域和像素指纹共同决定缓存是否可复用。
-    private struct CacheKey: Equatable {
+    struct CacheKey: Equatable, Sendable {
         let imageWidth: Int
         let imageHeight: Int
         let x: Int
@@ -26,6 +26,11 @@ actor ItemNameRecognizer {
         let width: Int
         let height: Int
         let fingerprint: UInt64
+    }
+
+    struct Sample: Sendable {
+        let image: CGImage
+        let key: CacheKey
     }
 
     private var cache: CacheEntry?
@@ -43,7 +48,12 @@ actor ItemNameRecognizer {
     func recognize(in image: CGImage, prompt: PickPrompt,
                    paddle: PickPromptRecognizer? = nil, pickKey: String = "F") async throws -> ItemNameResult {
         try Task.checkCancellation()
-        guard image.width > 0, image.height > 0 else { return ItemNameResult(text: "", confidence: 0) }
+        guard let sample = Self.prepare(in: image, prompt: prompt) else { return ItemNameResult(text: "", confidence: 0) }
+        return try await recognize(sample, paddle: paddle, pickKey: pickKey)
+    }
+
+    /// 裁剪当前文字区域，并为后备结果提供可以跨帧核验的像素指纹。
+    nonisolated static func prepare(in image: CGImage, prompt: PickPrompt) -> Sample? {
         let minX = max(0, prompt.textX)
         let minY = max(0, prompt.textY)
         let maxX = min(image.width, prompt.textX + prompt.textWidth)
@@ -52,24 +62,29 @@ actor ItemNameRecognizer {
               let cropped = image.cropping(to: CGRect(x: minX, y: minY,
                                                       width: maxX - minX, height: maxY - minY)),
               let fingerprint = Self.fingerprint(of: cropped) else {
-            return ItemNameResult(text: "", confidence: 0)
+            return nil
         }
-
         let key = CacheKey(imageWidth: image.width, imageHeight: image.height, x: minX, y: minY,
                            width: maxX - minX, height: maxY - minY, fingerprint: fingerprint)
+        return Sample(image: cropped, key: key)
+    }
+
+    func recognize(_ sample: Sample, paddle: PickPromptRecognizer? = nil, pickKey: String = "F") async throws -> ItemNameResult {
+        try Task.checkCancellation()
+        let key = sample.key
         if let cache, cache.key == key {
             return cache.result
         }
 
         // 一次识别恢复后再缓存成功名称，避免首帧读空影响后续帧。
-        let paddleResult = try? await paddle?.recognizeName(in: cropped, pickKey: pickKey)
+        let paddleResult = try? await paddle?.recognizeName(in: sample.image, pickKey: pickKey)
         try Task.checkCancellation()
         let result: ItemNameResult
         // 与原版一致：Paddle 返回非空文本即采用，不用额外置信度门槛反复转 Vision。
         if let paddleResult, !paddleResult.text.isEmpty {
             result = paddleResult
         } else {
-            result = try performRecognition(on: cropped)
+            result = try performRecognition(on: sample.image)
         }
         try Task.checkCancellation()
         if !result.text.isEmpty {
@@ -102,7 +117,7 @@ actor ItemNameRecognizer {
     }
 
     /// 用灰度像素的 64 位指纹判断名称区域是否与上一帧完全相同。
-    private static func fingerprint(of image: CGImage) -> UInt64? {
+    private nonisolated static func fingerprint(of image: CGImage) -> UInt64? {
         let width = image.width
         let height = image.height
         guard width > 0, height > 0 else { return nil }

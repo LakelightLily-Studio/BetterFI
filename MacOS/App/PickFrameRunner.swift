@@ -22,6 +22,13 @@ enum PickFrameRunner {
             lastAttempt = displayedAt
             return true
         }
+
+        /// 镜头一直移动时，保留用最新画面补判未知名称的机会。
+        func shouldWaitForCurrentResult(_ prompt: PickPrompt, at displayedAt: ContinuousClock.Instant) -> Bool {
+            guard let candidate, lastAttempt != nil,
+                  abs(candidate.x - prompt.x) <= 2, abs(candidate.y - prompt.y) <= 2 else { return false }
+            return displayedAt - candidate.since >= .milliseconds(150)
+        }
     }
 
     /// 为相邻帧复核留出时间，并限制移动背景造成的等待。

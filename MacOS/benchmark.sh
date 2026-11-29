@@ -10,6 +10,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -O -target arm64-apple-macosx14.
     "$project_dir/App/MusicNoteDetector.swift" "$project_dir/App/MusicPlayMarker.swift" \
     "$project_dir/App/MusicAlbumEntry.swift" "$project_dir/App/MusicAlbumSettings.swift" \
     "$project_dir/App/MapTextReader.swift" "$project_dir/App/MapTeleportInterface.swift" \
+    "$project_dir/App/AutoEatTrigger.swift" "$project_dir/Tests/AutoEatChecks.swift" \
     "$project_dir/Tests/RecognitionBenchmark.swift" -o "$project_dir/bin/RecognitionBenchmark"
 "$project_dir/bin/RecognitionBenchmark" "$project_dir/bin/BetterFI.app/Contents/Resources"
 

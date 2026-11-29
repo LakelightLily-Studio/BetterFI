@@ -29,6 +29,7 @@ final class GameProbeModel {
     let quickTeleportSettings = QuickTeleportSettings()
     let mapMask = MapMaskModel()
     let skillCooldownSettings = SkillCooldownSettings()
+    let autoEatSettings = AutoEatSettings()
     @ObservationIgnored private lazy var skillCooldownOverlay = SkillCooldownOverlay(settings: skillCooldownSettings)
     @ObservationIgnored private var skillCooldownTrigger: SkillCooldownTrigger?
     @ObservationIgnored private lazy var mapMaskOverlay = MapMaskOverlay(model: mapMask)
@@ -37,6 +38,7 @@ final class GameProbeModel {
     private var quickTeleportRunRequested = false
     private var mapMaskRunRequested = false
     private var skillCooldownRunRequested = false
+    private var autoEatRunRequested = false
     private(set) var status = "正在检查连接…"
     private(set) var frame: CGImage?
     private(set) var hasGame = false
@@ -166,8 +168,12 @@ final class GameProbeModel {
         skillCooldownRunRequested && skillCooldownSettings.enabled && captureConnection?.window.isGame != false
     }
 
+    private var autoEatActive: Bool {
+        autoEatRunRequested && autoEatSettings.enabled && captureConnection?.window.isGame != false
+    }
+
     private var hasRealtimeTriggers: Bool {
-        isAutoPicking || storyActive || quickTeleportActive || mapMaskActive || skillCooldownActive
+        isAutoPicking || storyActive || quickTeleportActive || mapMaskActive || skillCooldownActive || autoEatActive
     }
 
     /// 启动时在后台预热 Vision 中文模型，避免第一次识别等待模型加载。
@@ -178,6 +184,7 @@ final class GameProbeModel {
         quickTeleportRunRequested = quickTeleportSettings.enabled
         mapMaskRunRequested = mapMask.enabled
         skillCooldownRunRequested = skillCooldownSettings.enabled
+        autoEatRunRequested = autoEatSettings.enabled
         if mapMaskRunRequested { mapMask.loadIfNeeded() }
         let storedAutoPickEnabled = UserDefaults.standard.bool(forKey: Self.autoPickEnabledKey)
         autoPickEnabled = storedAutoPickEnabled
@@ -218,6 +225,7 @@ final class GameProbeModel {
         quickTeleportRunRequested = false
         mapMaskRunRequested = false
         skillCooldownRunRequested = false
+        autoEatRunRequested = false
         skillCooldownTrigger?.reset(discardCooldowns: true)
         mapMaskOverlay.hide()
         autoPickRestorePending = false
@@ -292,6 +300,14 @@ final class GameProbeModel {
             skillCooldownTrigger?.reset(discardCooldowns: true)
             if !hasRealtimeTriggers { realtimeTask?.cancel() }
         }
+        resumeRealtimeIfReady()
+    }
+
+    /// 自动吃药与其他实时触发共用截图流，关闭后立即停止其按键。
+    func setAutoEatEnabled(_ enabled: Bool) {
+        autoEatSettings.setEnabled(enabled)
+        autoEatRunRequested = enabled
+        if !hasRealtimeTriggers { realtimeTask?.cancel() }
         resumeRealtimeIfReady()
     }
 
@@ -458,6 +474,7 @@ final class GameProbeModel {
         let quickTeleport = QuickTeleportTrigger(settings: quickTeleportSettings)
         let mapMaskTrigger = MapMaskTrigger(model: mapMask, overlay: mapMaskOverlay)
         let skillCooldown = SkillCooldownTrigger(settings: skillCooldownSettings, overlay: skillCooldownOverlay)
+        let autoEat = AutoEatTrigger()
         skillCooldownTrigger = skillCooldown
         isAutoPicking = autoPickEnabled && autoPickRestorePending
         autoPickRestorePending = false
@@ -465,9 +482,9 @@ final class GameProbeModel {
         realtimeTask = Task {
             do {
                 try requireScreenAccess()
-                if isAutoPicking || storyActive || quickTeleportActive { try requireInputAccess() }
+                if isAutoPicking || storyActive || quickTeleportActive || autoEatActive { try requireInputAccess() }
                 try await runRealtime(in: app, story: story, quickTeleport: quickTeleport,
-                                      mapMask: mapMaskTrigger, skillCooldown: skillCooldown)
+                                      mapMask: mapMaskTrigger, skillCooldown: skillCooldown, autoEat: autoEat)
             } catch is CancellationError {
                 // 停止截图或进入独立任务时保留调用方设置的状态。
             } catch {
@@ -477,6 +494,7 @@ final class GameProbeModel {
                     quickTeleportRunRequested = false
                     mapMaskRunRequested = false
                     skillCooldownRunRequested = false
+                    autoEatRunRequested = false
                 }
             }
             await story.close()
@@ -500,7 +518,7 @@ final class GameProbeModel {
 
     private func runRealtime(in app: NSRunningApplication, story: AutoStoryTrigger,
                              quickTeleport: QuickTeleportTrigger, mapMask: MapMaskTrigger,
-                             skillCooldown: SkillCooldownTrigger) async throws {
+                             skillCooldown: SkillCooldownTrigger, autoEat: AutoEatTrigger) async throws {
         let storyLogger = Logger(subsystem: "io.bettergi.mac.prototype", category: "AutoStory")
         let teleportLogger = Logger(subsystem: "io.bettergi.mac.prototype", category: "QuickTeleport")
         var lastInput: ContinuousClock.Instant?
@@ -524,7 +542,9 @@ final class GameProbeModel {
                 quickTeleport.reset()
                 mapMask.reset()
                 skillCooldown.reset()
+                autoEat.reset()
                 let message = storyActive || quickTeleportActive || mapMaskActive || skillCooldownActive
+                    || autoEatActive
                     ? (storyCaptureIssue ?? "实时触发已暂停，切回原神后继续。") : "自动拾取已暂停，切回原神后继续。"
                 if status != message { status = message }
                 try await Task.sleep(for: .milliseconds(50))
@@ -536,20 +556,22 @@ final class GameProbeModel {
             let runTeleport = quickTeleportActive
             let runMapMask = mapMaskActive
             let runSkillCooldown = skillCooldownActive
+            let runAutoEat = autoEatActive
             let picking = isAutoPicking
             let pickKey = autoPickKey
-            if (picking || runStory || runTeleport), !CGPreflightPostEventAccess() { try requireInputAccess() }
+            if (picking || runStory || runTeleport || runAutoEat), !CGPreflightPostEventAccess() { try requireInputAccess() }
             let isCurrent: @MainActor () -> Bool = {
                 !Task.isCancelled && PlayCoverGame.isForeground(app) && self.preferredGameWindowID == preferredID
                     && self.autoPickKey == pickKey && self.storyActive == runStory
                     && self.isAutoPicking == picking && self.quickTeleportActive == runTeleport
                     && self.mapMaskActive == runMapMask && self.skillCooldownActive == runSkillCooldown
+                    && self.autoEatActive == runAutoEat
                     && self.hasRealtimeTriggers && self.operation == nil && !self.maps.isRecording
             }
             do {
                 let cached = cachedGameCaptureSource(in: app)
                 let previousID = preferredID ?? cached?.windowID
-                let trackSize = runStory || runTeleport || runMapMask || runSkillCooldown
+                let trackSize = runStory || runTeleport || runMapMask || runSkillCooldown || runAutoEat
                 let sizeBeforeLookup = trackSize ? previousID.flatMap {
                     PlayCoverGame.windowSize($0, processID: app.processIdentifier)
                 } : nil
@@ -590,6 +612,8 @@ final class GameProbeModel {
                     status = "地图遮罩已就绪，等待识别地图。"
                 } else if runSkillCooldown, !picking {
                     status = "冷却提示已就绪，等待识别单人四角色队伍。"
+                } else if runAutoEat, !picking {
+                    status = "自动吃药已就绪，等待检测红血或复活图标。"
                 }
                 let teleportGame = runTeleport ? MapGameSession(app: app, source: source) : nil
                 gameCaptureSource = (source, preferredID)
@@ -657,13 +681,31 @@ final class GameProbeModel {
                         }
                     }
                     // 静止样本可补判一次过期或未就绪的识别，但同一个采集样本最多发送一次交互。
-                    guard isAutoPicking, capturedAt != lastPickedCapture else { return }
-                    let pickMaxAge = runTeleport && !runStory ? min(maxAge, .milliseconds(150)) : maxAge
-                    let previousInput = lastInput
-                    lastInput = try await processAutoPickFrame(image, displayedAt: displayedAt, maxAge: pickMaxAge,
-                                                                lastInput: lastInput, pickKey: pickKey, in: app,
-                                                                isCurrent: { canConsume() && self.isAutoPicking })
-                    if lastInput != previousInput { lastPickedCapture = capturedAt }
+                    if isAutoPicking, capturedAt != lastPickedCapture {
+                        let pickMaxAge = runTeleport && !runStory ? min(maxAge, .milliseconds(150)) : maxAge
+                        let previousInput = lastInput
+                        lastInput = try await processAutoPickFrame(image, displayedAt: displayedAt,
+                                                                   maxAge: pickMaxAge,
+                                                                   lastInput: lastInput, pickKey: pickKey, in: app,
+                                                                   isCurrent: { canConsume() && self.isAutoPicking })
+                        if lastInput != previousInput {
+                            lastPickedCapture = capturedAt
+                            return
+                        }
+                    }
+                    if runAutoEat {
+                        do {
+                            try await autoEat.process(image, displayedAt: displayedAt, maxAge: maxAge,
+                                                      checkInterval: .milliseconds(self.autoEatSettings[.check]),
+                                                      eatInterval: .milliseconds(self.autoEatSettings[.eat]),
+                                                      isCurrent: { canConsume() && self.autoEatActive && sourceIsCurrent() }) {
+                                try await PlayCoverGame.tap(kVK_ANSI_Z, in: app, holdDuration: .milliseconds(30))
+                            }
+                        } catch {
+                            try Task.checkCancellation()
+                            if canConsume() { self.status = "自动吃药暂时无法运行：\(error.localizedDescription)" }
+                        }
+                    }
                 }
 
                 func observeCooldown(_ frame: PickFrameStream.Frame, _ canObserve: @escaping @MainActor () -> Bool) {
@@ -715,6 +757,7 @@ final class GameProbeModel {
             quickTeleport.reset()
             mapMask.reset()
             skillCooldown.reset()
+            autoEat.reset()
             gameCaptureSource = nil
         }
     }
@@ -815,7 +858,9 @@ final class GameProbeModel {
         let wantsTeleport = quickTeleportActive && gameAvailability == .ready
         let wantsMapMask = mapMaskActive && gameAvailability == .ready
         let wantsSkillCooldown = skillCooldownActive && gameAvailability == .ready
-        guard storyActive || wantsPick || wantsTeleport || wantsMapMask || wantsSkillCooldown else { return }
+        let wantsAutoEat = autoEatActive && gameAvailability == .ready
+        guard storyActive || wantsPick || wantsTeleport || wantsMapMask || wantsSkillCooldown
+                || wantsAutoEat else { return }
         if let realtimeTask {
             if wantsPick, !realtimeTask.isCancelled {
                 isAutoPicking = true
@@ -960,6 +1005,7 @@ final class GameProbeModel {
         quickTeleportRunRequested = source.target.isGame && quickTeleportSettings.enabled
         mapMaskRunRequested = source.target.isGame && mapMask.enabled
         skillCooldownRunRequested = source.target.isGame && skillCooldownSettings.enabled
+        autoEatRunRequested = source.target.isGame && autoEatSettings.enabled
         dismissToast()
         hasGame = true
         frame = image

@@ -218,6 +218,8 @@ final class WindowsUISession {
         case "Config.SkillCdConfig.HideWhenZero":
             return Binding(get: { self.model.skillCooldownSettings.hideWhenZero },
                            set: { self.model.skillCooldownSettings.hideWhenZero = $0 })
+        case "Config.AutoEatConfig.Enabled":
+            return Binding(get: { self.model.autoEatSettings.enabled }, set: { self.model.setAutoEatEnabled($0) })
         case "PickEnabled": return Binding(get: { self.pickDraft.pickEnabled }, set: { self.pickDraft.pickEnabled = $0 })
         case "DoNotPickEnabled": return Binding(get: { self.pickDraft.excludeEnabled }, set: { self.pickDraft.excludeEnabled = $0 })
         default: return nil

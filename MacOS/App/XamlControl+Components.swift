@@ -268,8 +268,9 @@ extension XamlControl {
         let teleportDelay = QuickTeleportSettings.Delay(binding: binding)
         let cooldownNumber = SkillCooldownSettings.NumberField(binding: binding)
         let cooldownColor = SkillCooldownSettings.ColorField(binding: binding)
+        let eatInterval = AutoEatSettings.Interval(binding: binding)
         let canEdit = input != nil || numeric != nil || teleportDelay != nil
-            || cooldownNumber != nil || cooldownColor != nil || binding == "Config.TriggerInterval"
+            || cooldownNumber != nil || cooldownColor != nil || eatInterval != nil || binding == "Config.TriggerInterval"
         let value = input ?? .constant(presentation.raw(options[key]) ?? "")
         let placeholder = presentation.raw(options["PlaceholderText"]) ?? ""
         let multiline = options["AcceptsReturn"] == "True" || node.name == "RichTextBox"
@@ -292,6 +293,11 @@ extension XamlControl {
             } else if let cooldownColor {
                 @Bindable var settings = session.model.skillCooldownSettings
                 TextField(cooldownColor.title, text: $settings[cooldownColor])
+                    .modifier(FluentFieldStyle())
+            } else if let eatInterval {
+                @Bindable var settings = session.model.autoEatSettings
+                TextField(eatInterval.label, value: $settings[eatInterval], format: .number.grouping(.never))
+                    .multilineTextAlignment(.center)
                     .modifier(FluentFieldStyle())
             } else if let numeric {
                 let number = Binding(get: { Int(session.model.storySettings[numeric.key]) ?? 0 },

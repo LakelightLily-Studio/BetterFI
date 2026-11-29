@@ -358,6 +358,9 @@ enum WindowsViews {
             if XamlElement.display(element["Text"]) == "在遮罩窗口中显示大地图位置与标点信息" {
                 return element.updating(["Text": "{Binding MapMaskStatusText}"])
             }
+            if XamlElement.display(element["Text"]) == "检测角色红血状态，自动使用便携营养袋回复生命值" {
+                return element.updating(["Text": "{i18n:T 装备便携营养袋并将快捷使用小道具设为 Z，可自动恢复生命值或复活。}"])
+            }
             if element.name == "TextBlock", let shortcut = element.content.first(where: {
                 $0.name == "Hyperlink" && XamlElement.binding($0["Command"]) == "GoToHotKeyPageCommand"
             }) {

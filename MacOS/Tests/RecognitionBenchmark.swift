@@ -46,6 +46,7 @@ struct RecognitionBenchmark {
         }
 
         let resources = URL(fileURLWithPath: CommandLine.arguments[1])
+        try await AutoEatChecks.run(resources: resources)
         let rules = try PickNameRules(resources: resources)
         let filter = PickNameFilter(enabled: true, rules: rules, ignoredKeywords: "矿石, 蘑菇")
         guard filter.decide("日落果").shouldPick else { fatalError("普通物品被名称过滤拦截") }

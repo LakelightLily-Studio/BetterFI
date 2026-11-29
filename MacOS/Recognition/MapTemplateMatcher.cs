@@ -91,11 +91,22 @@ internal sealed class MapTemplateMatcher : IDisposable
         MatchOverlayCenter(gray, mask, center, step, padding: 10, maxOffset: 8, minimumScore: 0.80);
 
     /// <summary>底图纹理与实机不同的场景，可用最近已定位的实机帧验证局部位移。</summary>
-    public static Point2d? TrackOverlayFrame(Mat gray, Mat mask, Mat reference)
+    public static Point2d? TrackOverlayFrame(Mat gray, Mat mask, Mat reference, double scale = 1, Point2d offset = default)
     {
         const int padding = 10;
         var area = new Rect(padding, padding, gray.Width - 2 * padding, gray.Height - 2 * padding);
-        using var referenceEdges = TerrainEdges(reference);
+        using var aligned = new Mat();
+        if (scale != 1 || offset.X != 0 || offset.Y != 0)
+        {
+            var middle = (gray.Width - 1) / 2d;
+            using var warp = Mat.FromArray(new[,]
+            {
+                { scale, 0d, (1 - scale) * middle + offset.X },
+                { 0d, scale, (1 - scale) * middle + offset.Y }
+            });
+            Cv2.WarpAffine(reference, aligned, warp, gray.Size(), InterpolationFlags.Linear | InterpolationFlags.WarpInverseMap);
+        }
+        using var referenceEdges = TerrainEdges(aligned.Empty() ? reference : aligned);
         using var currentEdges = TerrainEdges(gray);
         using var template = new Mat(currentEdges, area);
         using var templateMask = new Mat(mask, area);

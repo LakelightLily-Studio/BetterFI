@@ -19,6 +19,9 @@ final class MapMaskTrigger {
         let mini: MapMaskProjection.MiniViewport?
         let status: Status
         let content: MapMaskProjection.MiniViewport.Area?
+
+        /// 地形未定位也可能是在等待重搜，同一张静止帧仍需再次送去识别。
+        var canReuseOnUnchangedImage: Bool { status != .terrainNotFound }
     }
 
     private struct Frame {
@@ -85,14 +88,21 @@ final class MapMaskTrigger {
         latestImage = image
         if !repeated { overlay.noteNewFrame() }
         let now = ContinuousClock.now
-        guard now >= nextSampleAt, now - displayedAt < .milliseconds(650) else { return }
+        guard now - displayedAt < .milliseconds(650) else { return }
+        let frame = Frame(image: image, surfaceContent: surfaceContent, displayedAt: displayedAt, repeated: repeated,
+                          app: app, windowID: windowID, windowSize: windowSize, generation: generation, isCurrent: isCurrent)
+        // 有一帧已经排队时，后续画面替换它，但不额外增加一次识别。
+        if pending != nil {
+            pending = frame
+            return
+        }
+        guard now >= nextSampleAt else { return }
         if preparedMiniMap || !model.miniMapEnabled {
             // 单帧丢失时维持跟踪频率，让下一帧在浮窗过期前有机会恢复定位。
             let tracking = lastMiniMapFixAt.map { now - $0 < .milliseconds(400) } ?? false
             nextSampleAt = now + .milliseconds(tracking ? 75 : 180)
         }
-        pending = Frame(image: image, surfaceContent: surfaceContent, displayedAt: displayedAt, repeated: repeated,
-                        app: app, windowID: windowID, windowSize: windowSize, generation: generation, isCurrent: isCurrent)
+        pending = frame
         startIfNeeded()
     }
 
@@ -166,7 +176,7 @@ final class MapMaskTrigger {
         let command: MapRecognitionWorker.Command = model.miniMapEnabled ? .mapMaskWithMiniMap : .mapMask
         let recognition: Recognition
         if let cached = lastRecognition, cached.image === frame.image, cached.command == command,
-           cached.surfaceContent == frame.surfaceContent {
+           cached.surfaceContent == frame.surfaceContent, cached.result.canReuseOnUnchangedImage {
             recognition = cached
         } else {
             recognition = try await recognize(frame, command: command)

@@ -24,6 +24,15 @@ actor PickPromptRecognizer {
         self.resources = resources
     }
 
+    /// 在用户开启自动拾取时提前启动工作进程，给 Paddle 模型留出加载时间。
+    func warmUp(pickKey: String = "F") async {
+        do {
+            try startIfNeeded(templateName: pickKey)
+        } catch {
+            // 预热失败不影响首次识别，正式请求会再次尝试并报告错误。
+        }
+    }
+
     func close() {
         try? input?.fileHandleForWriting.close()
         try? output?.fileHandleForReading.close()
@@ -37,7 +46,7 @@ actor PickPromptRecognizer {
         templateName = nil
     }
 
-    func detect(in image: CGImage, pickKey: String = "F") async throws -> PickPrompt {
+    func detect(in image: CGImage, pickKey: String = "F", needsName: Bool = false) async throws -> PickPrompt {
         try Task.checkCancellation()
         let scale = min(1080 / Double(image.height), 1)
         let width = Int((Double(image.width) * scale).rounded())
@@ -58,7 +67,9 @@ actor PickPromptRecognizer {
             try request.withUnsafeMutableBytes { buffer in
                 buffer.storeBytes(of: UInt32(width).littleEndian, as: UInt32.self)
                 buffer.storeBytes(of: UInt32(height).littleEndian, toByteOffset: MemoryLayout<UInt32>.size, as: UInt32.self)
-                buffer.storeBytes(of: scrollIndicatorVisible(in: image, referenceWidth: width, referenceHeight: height) ? 1 : 0,
+                let flags = (scrollIndicatorVisible(in: image, referenceWidth: width, referenceHeight: height) ? 1 : 0)
+                    | (needsName ? 2 : 0)
+                buffer.storeBytes(of: UInt8(flags),
                                   toByteOffset: 2 * MemoryLayout<UInt32>.size, as: UInt8.self)
                 guard let context = CGContext(data: buffer.baseAddress?.advanced(by: headerSize),
                                               width: cropWidth, height: cropHeight,

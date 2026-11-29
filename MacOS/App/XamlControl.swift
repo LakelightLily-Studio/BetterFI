@@ -179,6 +179,7 @@ struct XamlControl: View {
         case "TextBox", "PasswordBox", "NumberBox", "RichTextBox", "AutoSuggestBox": field(options)
         case "ComboBox", "MultiSelectComboBox", "CascadeSelector", "ComboBoxWithPopup": combo(options)
         case "TabControl": tabs(options)
+        case "PickFrameRateControl": pickFrameRate()
         case "Slider": slider(options)
         case "ProgressBar", "ProgressRing": progress(options)
         case "ListView", "TreeListView", "ListBox", "ItemsControl", "DataGrid", "TreeView": list(options)

@@ -260,6 +260,33 @@ extension XamlControl {
         }
     }
 
+    /// 在自动拾取名单规则下方提供原生分段选择，设置变化在下次开启拾取时生效。
+    @ViewBuilder func pickFrameRate() -> some View {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("连续取帧上限")
+                    .font(fluentFont(14, .semibold))
+                Text("识别忙时只保留最新画面，跳过中间帧。")
+                    .font(fluentFont(12))
+                    .foregroundStyle(theme.secondary)
+            }
+            Spacer(minLength: 12)
+            Picker("连续取帧上限", selection: Binding(
+                get: { session.model.pickFrameRate },
+                set: { session.model.setPickFrameRate($0) }
+            )) {
+                Text("60 FPS").tag(60)
+                Text("120 FPS").tag(120)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .frame(width: 164)
+            .disabled(session.model.isAutoPicking)
+            .help(session.model.isAutoPicking ? "关闭自动拾取后再修改" : "连续取帧上限")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     @ViewBuilder func field(_ options: [String: String]) -> some View {
         let key = node.name == "NumberBox" ? "Value" : "Text"
         let binding = XamlElement.binding(options[key])

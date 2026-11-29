@@ -3,12 +3,11 @@ import Foundation
 /// 每张稳定且命中的画面最多交互一次，发送前再次检查取消和前台状态。
 @MainActor
 enum PickFrameRunner {
-    /// 单帧梯度可能是真实列表过渡，也可能是明亮静止背景的误判。
-    /// 首次发现过渡时短暂等待稳定；持续过久则视为误判，避免永久阻止拾取。
-    static func isSettling(_ prompt: PickPrompt, sinceLastInput: Duration?, transitionAge: Duration?) -> Bool {
+    /// 识别进程已用相邻帧差分排除静止背景；动态背景最多只阻断 100 ms。
+    static func isSettling(_ prompt: PickPrompt, sinceLastInput: Duration?,
+                           transitionAge: Duration?) -> Bool {
         guard prompt.isTransitioning else { return false }
-        if let sinceLastInput, sinceLastInput < .milliseconds(250) { return true }
-        return transitionAge.map { $0 < .milliseconds(500) } ?? true
+        return transitionAge.map { $0 < .milliseconds(100) } ?? true
     }
 
     static func run(prompt: PickPrompt, sinceLastInput: Duration? = nil, transitionAge: Duration? = nil,

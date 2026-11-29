@@ -67,6 +67,7 @@ try
         var pixels = Array.Empty<byte>();
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         using var itemOcr = cropped ? new PickItemOcr(Path.Combine(AppContext.BaseDirectory, "PickOcr")) : null;
+        var transitionState = new PromptTransitionState();
         while (true)
         {
             var firstByte = input.ReadByte();
@@ -96,12 +97,14 @@ try
                 throw new ArgumentException("识别帧尺寸超出允许范围。");
 
             var scrollVisible = false;
+            var needsName = false;
             if (cropped)
             {
                 var flag = input.ReadByte();
                 if (flag < 0)
                     return 0;
-                scrollVisible = flag == 1;
+                scrollVisible = (flag & 1) != 0;
+                needsName = (flag & 2) != 0;
             }
             // 区域协议的帧头仍给出完整的缩放后尺寸，像素只覆盖提示和图标搜索区。
             var left = cropped ? width / 2 : 0;
@@ -115,8 +118,23 @@ try
             using var image = Mat.FromPixelData(cropHeight, cropWidth, MatType.CV_8UC1, pixels);
             var match = cropped
                 ? MatchPromptRegion(image, new Size(width, height), new Point(left, top), 1, 1,
-                    streamTemplate, settingsTemplate, chatTemplate, lTemplate, scrollVisible)
+                    streamTemplate, settingsTemplate, chatTemplate, lTemplate, scrollVisible, transitionState)
                 : MatchPrompt(image, streamTemplate, settingsTemplate, chatTemplate);
+            if (cropped && needsName && match.Detected && !match.IsExcludedIcon
+                && !match.IsLKeyPresent && !match.IsTransitioning && itemOcr is not null)
+            {
+                var textLeft = match.TextX - left;
+                var textTop = match.TextY - top;
+                var textWidth = match.TextWidth;
+                var textHeight = match.TextHeight;
+                if (textLeft >= 0 && textTop >= 0 && textWidth > 0 && textHeight > 0
+                    && textLeft + textWidth <= image.Width && textTop + textHeight <= image.Height)
+                {
+                    using var textRegion = new Mat(image, new Rect(textLeft, textTop, textWidth, textHeight));
+                    var name = itemOcr.ReadGray(textRegion);
+                    match = match with { Text = name?.Text ?? "", Confidence = name?.Score ?? 0 };
+                }
+            }
             Console.WriteLine(JsonSerializer.Serialize(match, options));
             Console.Out.Flush();
         }
@@ -249,7 +267,7 @@ static PromptMatch MatchPrompt(Mat screenshot, Mat template, Mat? settingsTempla
 /// <summary>用局部灰度图匹配提示，并将局部坐标换算回完整截图坐标。</summary>
 static PromptMatch MatchPromptRegion(Mat frame, Size referenceSize, Point origin, double imageScaleX,
     double imageScaleY, Mat template, Mat? settingsTemplate, Mat? chatTemplate, Mat? lTemplate = null,
-    bool scrollVisible = false)
+    bool scrollVisible = false, PromptTransitionState? transitionState = null)
 {
     var scale = referenceSize.Height / 1080d;
     var region = new Rect((int)(referenceSize.Width / 2d + 105 * scale) - origin.X, (int)(315 * scale) - origin.Y,
@@ -273,7 +291,18 @@ static PromptMatch MatchPromptRegion(Mat frame, Size referenceSize, Point origin
     var confidence = double.IsFinite(score) ? Math.Clamp(score, -1, 1) : 0;
     var detected = confidence >= 0.8;
     var promptPoint = position + region.Location;
-    var transitioning = detected && IsPickListTransitioning(frame, promptPoint, scale);
+    var transitioning = false;
+    if (detected)
+    {
+        var candidate = IsPickListTransitioning(frame, promptPoint, scale);
+        transitioning = transitionState is null
+            ? candidate
+            : transitionState.Update(frame, promptPoint, scale, candidate);
+    }
+    else
+    {
+        transitionState?.Reset();
+    }
     var excludedIcon = detected && HasNonPickIcon(frame, promptPoint, promptHeight,
         scale, settingsTemplate, chatTemplate);
     var lKeyPresent = detected && HasLKey(frame, referenceSize, origin, scale, lTemplate);
@@ -378,7 +407,60 @@ static Mat? LoadOptionalGrayImage(string path)
     return image.Empty() ? null : image;
 }
 
+/// <summary>
+/// 保存上一帧名称顶部色带。只有梯度提示变化且画面确实变化时才视为列表动画，
+/// 避免明亮静止背景每帧都阻止拾取。
+/// </summary>
+internal sealed class PromptTransitionState
+{
+    private byte[]? _previous;
+    private int _x;
+    private int _y;
+    private int _width;
+    private int _height;
+
+    public void Reset()
+    {
+        _previous = null;
+    }
+
+    public bool Update(Mat frame, Point prompt, double scale, bool gradientCandidate)
+    {
+        if (!gradientCandidate)
+        {
+            Reset();
+            return false;
+        }
+
+        var left = prompt.X + (int)(115 * scale);
+        var width = (int)(285 * scale);
+        var top = prompt.Y;
+        var height = Math.Min(3, frame.Height - top);
+        if (left < 0 || width <= 0 || top < 0 || height <= 0 || left + width > frame.Width)
+        {
+            Reset();
+            return true;
+        }
+
+        using var strip = new Mat(frame, new Rect(left, top, width, height));
+        using var contiguous = new Mat();
+        strip.CopyTo(contiguous);
+        contiguous.GetArray(out byte[] current);
+        var sameLocation = _previous is not null && _x == left && _y == top
+            && _width == width && _height == height;
+        var samePixels = sameLocation && current.AsSpan().SequenceEqual(_previous);
+        _previous = current;
+        _x = left;
+        _y = top;
+        _width = width;
+        _height = height;
+
+        // 第一帧没有基线时先等一帧；相同画面后续返回稳定。
+        return !samePixels;
+    }
+}
+
 /// <summary>输出可供 macOS 客户端解析的识别结果，坐标使用原截图像素。</summary>
 internal readonly record struct PromptMatch(bool Detected, double Score, int X, int Y,
     int TextX, int TextY, int TextWidth, int TextHeight, bool IsTransitioning, bool IsExcludedIcon,
-    bool IsLKeyPresent, bool RequiresScroll);
+    bool IsLKeyPresent, bool RequiresScroll, string Text = "", float Confidence = 0);

@@ -14,6 +14,9 @@ internal sealed class PickItemOcr(string directory) : IDisposable
 {
     /// <summary>模型就绪前继续允许 Swift 使用系统 OCR。</summary>
     private readonly Task<Rec?> _model = Task.Run(() => Load(directory));
+    /// <summary>相同名称区像素复用上一帧结果，避免提示停留时重复推理。</summary>
+    private byte[]? _lastPixels;
+    private OcrRecognizerResult? _lastResult;
 
     /// <summary>识别已分离的单行文字。调用方可为不能重取的画面短暂等待预热。</summary>
     public OcrRecognizerResult? RecognizeLine(Mat line, TimeSpan initialWait = default)
@@ -54,6 +57,47 @@ internal sealed class PickItemOcr(string directory) : IDisposable
         finally
         {
             ArrayPool<byte>.Shared.Return(pixels);
+        }
+    }
+
+    /// <summary>识别已经裁剪好的灰度名称区域，并在相同像素时复用结果。</summary>
+    public OcrRecognizerResult? ReadGray(Mat image)
+    {
+        using var contiguous = new Mat();
+        image.CopyTo(contiguous);
+        contiguous.GetArray(out byte[] pixels);
+        if (!_model.IsCompletedSuccessfully || _model.Result is null)
+        {
+            _lastPixels = null;
+            _lastResult = null;
+            return null;
+        }
+
+        if (_lastPixels is not null && pixels.AsSpan().SequenceEqual(_lastPixels))
+            return _lastResult;
+        _lastPixels = pixels;
+
+        try
+        {
+            var bounds = TextRectExtractor.GetTextBoundingRect(image);
+            if (bounds.X >= 20 || bounds.Width <= 5 || bounds.Height <= 5)
+            {
+                _lastResult = null;
+                return null;
+            }
+
+            using var line = new Mat(image, new Rect(0, 0,
+                Math.Min(bounds.Right + 5, image.Width), image.Height));
+            using var color = new Mat();
+            Cv2.CvtColor(line, color, ColorConversionCodes.GRAY2BGR);
+            _lastResult = RecognizeLine(color);
+            return _lastResult;
+        }
+        catch (Exception error) when (error is OnnxRuntimeException or OpenCVException)
+        {
+            Console.Error.WriteLine(error.Message);
+            _lastResult = null;
+            return null;
         }
     }
 

@@ -12,6 +12,8 @@ struct PickPrompt: Decodable, Sendable {
     let isExcludedIcon: Bool
     let isLKeyPresent: Bool
     let requiresScroll: Bool
+    let text: String
+    let confidence: Float
 
     /// 将识别画面中的坐标换算为原始截图像素，供 OCR 裁剪使用。
     func scaled(xScale: Double, yScale: Double) -> Self {
@@ -23,6 +25,7 @@ struct PickPrompt: Decodable, Sendable {
                     x: Int((Double(x) * xScale).rounded()), y: Int((Double(y) * yScale).rounded()),
                     textX: left, textY: top, textWidth: right - left, textHeight: bottom - top,
                     isTransitioning: isTransitioning, isExcludedIcon: isExcludedIcon,
-                    isLKeyPresent: isLKeyPresent, requiresScroll: requiresScroll)
+                    isLKeyPresent: isLKeyPresent, requiresScroll: requiresScroll,
+                    text: text, confidence: confidence)
     }
 }

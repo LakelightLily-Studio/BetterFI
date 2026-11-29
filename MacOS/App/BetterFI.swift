@@ -109,10 +109,6 @@ struct BetterFI: App {
             Button("测试地图键 M", action: model.testMapKey).disabled(model.isBusy)
             Button("识别 \(model.autoPickKey) 提示", action: model.inspectPrompt).disabled(model.isBusy)
             Button("尝试拾取一次", action: model.pickOnce).disabled(model.isBusy)
-            Button("拾取过滤设置") {
-                openWindow(id: "pick-filter")
-                NSApp.activate()
-            }
             Divider()
             Button("停止当前任务", action: model.cancel)
                 .disabled(!model.canStopTask)

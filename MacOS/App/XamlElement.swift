@@ -342,6 +342,20 @@ enum WindowsViews {
                 "HorizontalAlignment": "Left"
             ]))
         }
+        if let modeStack = document.first(where: {
+            $0.name == "StackPanel" && $0.children.contains(where: {
+                $0["Visibility"]?.contains("IsWhitelistAutoPickMode") == true
+            })
+        }), let whitelistIndex = modeStack.children.firstIndex(where: {
+            $0["Visibility"]?.contains("IsWhitelistAutoPickMode") == true
+        }) {
+            // 名单规则之后插入 macOS 的连续取帧设置，黑名单模式下也保持可见。
+            modeStack.children.insert(XamlElement(
+                id: -103,
+                name: "macOS:PickFrameRateControl",
+                attributes: ["Margin": "16"]
+            ), at: whitelistIndex + 1)
+        }
         let fishingBinding = "Config.AutoFishingConfig.Enabled"
         let isHalfAutoFishing: (XamlElement) -> Bool = { card in
             card.name == "CardExpander" && card.property("Header")?.first(where: {

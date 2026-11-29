@@ -17,7 +17,8 @@ struct RecognitionBenchmark {
         try await checkAlbumDifficultyAndStart()
         var presses = 0
         let ready = PickPrompt(detected: true, score: 1, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1,
-                               isTransitioning: false, isExcludedIcon: false, isLKeyPresent: false, requiresScroll: false)
+                               isTransitioning: false, isExcludedIcon: false, isLKeyPresent: false, requiresScroll: false,
+                               text: "", confidence: 0)
         let sent = try await PickFrameRunner.run(prompt: ready, isForeground: { true }) {
             presses += 1
         }
@@ -28,9 +29,11 @@ struct RecognitionBenchmark {
         }
         guard !lostFocus, presses == 0 else { fatalError("失焦后继续交互") }
         for prompt in [PickPrompt(detected: false, score: 0, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1,
-                                 isTransitioning: false, isExcludedIcon: false, isLKeyPresent: false, requiresScroll: false),
+                                 isTransitioning: false, isExcludedIcon: false, isLKeyPresent: false, requiresScroll: false,
+                                 text: "", confidence: 0),
                        PickPrompt(detected: true, score: 1, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1,
-                                  isTransitioning: true, isExcludedIcon: false, isLKeyPresent: false, requiresScroll: false)] {
+                                  isTransitioning: true, isExcludedIcon: false, isLKeyPresent: false, requiresScroll: false,
+                                  text: "", confidence: 0)] {
             _ = try await PickFrameRunner.run(prompt: prompt, sinceLastInput: .milliseconds(60), isForeground: { true }) {
                 presses += 1
             }
@@ -102,7 +105,7 @@ struct RecognitionBenchmark {
         let ocrPrompt = PickPrompt(detected: true, score: 1, x: 1100, y: 400,
                                    textX: 1205, textY: 400, textWidth: 453, textHeight: 51,
                                    isTransitioning: false, isExcludedIcon: false,
-                                   isLKeyPresent: false, requiresScroll: false)
+                                   isLKeyPresent: false, requiresScroll: false, text: "", confidence: 0)
         let itemNameRecognizer = ItemNameRecognizer()
         await itemNameRecognizer.warmUp()
         let ocrImage = context.makeImage()!
@@ -254,6 +257,15 @@ struct RecognitionBenchmark {
               abs(scaledMatch.x - 1650) <= 2, abs(scaledMatch.y - 600) <= 2 else {
             fatalError("缩放后的 F 提示未命中原始截图坐标：\(scaledMatch)")
         }
+        var prefetched = try await recognizer.detect(in: scaledImage, needsName: true)
+        let prefetchedDeadline = ContinuousClock.now + .seconds(3)
+        while prefetched.text.isEmpty && ContinuousClock.now < prefetchedDeadline {
+            try await Task.sleep(for: .milliseconds(60))
+            prefetched = try await recognizer.detect(in: scaledImage, needsName: true)
+        }
+        guard prefetched.text == "风车菊", prefetched.confidence > 0 else {
+            fatalError("单次请求未返回预取名称：\(prefetched.text)")
+        }
         let scaledName = try await ItemNameRecognizer().recognize(in: scaledImage, prompt: scaledMatch, paddle: recognizer)
         guard scaledName.text == "风车菊", !flowerFilter.decide(scaledName.text).shouldPick else {
             fatalError("高分辨率拾取名称首字识别或过滤失败：\(scaledName.text)")
@@ -273,12 +285,15 @@ struct RecognitionBenchmark {
         let backgroundPrompt = try await recognizer.detect(in: backgroundFrame)
         guard backgroundPrompt.detected, backgroundPrompt.isTransitioning else { fatalError("静止背景误判未复现") }
         let firstPick = try await PickFrameRunner.run(prompt: backgroundPrompt, isForeground: { true }) { }
-        let earlyPick = try await PickFrameRunner.run(prompt: backgroundPrompt, sinceLastInput: .milliseconds(60),
-                                                      transitionAge: .milliseconds(100), isForeground: { true }) { }
-        let laterPick = try await PickFrameRunner.run(prompt: backgroundPrompt, sinceLastInput: .milliseconds(250),
-                                                      transitionAge: .milliseconds(600), isForeground: { true }) { }
-        guard !firstPick, !earlyPick, laterPick else { fatalError("静止背景误判或动画等待失效") }
-        print("首次过渡等待、持续过渡误判放行检查通过")
+        let stableBackgroundPrompt = try await recognizer.detect(in: backgroundFrame)
+        guard stableBackgroundPrompt.detected, !stableBackgroundPrompt.isTransitioning else {
+            fatalError("相同明亮背景未在下一帧恢复稳定")
+        }
+        let stablePick = try await PickFrameRunner.run(prompt: stableBackgroundPrompt, isForeground: { true }) { }
+        let cappedPick = try await PickFrameRunner.run(prompt: backgroundPrompt, transitionAge: .milliseconds(120),
+                                                       isForeground: { true }) { }
+        guard !firstPick, stablePick, cappedPick else { fatalError("静止背景过渡帧或稳定帧判断失效") }
+        print("静止背景首帧拦截、下一帧恢复及过渡超时检查通过")
         await recognizer.close()
         let blank = CGContext(data: nil, width: 1920, height: 1080, bitsPerComponent: 8, bytesPerRow: 1920,
                               space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!

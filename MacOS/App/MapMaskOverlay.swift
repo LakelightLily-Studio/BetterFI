@@ -13,6 +13,7 @@ final class MapMaskOverlay {
     private var lastDetailAnchor: CGPoint?
     private var targetBounds: CGRect?
     private var visibleUntil: ContinuousClock.Instant?
+    private var isCurrentCapture: (@MainActor () -> Bool)?
 
     init(model: MapMaskModel) {
         self.model = model
@@ -30,6 +31,7 @@ final class MapMaskOverlay {
 
     @discardableResult
     func render(area: CGRect, isMiniMap: Bool, app: NSRunningApplication, windowID: CGWindowID, windowBounds: CGRect,
+                stableFrame: Bool = false, isCurrent: @escaping @MainActor () -> Bool,
                 project: (Double, Double) -> CGPoint?) -> Int {
         guard model.enabled, PlayCoverGame.isForeground(app),
               let screenTop = NSScreen.screens.first?.frame.maxY else { hide(); return 0 }
@@ -71,9 +73,10 @@ final class MapMaskOverlay {
         let window = panel ?? makeOverlay()
         if window.frame != windowFrame { window.setFrame(windowFrame, display: false) }
         targetBounds = windowBounds
+        isCurrentCapture = isCurrent
         canvas.isMiniMap = isMiniMap
         canvas.markers = markers
-        visibleUntil = .now + .milliseconds(isMiniMap ? 400 : 800)
+        visibleUntil = .now + .milliseconds(isMiniMap ? (stableFrame ? 400 : 200) : 800)
         if !window.isVisible { window.orderFrontRegardless() }
         startMonitor(app: app, windowID: windowID)
         updateMouseState()
@@ -90,6 +93,13 @@ final class MapMaskOverlay {
         canvas.markers = []
         targetBounds = nil
         visibleUntil = nil
+        isCurrentCapture = nil
+    }
+
+    /// 画面开始变化后，静止帧的定位只保留到下一次正常更新窗口。
+    func noteNewFrame() {
+        guard canvas.isMiniMap, let visibleUntil else { return }
+        self.visibleUntil = min(visibleUntil, .now + .milliseconds(200))
     }
 
     /// 小地图短暂失去匹配时沿用上一帧，超过有效期由监视器收起。
@@ -126,6 +136,7 @@ final class MapMaskOverlay {
             while !Task.isCancelled {
                 guard let self, model.enabled, !canvas.isMiniMap || model.miniMapEnabled,
                       let visibleUntil, ContinuousClock.now < visibleUntil,
+                      isCurrentCapture?() == true,
                       PlayCoverGame.isForeground(app),
                       PlayCoverGame.windowBounds(windowID, processID: app.processIdentifier) == targetBounds else {
                     self?.hide()

@@ -699,7 +699,7 @@ final class GameProbeModel {
                 }
 
                 func submitOverlays(_ image: CGImage, surfaceContent: CGRect?, displayedAt: ContinuousClock.Instant,
-                                    repeated: Bool, canObserve: @escaping @MainActor () -> Bool) {
+                                    repeated: Bool, streamGeneration: UInt64?, canObserve: @escaping @MainActor () -> Bool) {
                     let isValid: @MainActor () -> Bool = { canObserve() && sourceIsCurrent() }
                     if runSkillCooldown {
                         skillCooldown.submit(image, surfaceContent: surfaceContent, at: displayedAt,
@@ -711,6 +711,7 @@ final class GameProbeModel {
                     }
                     if runMapMask {
                         mapMask.submit(image, surfaceContent: surfaceContent, at: displayedAt,
+                                       repeated: repeated, streamGeneration: streamGeneration,
                                        app: app, windowID: source.windowID, isCurrent: isValid)
                     }
                 }
@@ -813,10 +814,13 @@ final class GameProbeModel {
 
                 func observeOverlays(_ frame: PickFrameStream.Frame, _ canObserve: @escaping @MainActor () -> Bool) {
                     submitOverlays(frame.windowImage, surfaceContent: frame.surfaceContent, displayedAt: frame.displayedAt,
-                                   repeated: frame.repeated, canObserve: canObserve)
+                                   repeated: frame.repeated, streamGeneration: frame.generation, canObserve: canObserve)
                 }
 
                 while isCurrent(), sourceIsCurrent() {
+                    defer {
+                        if runMapMask { mapMask.reset(captureChanged: true) }
+                    }
                     let frameRateRevision = pickFrameRateRevision
                     let framesPerSecond = Int32(picking ? pickFrameRate : (runSkillCooldown ? 30 : 20))
                     // 单独结束旧捕获流，让窗口、识别进程和各触发器的状态留在本轮。
@@ -837,6 +841,7 @@ final class GameProbeModel {
                         if isCaptureCurrent() { break }
                     } catch is PickFrameStream.Unavailable {
                         // 回退期间保留触发器状态；移动中也必须继续复查，不能把拾取绑定到松键。
+                        if runMapMask { mapMask.reset(captureChanged: true) }
                         let deadline = ContinuousClock.now + .seconds(2)
                         while isCaptureCurrent(), sourceIsCurrent(), ContinuousClock.now < deadline {
                             let started = ContinuousClock.now
@@ -844,7 +849,7 @@ final class GameProbeModel {
                             let canUseScreenshot: @MainActor () -> Bool = { isCaptureCurrent() && sourceIsCurrent() }
                             guard canUseScreenshot() else { break }
                             submitOverlays(image, surfaceContent: nil, displayedAt: started, repeated: false,
-                                           canObserve: canUseScreenshot)
+                                           streamGeneration: nil, canObserve: canUseScreenshot)
                             let previous = lastInput
                             try await consume(image, capturedAt: started, at: started, maxAge: .milliseconds(750),
                                               canConsume: canUseScreenshot)

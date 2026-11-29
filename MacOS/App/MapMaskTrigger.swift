@@ -5,14 +5,25 @@ import os
 @MainActor
 final class MapMaskTrigger {
     private struct Result: Decodable, Sendable {
+        enum Status: String, Decodable, Sendable {
+            case disabled = "Disabled"
+            case bigMap = "BigMap"
+            case otherInterface = "OtherInterface"
+            case mainHUDNotFound = "MainHudNotFound"
+            case terrainNotFound = "TerrainNotFound"
+            case located = "Located"
+        }
+
         let map: MapScreenBounds?
         let mini: MapMaskProjection.MiniViewport?
+        let status: Status
     }
 
     private struct Frame {
         let image: CGImage
         let surfaceContent: CGRect?
         let displayedAt: ContinuousClock.Instant
+        let repeated: Bool
         let app: NSRunningApplication
         let windowID: CGWindowID
         let generation: UInt64
@@ -27,8 +38,15 @@ final class MapMaskTrigger {
         let capturedContent: CGRect
     }
 
-    private enum MiniMapStatus {
-        case unrecognized, noPoints, visible
+    private enum MiniMapStatus: String {
+        case noData = "点位数据尚未加载或未选中点位"
+        case mainHUDNotFound = "派蒙模板未命中"
+        case terrainNotFound = "主界面已识别，地形未定位"
+        case otherInterface = "已离开小地图场景"
+        case expired = "定位结果超龄"
+        case captureChanged = "截图会话已失效"
+        case noPoints = "已定位，视口内无可见点位"
+        case visible = "已定位"
     }
 
     private let model: MapMaskModel
@@ -41,6 +59,9 @@ final class MapMaskTrigger {
     private var lastError: String?
     private var lastRecognition: Recognition?
     private var lastMiniMapStatus: MiniMapStatus?
+    private var preparedMiniMap = false
+    private var streamGeneration: UInt64?
+    private var latestImage: CGImage?
     private var generation: UInt64 = 0
 
     init(model: MapMaskModel, overlay: MapMaskOverlay) {
@@ -48,24 +69,34 @@ final class MapMaskTrigger {
         self.overlay = overlay
     }
 
-    func submit(_ image: CGImage, surfaceContent: CGRect?, at displayedAt: ContinuousClock.Instant, app: NSRunningApplication,
-                windowID: CGWindowID, isCurrent: @escaping @MainActor () -> Bool) {
-        guard !model.points.isEmpty else {
-            reset()
-            return
+    func submit(_ image: CGImage, surfaceContent: CGRect?, at displayedAt: ContinuousClock.Instant, repeated: Bool,
+                streamGeneration: UInt64?, app: NSRunningApplication, windowID: CGWindowID,
+                isCurrent: @escaping @MainActor () -> Bool) {
+        if self.streamGeneration != streamGeneration {
+            reset(captureChanged: true)
+            self.streamGeneration = streamGeneration
         }
+        latestImage = image
+        if !repeated { overlay.noteNewFrame() }
         let now = ContinuousClock.now
         guard now >= nextSampleAt, now - displayedAt < .milliseconds(650) else { return }
-        nextSampleAt = now + .milliseconds(lastRecognition?.result.mini != nil ? 75 : 180)
-        pending = Frame(image: image, surfaceContent: surfaceContent, displayedAt: displayedAt, app: app, windowID: windowID,
-                        generation: generation, isCurrent: isCurrent)
+        if preparedMiniMap || !model.miniMapEnabled {
+            nextSampleAt = now + .milliseconds(lastRecognition?.result.mini != nil ? 75 : 180)
+        }
+        pending = Frame(image: image, surfaceContent: surfaceContent, displayedAt: displayedAt, repeated: repeated,
+                        app: app, windowID: windowID, generation: generation, isCurrent: isCurrent)
         startIfNeeded()
     }
 
-    func reset() {
+    func reset(captureChanged: Bool = false) {
         // 切换捕获流时使旧帧失效，仍让子进程完成首次特征加载。
+        if captureChanged, model.miniMapEnabled, let image = latestImage {
+            reportMiniMap(.captureChanged, image: image)
+        }
         generation &+= 1
         pending = nil
+        latestImage = nil
+        streamGeneration = nil
         overlay.hide()
         lastRecognition = nil
         lastMiniMapStatus = nil
@@ -85,10 +116,20 @@ final class MapMaskTrigger {
             while !Task.isCancelled, let frame = pending {
                 pending = nil
                 do {
+                    if model.miniMapEnabled, !preparedMiniMap {
+                        // 预热时 submit 持续替换待处理帧。等索引就绪后，从最新画面开始识别。
+                        try await worker.prepareMiniMapMask()
+                        preparedMiniMap = true
+                        lastError = nil
+                        nextSampleAt = .now
+                        pending = pending ?? frame
+                        continue
+                    }
                     try await process(frame)
                     lastError = nil
                 } catch {
                     guard !Task.isCancelled else { break }
+                    preparedMiniMap = false
                     guard frame.generation == generation else { continue }
                     if frame.isCurrent() { overlay.missedRecognition() }
                     if lastError != error.localizedDescription {
@@ -105,8 +146,13 @@ final class MapMaskTrigger {
     }
 
     private func process(_ frame: Frame) async throws {
-        guard frame.generation == generation, frame.isCurrent(),
-              ContinuousClock.now - frame.displayedAt < .milliseconds(650) else { return }
+        guard frame.generation == generation, frame.isCurrent() else { return }
+        guard ContinuousClock.now - frame.displayedAt < .milliseconds(650) else { return }
+        guard !model.points.isEmpty else {
+            overlay.hide()
+            if model.miniMapEnabled { reportMiniMap(.noData, image: frame.image) }
+            return
+        }
         let command: MapRecognitionWorker.Command = model.miniMapEnabled ? .mapMaskWithMiniMap : .mapMask
         let recognition: Recognition
         if let cached = lastRecognition, cached.image === frame.image, cached.command == command {
@@ -115,7 +161,11 @@ final class MapMaskTrigger {
             recognition = try await recognize(frame, command: command)
         }
         try Task.checkCancellation()
-        guard frame.generation == generation, frame.isCurrent() else { return }
+        guard frame.generation == generation else { return }
+        guard frame.isCurrent() else {
+            if model.miniMapEnabled { reportMiniMap(.captureChanged, image: frame.image) }
+            return
+        }
         guard !model.points.isEmpty,
               let window = PlayCoverGame.windowBounds(frame.windowID, processID: frame.app.processIdentifier) else {
             overlay.hide()
@@ -123,54 +173,74 @@ final class MapMaskTrigger {
         }
         // 特征首次加载可能超时。保留识别结果，供取帧器确认仍是同一张静止画面时复用。
         lastRecognition = recognition
-        guard ContinuousClock.now - frame.displayedAt < .milliseconds(800) else { return }
-        if let map = recognition.result.map {
+        let age = ContinuousClock.now - frame.displayedAt
+        if recognition.result.status == .bigMap || recognition.result.status == .otherInterface {
+            if model.miniMapEnabled { reportMiniMap(.otherInterface, image: frame.image) }
+        }
+        if let map = recognition.result.map, age < .milliseconds(800) {
             let area = MapMaskProjection.windowArea(of: recognition.recognizedArea, capturedContent: recognition.capturedContent)
             overlay.render(area: area, isMiniMap: false,
-                           app: frame.app, windowID: frame.windowID, windowBounds: window, project: map.project)
+                           app: frame.app, windowID: frame.windowID, windowBounds: window,
+                           isCurrent: frame.isCurrent, project: map.project)
         } else if model.miniMapEnabled, let mini = recognition.result.mini {
             // 移动时即使识别正确，延迟太久的结果也会偏离当前位置。
-            guard ContinuousClock.now - frame.displayedAt < .milliseconds(200) else { return }
+            guard age < .milliseconds(200) else {
+                reportMiniMap(.expired, image: frame.image, age: age)
+                // 子进程已记住这个位置，下一张新帧可用局部匹配复核。
+                nextSampleAt = .now
+                return
+            }
             let area = MapMaskProjection.windowArea(of: mini.area.inContent(recognition.recognizedArea),
                                                    capturedContent: recognition.capturedContent)
             let count = overlay.render(area: area, isMiniMap: true,
-                                       app: frame.app, windowID: frame.windowID, windowBounds: window, project: mini.project)
-            reportMiniMap(count, image: frame.image)
+                                       app: frame.app, windowID: frame.windowID, windowBounds: window,
+                                       stableFrame: frame.repeated && latestImage === frame.image,
+                                       isCurrent: frame.isCurrent, project: mini.project)
+            reportMiniMap(count == 0 ? .noPoints : .visible, image: frame.image, markers: count)
+        } else if recognition.result.status == .bigMap || recognition.result.status == .otherInterface {
+            if age < .milliseconds(800) { overlay.hide() }
         } else {
             overlay.missedRecognition()
-            if model.miniMapEnabled { reportMiniMap(nil, image: frame.image) }
+            if model.miniMapEnabled {
+                switch recognition.result.status {
+                case .mainHUDNotFound: reportMiniMap(.mainHUDNotFound, image: frame.image)
+                case .terrainNotFound: reportMiniMap(.terrainNotFound, image: frame.image)
+                default: break
+                }
+            }
         }
     }
 
     private func recognize(_ frame: Frame, command: MapRecognitionWorker.Command) async throws -> Recognition {
         let fullArea = MapMaskProjection.fullArea
         let content = MapCaptureContent.cropWindowSurface(frame.image, reportedContent: frame.surfaceContent)
+        var cropped: Recognition?
         if content.image !== frame.image {
             let result = try await worker.recognize(Result.self, command: command, image: content.image)
+            let recognition = Recognition(image: frame.image, command: command, result: result,
+                                          recognizedArea: content.rectangle, capturedContent: content.rectangle)
             if result.map != nil || result.mini != nil || frame.generation != generation || !frame.isCurrent() {
-                return Recognition(image: frame.image, command: command, result: result,
-                                   recognizedArea: content.rectangle, capturedContent: content.rectangle)
+                return recognition
             }
+            cropped = recognition
         }
         // 整帧可以补回被元数据裁掉的 HUD。把识别结果及留边一起换算到实际窗口。
         let full = try await worker.recognize(Result.self, command: command, image: frame.image)
+        if full.status == .mainHUDNotFound, let cropped { return cropped }
         return Recognition(image: frame.image, command: command, result: full,
                            recognizedArea: fullArea, capturedContent: content.rectangle)
     }
 
-    private func reportMiniMap(_ markers: Int?, image: CGImage) {
-        let status: MiniMapStatus
-        if let markers {
-            status = markers == 0 ? .noPoints : .visible
-        } else {
-            status = .unrecognized
-        }
+    private func reportMiniMap(_ status: MiniMapStatus, image: CGImage, age: Duration? = nil, markers: Int? = nil) {
         guard lastMiniMapStatus != status else { return }
         lastMiniMapStatus = status
-        if let markers {
+        if let markers, markers > 0 {
             logger.notice("小地图已定位，绘制 \(markers) 个标记。")
+        } else if let age {
+            let milliseconds = age.components.seconds * 1_000 + age.components.attoseconds / 1_000_000_000_000_000
+            logger.notice("小地图定位结果超龄，帧龄 \(milliseconds) ms。")
         } else {
-            logger.notice("当前帧未定位到小地图，窗口帧 \(image.width) × \(image.height)。")
+            logger.notice("小地图\(status.rawValue, privacy: .public)，窗口帧 \(image.width) × \(image.height)。")
         }
     }
 }

@@ -23,6 +23,7 @@ actor MapRecognitionWorker {
         case skillCooldownHUD = 12
         case skillCooldownTeam = 13
         case skillCooldownNumber = 14
+        case prepareMiniMapMask = 15
     }
 
     private let scene: MapRouteScene
@@ -36,31 +37,26 @@ actor MapRecognitionWorker {
         self.method = method
     }
 
-    /// 传输一张图片并解码一条结果，第一帧允许加载地图资源。
+    /// 没有画面也可初始化小地图定位索引。
+    func prepareMiniMapMask() async throws {
+        let _: Bool = try await request(Bool.self, command: .prepareMiniMapMask, image: nil)
+    }
+
+    /// 传输一张图片并解码一条结果。
     func recognize<Result: Decodable & Sendable>(_ type: Result.Type, command: Command, image: CGImage) async throws -> Result {
+        try await request(type, command: command, image: image)
+    }
+
+    private func request<Result: Decodable & Sendable>(_ type: Result.Type, command: Command, image: CGImage?) async throws -> Result {
         do {
             try Task.checkCancellation()
             try start()
             guard let input, let output else { throw MapRouteError("地图识别进程未启动。") }
-            let image = switch command {
-            case .skillCooldownHUD, .skillCooldownTeam: try normalizedSkillFrame(image)
-            default: image
-            }
-            let encoded = NSMutableData()
-            let lossless = command == .combatTarget || command == .fishingInterface || command == .skillCooldownNumber
-            let format = lossless ? UTType.png : UTType.jpeg
-            guard let destination = CGImageDestinationCreateWithData(encoded, format.identifier as CFString, 1, nil) else {
-                throw MapRouteError("无法创建地图识别帧。")
-            }
-            let properties = lossless ? nil : [kCGImageDestinationLossyCompressionQuality: 0.96] as CFDictionary
-            CGImageDestinationAddImage(destination, image, properties)
-            guard CGImageDestinationFinalize(destination), encoded.length <= 16_000_000 else {
-                throw MapRouteError("无法编码地图识别帧。")
-            }
+            let encoded = try image.map { try encode($0, command: command) } ?? Data()
             var request = Data([command.rawValue])
-            var length = UInt32(encoded.length).littleEndian
+            var length = UInt32(encoded.count).littleEndian
             withUnsafeBytes(of: &length) { request.append(contentsOf: $0) }
-            request.append(encoded as Data)
+            request.append(encoded)
 
             let timeout: Duration = switch command {
             case .skillCooldownHUD, .skillCooldownTeam, .skillCooldownNumber: .seconds(3)
@@ -95,6 +91,25 @@ actor MapRecognitionWorker {
             close()
             throw error
         }
+    }
+
+    private func encode(_ image: CGImage, command: Command) throws -> Data {
+        let sample = switch command {
+        case .skillCooldownHUD, .skillCooldownTeam: try normalizedSkillFrame(image)
+        default: image
+        }
+        let encoded = NSMutableData()
+        let lossless = command == .combatTarget || command == .fishingInterface || command == .skillCooldownNumber
+        let format = lossless ? UTType.png : UTType.jpeg
+        guard let destination = CGImageDestinationCreateWithData(encoded, format.identifier as CFString, 1, nil) else {
+            throw MapRouteError("无法创建地图识别帧。")
+        }
+        let properties = lossless ? nil : [kCGImageDestinationLossyCompressionQuality: 0.96] as CFDictionary
+        CGImageDestinationAddImage(destination, sample, properties)
+        guard CGImageDestinationFinalize(destination), encoded.length <= 16_000_000 else {
+            throw MapRouteError("无法编码地图识别帧。")
+        }
+        return encoded as Data
     }
 
     /// 识别与浮层共用的冷却截图尺寸，Retina 截图先限制在原版 HUD 模板的尺度。

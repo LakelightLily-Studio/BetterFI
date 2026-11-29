@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using BetterGenshinImpact.Core.Recognition.OpenCv.TemplateMatch;
 using BetterGenshinImpact.GameTask.Common.Map.MiniMap;
 using OpenCvSharp;
@@ -64,6 +65,13 @@ internal sealed class MapRecognitionStream : IDisposable
         {
             input.ReadExactly(header);
             var length = BinaryPrimitives.ReadInt32LittleEndian(header);
+            if (command == 15 && length == 0)
+            {
+                worker.PrepareMiniMapMask();
+                Console.WriteLine("true");
+                Console.Out.Flush();
+                continue;
+            }
             if (length is <= 0 or > 16_000_000)
                 throw new ArgumentException("地图识别帧大小超出范围。");
             var bytes = new byte[length];
@@ -282,17 +290,32 @@ internal sealed class MapRecognitionStream : IDisposable
         using var normalized = NormalizeMapMaskFrame(frame);
         using var gray = normalized.CvtColor(ColorConversionCodes.BGR2GRAY);
         if (IsBigMap(gray))
-            return new MapMaskUi(ProjectMap(normalized, MapFeatureMatcher.Projection.AxisAligned), null);
-        return new MapMaskUi(null, showMiniMap ? FindMiniMapMask(gray) : null);
+            return new MapMaskUi(ProjectMap(normalized, MapFeatureMatcher.Projection.AxisAligned), null, MapMaskStatus.BigMap);
+        if (!showMiniMap)
+            return new MapMaskUi(null, null, MapMaskStatus.Disabled);
+
+        var scale = gray.Width / 1920d;
+        var mainHud = FindIcon(gray, "paimon_menu", 0, 0, 145 * scale, 130 * scale, scale, 0.82, false)
+            ?? FindIcon(gray, "paimon_menu", 0, 0, gray.Width / 4d, gray.Height / 4d, scale, 0.82, false);
+        if (mainHud is null)
+        {
+            var pageClose = FindIcon(gray, "page_close_white", gray.Width - 130 * scale, 0, 130 * scale, 110 * scale, scale, 0.85, false);
+            return new MapMaskUi(null, null, pageClose is null ? MapMaskStatus.MainHudNotFound : MapMaskStatus.OtherInterface);
+        }
+
+        var mini = FindMiniMapMask(gray);
+        return new MapMaskUi(null, mini, mini is null ? MapMaskStatus.TerrainNotFound : MapMaskStatus.Located);
+    }
+
+    /// <summary>在不占用任何实时画面的情况下准备小地图首次定位所需的索引。</summary>
+    private void PrepareMiniMapMask()
+    {
+        (_miniFeatures ??= OpenFeatures(big: false)).PrepareGlobalSearch();
     }
 
     /// <summary>返回小地图的实际中心、朝向和可视范围，供浮窗对齐标点。</summary>
     private MiniMaskViewport? FindMiniMapMask(Mat frame)
     {
-        var scale = frame.Width / 1920d;
-        if (FindIcon(frame, "paimon_menu", 0, 0, 145 * scale, 130 * scale, scale, 0.82, false) is null)
-            return null;
-
         var rect = GetMiniMapRect(frame);
         if (rect.Width < 2 || rect.Right > frame.Width || rect.Bottom > frame.Height)
             return null;
@@ -649,12 +672,31 @@ internal sealed class MapRecognitionStream : IDisposable
                 throw new InvalidOperationException($"小地图投影与回放不一致：{mini}");
         }
         using var disabled = frame.CvtColor(ColorConversionCodes.GRAY2BGR);
-        if (worker.FindMapMask(disabled, showMiniMap: false).Mini is not null)
+        if (worker.FindMapMask(disabled, showMiniMap: false) is not { Mini: null, Status: MapMaskStatus.Disabled })
             throw new InvalidOperationException("小地图遮罩关闭时仍返回标点视口。");
+
+        using var wideHeader = new Mat(frame, new Rect(160, 21, icon.Width, icon.Height));
+        header.SetTo(Scalar.All(96));
+        icon.CopyTo(wideHeader);
+        using var movedMenu = frame.CvtColor(ColorConversionCodes.GRAY2BGR);
+        if (worker.FindMapMask(movedMenu, showMiniMap: true).Status != MapMaskStatus.Located)
+            throw new InvalidOperationException("派蒙图标移出窄搜索区后未重新定位。");
+        wideHeader.SetTo(Scalar.All(96));
+        icon.CopyTo(header);
+        output.SetTo(Scalar.All(96));
+        using var flatTerrain = frame.CvtColor(ColorConversionCodes.GRAY2BGR);
+        if (worker.FindMapMask(flatTerrain, showMiniMap: true).Status != MapMaskStatus.TerrainNotFound)
+            throw new InvalidOperationException("主界面缺少地形特征时没有报告定位失败。");
         header.SetTo(Scalar.All(96));
         using var noMenu = frame.CvtColor(ColorConversionCodes.GRAY2BGR);
-        if (worker.FindMapMask(noMenu, showMiniMap: true).Mini is not null)
-            throw new InvalidOperationException("非游戏主界面仍返回标点视口。");
+        if (worker.FindMapMask(noMenu, showMiniMap: true) is not { Mini: null, Status: MapMaskStatus.MainHudNotFound })
+            throw new InvalidOperationException("未检测到派蒙图标时没有报告主界面识别失败。");
+        var close = worker.GetUiTemplate("page_close_white");
+        using var closeRegion = new Mat(frame, new Rect(frame.Width - close.Width - 18, 22, close.Width, close.Height));
+        close.CopyTo(closeRegion);
+        using var otherPage = frame.CvtColor(ColorConversionCodes.GRAY2BGR);
+        if (worker.FindMapMask(otherPage, showMiniMap: true) is not { Mini: null, Status: MapMaskStatus.OtherInterface })
+            throw new InvalidOperationException("菜单页未报告退出小地图场景。");
         worker.CheckMiniMapTerrainRefinement();
         Console.WriteLine("小地图遮罩识别、旋转、比例、裁剪与开关门控校验通过。");
     }
@@ -746,7 +788,11 @@ internal sealed class MapRecognitionStream : IDisposable
     private sealed record UiRegion(double X, double Y, double Width, double Height);
 
     /// <summary>当前画面命中的大地图或小地图视口。</summary>
-    private sealed record MapMaskUi(object? Map, MiniMaskViewport? Mini);
+    private sealed record MapMaskUi(object? Map, MiniMaskViewport? Mini, MapMaskStatus Status);
+
+    /// <summary>分别报告界面判断与地形匹配的结果。</summary>
+    [JsonConverter(typeof(JsonStringEnumConverter<MapMaskStatus>))]
+    private enum MapMaskStatus { Disabled, BigMap, OtherInterface, MainHudNotFound, TerrainNotFound, Located }
 
     /// <summary>小地图绘制所需的世界坐标中心、向右半径和归一化截图区域。</summary>
     private sealed record MiniMaskViewport(UiPoint Center, UiPoint HalfWidth, UiRegion Area);

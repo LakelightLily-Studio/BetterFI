@@ -87,13 +87,34 @@ internal sealed class MapFeatureMatcher : IDisposable
             return Estimate(matcher.KnnMatch(query, descriptors, 2), keypoints, indices, gray.Size(), minScale, maxScale, projection);
         }
 
-        if (_globalMatcher is null)
+        return Estimate(GlobalMatcher.KnnMatch(query, 2), keypoints, null, gray.Size(), minScale, maxScale, projection);
+    }
+
+    /// <summary>提前构建全图索引，让第一张实时画面只承担匹配耗时。</summary>
+    public void PrepareGlobalSearch() => _ = GlobalMatcher;
+
+    /// <summary>路线按需构建索引，遮罩可显式预热同一个索引。</summary>
+    private FlannBasedMatcher GlobalMatcher
+    {
+        get
         {
-            _globalMatcher = new FlannBasedMatcher();
-            _globalMatcher.Add([_descriptors]);
-            _globalMatcher.Train();
+            if (_globalMatcher is not null)
+                return _globalMatcher;
+
+            var matcher = new FlannBasedMatcher();
+            try
+            {
+                matcher.Add([_descriptors]);
+                matcher.Train();
+                _globalMatcher = matcher;
+                return matcher;
+            }
+            catch
+            {
+                matcher.Dispose();
+                throw;
+            }
         }
-        return Estimate(_globalMatcher.KnnMatch(query, 2), keypoints, null, gray.Size(), minScale, maxScale, projection);
     }
 
     /// <summary>以通过距离比检验的特征对估计变换，并验证内点和中心位置。</summary>

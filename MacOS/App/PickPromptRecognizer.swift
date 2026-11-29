@@ -48,16 +48,18 @@ actor PickPromptRecognizer {
         }
         do {
             try startIfNeeded(templateName: pickKey)
-            // 与识别进程约定只传画面中右部，覆盖提示、保护图标和动画采样区域。
+            // 与识别进程约定只传画面右半部，覆盖提示、右缘 L 图标、保护图标和动画采样区域。
             let left = width / 2
             let top = height / 4
-            let cropWidth = min(width - left, (height * 2 + 2) / 3)
+            let cropWidth = width - left
             let cropHeight = height - 2 * top
-            let headerSize = 2 * MemoryLayout<UInt32>.size
+            let headerSize = 2 * MemoryLayout<UInt32>.size + 1
             var request = Data(count: headerSize + cropWidth * cropHeight)
             try request.withUnsafeMutableBytes { buffer in
                 buffer.storeBytes(of: UInt32(width).littleEndian, as: UInt32.self)
                 buffer.storeBytes(of: UInt32(height).littleEndian, toByteOffset: MemoryLayout<UInt32>.size, as: UInt32.self)
+                buffer.storeBytes(of: scrollIndicatorVisible(in: image, referenceWidth: width, referenceHeight: height) ? 1 : 0,
+                                  toByteOffset: 2 * MemoryLayout<UInt32>.size, as: UInt8.self)
                 guard let context = CGContext(data: buffer.baseAddress?.advanced(by: headerSize),
                                               width: cropWidth, height: cropHeight,
                                               bitsPerComponent: 8, bytesPerRow: cropWidth,
@@ -76,6 +78,61 @@ actor PickPromptRecognizer {
             close()
             throw error
         }
+    }
+
+    /// 从原图取竖条采样原版滚动图标的黄、白三点；颜色顺序与上下方向无关。
+    private func scrollIndicatorVisible(in image: CGImage, referenceWidth: Int, referenceHeight: Int) -> Bool {
+        let scale = Double(referenceHeight) / 1080
+        let centerX = Double(referenceWidth) / 2 + 102 * scale
+        let topY = 524 * scale
+        let stripHeight = max(3, Int((31 * scale).rounded()))
+        let sourceX = Int((centerX * Double(image.width) / Double(referenceWidth)).rounded())
+        let sourceY = Int((topY * Double(image.height) / Double(referenceHeight)).rounded())
+        let x = min(max(0, sourceX), image.width - 1)
+        let y = min(max(0, sourceY), image.height - 1)
+        let height = min(stripHeight, image.height - y)
+        guard height >= 3,
+              let strip = image.cropping(to: CGRect(x: x, y: y, width: 1, height: height)) else {
+            return false
+        }
+
+        var pixels = [UInt8](repeating: 0, count: height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: 1, height: height,
+                                          bitsPerComponent: 8, bytesPerRow: 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                              | CGBitmapInfo.byteOrder32Little.rawValue) else {
+                return false
+            }
+            context.draw(strip, in: CGRect(x: 0, y: 0, width: 1, height: height))
+            return true
+        }
+        guard drawn else { return false }
+
+        func components(_ row: Int) -> (Int, Int, Int) {
+            let offset = row * 4
+            let first = Int(pixels[offset])
+            let second = Int(pixels[offset + 1])
+            let third = Int(pixels[offset + 2])
+            return (first, second, third)
+        }
+        func isWhite(_ row: Int) -> Bool {
+            let (a, b, c) = components(row)
+            return min(a, b, c) >= 230
+        }
+        func isYellow(_ row: Int) -> Bool {
+            let (a, b, c) = components(row)
+            return max(a, b, c) >= 225 && min(a, b, c) <= 100
+        }
+        // 裁剪行序可能随 CGImage 方向变化，按“黄色点上下都有白点”判断，
+        // 不依赖首行、中心行和末行的绝对索引。
+        for row in 0..<height where isYellow(row) {
+            if (0..<row).contains(where: isWhite) && ((row + 1)..<height).contains(where: isWhite) {
+                return true
+            }
+        }
+        return false
     }
 
     /// 通过同一个工作进程，用原版 Paddle 模型识别已经裁剪好的物品名称。

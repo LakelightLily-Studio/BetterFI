@@ -51,7 +51,7 @@ cp -X "$project_dir/Branding/BetterFI.icns" "$contents/Resources/BetterFI.icns"
     "-p:BetterGIModelAssetsVersion=$model_assets_version" \
     --output "$contents/Resources/Recognition"
 
-for key in F E G; do
+for key in F E G L; do
     cp "$repo_dir/BetterGenshinImpact/GameTask/AutoPick/Assets/1920x1080/$key.png" "$contents/Resources/$key.png"
 done
 cp "$repo_dir/BetterGenshinImpact/GameTask/AutoTrackPath/Assets/tp.json" "$contents/Resources/TeleportPoints.json"

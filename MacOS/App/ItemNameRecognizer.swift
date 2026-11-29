@@ -65,7 +65,8 @@ actor ItemNameRecognizer {
         let paddleResult = try? await paddle?.recognizeName(in: cropped, pickKey: pickKey)
         try Task.checkCancellation()
         let result: ItemNameResult
-        if let paddleResult, paddleResult.confidence >= 0.8, !paddleResult.text.isEmpty {
+        // 与原版一致：Paddle 返回非空文本即采用，不用额外置信度门槛反复转 Vision。
+        if let paddleResult, !paddleResult.text.isEmpty {
             result = paddleResult
         } else {
             result = try performRecognition(on: cropped)

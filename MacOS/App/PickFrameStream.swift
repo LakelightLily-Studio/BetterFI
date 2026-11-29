@@ -31,6 +31,7 @@ enum PickFrameStream {
         init(at now: ContinuousClock.Instant) { lastActivity = now }
 
         var isIdle: Bool { state == .idle }
+        var isAcceptingInput: Bool { state != .stopped }
 
         mutating func receiveFrame(at now: ContinuousClock.Instant) -> Bool {
             guard state != .stopped else { return false }
@@ -58,7 +59,9 @@ enum PickFrameStream {
 
         /// 用户仍在移动时，可等待同一条流自行恢复，但过期画面不能继续驱动输入。
         func shouldKeepRunning(at now: ContinuousClock.Instant, movementKeyIsHeld: @autoclosure () -> Bool) -> Bool {
-            state != .stopped && (isReceiving(at: now) || movementKeyIsHeld())
+            guard state != .stopped else { return false }
+            if isReceiving(at: now) { return true }
+            return movementKeyIsHeld() && now - lastActivity < .seconds(2)
         }
 
         func canUseFrame(generation: UInt64, at now: ContinuousClock.Instant) -> Bool {
@@ -69,7 +72,7 @@ enum PickFrameStream {
     /// 前台窗口变化或流停止时结束等待，并在任务退出前归还捕获资源。
     static func run(source: PlayCoverGame.WindowSource, isCurrent: @escaping @MainActor () -> Bool,
                     sourceIsCurrent: @escaping @MainActor () -> Bool = { true }, framesPerSecond: Int32 = 60, maximumSize: CGSize? = nil,
-                    capturesFullWindow: Bool = false,
+                    queueDepth: Int = 4, capturesFullWindow: Bool = false,
                     observe: (@MainActor (Frame, @escaping @MainActor () -> Bool) -> Void)? = nil,
                     consume: @MainActor (Frame, @escaping @MainActor () -> Bool) async throws -> Void) async throws {
         let output = Output(observeFrames: observe != nil)
@@ -81,7 +84,7 @@ enum PickFrameStream {
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
         configuration.colorSpaceName = CGColorSpace.sRGB
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: framesPerSecond)
-        configuration.queueDepth = 4
+        configuration.queueDepth = max(1, queueDepth)
         configuration.showsCursor = false
         configuration.ignoreShadowsSingleWindow = true
         configuration.ignoreGlobalClipSingleWindow = capturesFullWindow
@@ -124,10 +127,17 @@ enum PickFrameStream {
         do {
             for await frame in output.frames {
                 try Task.checkCancellation()
-                guard isCurrent() else { break }
+                guard isCurrent() else {
+                    output.frameConsumed()
+                    break
+                }
                 let generation = frame.generation
                 let canConsume: @MainActor () -> Bool = { isCurrent() && output.canUseFrame(generation) }
-                guard canConsume() else { continue }
+                guard canConsume() else {
+                    output.frameConsumed()
+                    continue
+                }
+                defer { output.frameConsumed() }
                 try await consume(frame, canConsume)
             }
         } catch {
@@ -163,6 +173,8 @@ enum PickFrameStream {
         private struct State {
             var activity = Activity(at: .now)
             var latest: Frame?
+            /// 消费者尚未处理完上一帧时，不再把中间帧转换成 CGImage。
+            var awaitingConsumption = false
         }
 
         let frames: AsyncStream<Frame>
@@ -191,10 +203,16 @@ enum PickFrameStream {
             state.withLock { $0.activity.canUseFrame(generation: generation, at: .now) }
         }
 
+        /// 主消费者完成一帧后允许转换下一帧；跳过的旧帧也必须归还这个标记。
+        func frameConsumed() {
+            state.withLock { $0.awaitingConsumption = false }
+        }
+
         /// ScreenCaptureKit 确认画面静止时，延时和语音等待仍能在新一轮时钟检查后推进。
         func repeatIdleFrame() {
             state.withLock {
-                guard $0.activity.isIdle, let frame = $0.latest else { return }
+                guard $0.activity.isIdle, let frame = $0.latest, !$0.awaitingConsumption else { return }
+                $0.awaitingConsumption = true
                 yield(Frame(image: frame.image, windowImage: frame.windowImage, surfaceContent: frame.surfaceContent,
                             capturedAt: frame.capturedAt, displayedAt: .now, repeated: true, generation: frame.generation))
             }
@@ -204,6 +222,7 @@ enum PickFrameStream {
             state.withLock {
                 $0.activity.stop()
                 $0.latest = nil
+                $0.awaitingConsumption = false
             }
             continuation.finish()
             observedContinuation?.finish()
@@ -227,17 +246,30 @@ enum PickFrameStream {
                 state.withLock {
                     $0.activity.interrupt(at: .now)
                     $0.latest = nil
+                    $0.awaitingConsumption = false
                 }
             case .idle:
                 state.withLock { $0.activity.receiveIdle() }
             case .complete, .started:
                 guard let buffer = sample.imageBuffer else { return }
                 let now = ContinuousClock.now
+                let shouldConvert = state.withLock { state -> Bool in
+                    guard state.activity.isAcceptingInput, !state.awaitingConsumption else { return false }
+                    state.awaitingConsumption = true
+                    return true
+                }
+                guard shouldConvert else { return }
                 var converted: CGImage?
                 guard VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &converted) == noErr,
-                      let windowImage = converted else { return }
+                      let windowImage = converted else {
+                    frameConsumed()
+                    return
+                }
                 let bounds = CGRect(x: 0, y: 0, width: windowImage.width, height: windowImage.height)
-                guard let pixels = Self.contentPixels(in: bounds, metadata: metadata) else { return }
+                guard let pixels = Self.contentPixels(in: bounds, metadata: metadata) else {
+                    frameConsumed()
+                    return
+                }
                 let surfaceContent = pixels == bounds ? nil : pixels
                 let image = surfaceContent.flatMap { windowImage.cropping(to: $0) } ?? windowImage
                 let displayedAt = (metadata[.displayTime] as? UInt64).flatMap { time in
@@ -246,7 +278,10 @@ enum PickFrameStream {
                     return time > 0 && age.isFinite && age >= 0 ? now - .seconds(age) : nil
                 } ?? now
                 state.withLock {
-                    guard $0.activity.receiveFrame(at: now) else { return }
+                    guard $0.activity.receiveFrame(at: now) else {
+                        $0.awaitingConsumption = false
+                        return
+                    }
                     let frame = Frame(image: image, windowImage: windowImage, surfaceContent: surfaceContent,
                                       capturedAt: now, displayedAt: displayedAt, repeated: false, generation: $0.activity.generation)
                     $0.latest = frame

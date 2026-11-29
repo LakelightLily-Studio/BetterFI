@@ -61,6 +61,7 @@ try
         var assetDirectory = Path.GetDirectoryName(streamTemplatePath) ?? ".";
         using var settingsTemplate = LoadOptionalGrayImage(Path.Combine(assetDirectory, "icon_settings.png"));
         using var chatTemplate = LoadOptionalGrayImage(Path.Combine(assetDirectory, "icon_option.png"));
+        using var lTemplate = LoadOptionalGrayImage(Path.Combine(assetDirectory, "L.png"));
         using var input = Console.OpenStandardInput();
         var header = new byte[8];
         var pixels = Array.Empty<byte>();
@@ -94,10 +95,18 @@ try
             if (width is < 800 or > 3888 || height is < 450 or > 1080)
                 throw new ArgumentException("识别帧尺寸超出允许范围。");
 
+            var scrollVisible = false;
+            if (cropped)
+            {
+                var flag = input.ReadByte();
+                if (flag < 0)
+                    return 0;
+                scrollVisible = flag == 1;
+            }
             // 区域协议的帧头仍给出完整的缩放后尺寸，像素只覆盖提示和图标搜索区。
             var left = cropped ? width / 2 : 0;
             var top = cropped ? height / 4 : 0;
-            var cropWidth = cropped ? Math.Min(width - left, (height * 2 + 2) / 3) : width;
+            var cropWidth = cropped ? width - left : width;
             var cropHeight = height - 2 * top;
             var length = checked(cropWidth * cropHeight);
             if (pixels.Length != length)
@@ -106,7 +115,7 @@ try
             using var image = Mat.FromPixelData(cropHeight, cropWidth, MatType.CV_8UC1, pixels);
             var match = cropped
                 ? MatchPromptRegion(image, new Size(width, height), new Point(left, top), 1, 1,
-                    streamTemplate, settingsTemplate, chatTemplate)
+                    streamTemplate, settingsTemplate, chatTemplate, lTemplate, scrollVisible)
                 : MatchPrompt(image, streamTemplate, settingsTemplate, chatTemplate);
             Console.WriteLine(JsonSerializer.Serialize(match, options));
             Console.Out.Flush();
@@ -119,6 +128,7 @@ try
         var fixtureDirectory = Path.GetDirectoryName(fixturePath) ?? ".";
         using var settings = LoadOptionalGrayImage(Path.Combine(fixtureDirectory, "icon_settings.png"));
         using var chat = LoadOptionalGrayImage(Path.Combine(fixtureDirectory, "icon_option.png"));
+        using var lTemplate = LoadOptionalGrayImage(Path.Combine(fixtureDirectory, "L.png"));
         using var frame = new Mat(new Size(1920, 1080), MatType.CV_8UC1, Scalar.Black);
         using (var target = new Mat(frame, new Rect(1100, 400, fixture.Width, fixture.Height)))
         {
@@ -128,6 +138,17 @@ try
         var match = MatchPrompt(frame, fixture, settings, chat);
         if (!match.Detected || match.IsTransitioning || match.IsExcludedIcon || match.X != 1100 || match.Y != 400)
             throw new InvalidOperationException($"模板匹配结果异常：{match}");
+
+        if (lTemplate is not null)
+        {
+            using var lFrame = new Mat(new Size(1920, 1080), MatType.CV_8UC1, Scalar.Black);
+            using (var target = new Mat(lFrame, new Rect(1100, 400, fixture.Width, fixture.Height)))
+                fixture.CopyTo(target);
+            using (var target = new Mat(lFrame, new Rect(1810, 550, lTemplate.Width, lTemplate.Height)))
+                lTemplate.CopyTo(target);
+            if (!MatchPrompt(lFrame, fixture, settings, chat, lTemplate).IsLKeyPresent)
+                throw new InvalidOperationException("L 键排除判断未生效。");
+        }
 
         foreach (var icon in new[] { settings, chat })
         {
@@ -156,12 +177,10 @@ try
             throw new InvalidOperationException($"带标题栏的 16:10 窗口匹配结果异常：{narrowerMatch}");
 
         using var wideFrame = new Mat(new Size(2560, 1080), MatType.CV_8UC1, Scalar.Black);
-        using var smallPrompt = new Mat();
-        Cv2.Resize(fixture, smallPrompt, default, 0.8, 0.8, InterpolationFlags.Linear);
-        using (var target = new Mat(wideFrame, new Rect(1420, 400, smallPrompt.Width, smallPrompt.Height)))
-            smallPrompt.CopyTo(target);
+        using (var target = new Mat(wideFrame, new Rect(1420, 400, fixture.Width, fixture.Height)))
+            fixture.CopyTo(target);
         if (!MatchPrompt(wideFrame, fixture, settings, chat).Detected)
-            throw new InvalidOperationException("宽屏上的小尺寸 F 提示未命中。");
+            throw new InvalidOperationException("宽屏上的 F 提示未命中。");
 
         frame.SetTo(Scalar.Black);
         using (var outside = new Mat(frame, new Rect(500, 400, fixture.Width, fixture.Height)))
@@ -190,7 +209,7 @@ try
         if (!MatchPrompt(frame, fixture, settings, chat).IsTransitioning)
             throw new InvalidOperationException("拾取列表动画判断未生效。");
 
-        Console.WriteLine("模板命中、缩放、宽屏与图标排除检查通过。");
+        Console.WriteLine("模板命中、缩放、宽屏、L 键与图标排除检查通过。");
         return 0;
     }
 
@@ -209,7 +228,8 @@ catch (Exception exception)
 }
 
 /// <summary>以 Windows 拾取任务的 1080P 搜索区域和默认阈值检查 F 键提示。</summary>
-static PromptMatch MatchPrompt(Mat screenshot, Mat template, Mat? settingsTemplate = null, Mat? chatTemplate = null)
+static PromptMatch MatchPrompt(Mat screenshot, Mat template, Mat? settingsTemplate = null, Mat? chatTemplate = null,
+    Mat? lTemplate = null)
 {
     var aspect = screenshot.Width / (double)screenshot.Height;
     if (screenshot.Width < 800 || screenshot.Height < 450 || aspect is < 1.249 or > 3.601)
@@ -218,17 +238,18 @@ static PromptMatch MatchPrompt(Mat screenshot, Mat template, Mat? settingsTempla
     var resize = Math.Min(1080d / screenshot.Height, 1);
     var size = new Size((int)Math.Round(screenshot.Width * resize), (int)Math.Round(screenshot.Height * resize));
     if (resize == 1)
-        return MatchPromptRegion(screenshot, size, default, 1, 1, template, settingsTemplate, chatTemplate);
+        return MatchPromptRegion(screenshot, size, default, 1, 1, template, settingsTemplate, chatTemplate, lTemplate);
 
     using var referenceFrame = new Mat();
     Cv2.Resize(screenshot, referenceFrame, size, interpolation: InterpolationFlags.Area);
     return MatchPromptRegion(referenceFrame, size, default, screenshot.Width / (double)size.Width,
-        screenshot.Height / (double)size.Height, template, settingsTemplate, chatTemplate);
+        screenshot.Height / (double)size.Height, template, settingsTemplate, chatTemplate, lTemplate);
 }
 
 /// <summary>用局部灰度图匹配提示，并将局部坐标换算回完整截图坐标。</summary>
 static PromptMatch MatchPromptRegion(Mat frame, Size referenceSize, Point origin, double imageScaleX,
-    double imageScaleY, Mat template, Mat? settingsTemplate, Mat? chatTemplate)
+    double imageScaleY, Mat template, Mat? settingsTemplate, Mat? chatTemplate, Mat? lTemplate = null,
+    bool scrollVisible = false)
 {
     var scale = referenceSize.Height / 1080d;
     var region = new Rect((int)(referenceSize.Width / 2d + 105 * scale) - origin.X, (int)(315 * scale) - origin.Y,
@@ -238,7 +259,7 @@ static PromptMatch MatchPromptRegion(Mat frame, Size referenceSize, Point origin
     var score = double.NegativeInfinity;
     var promptHeight = 0;
     using var resizedTemplate = new Mat();
-    foreach (var factor in new[] { 1d, 0.9d, 1.1d, 0.8d, 1.2d })
+    foreach (var factor in new[] { 1d, 0.9d, 1.1d })
     {
         Cv2.Resize(template, resizedTemplate, default, scale * factor, scale * factor, InterpolationFlags.Linear);
         var (location, candidateScore) = TemplateMatchHelper.MatchTemplate(searchArea, resizedTemplate, TemplateMatchModes.CCoeffNormed);
@@ -255,15 +276,43 @@ static PromptMatch MatchPromptRegion(Mat frame, Size referenceSize, Point origin
     var transitioning = detected && IsPickListTransitioning(frame, promptPoint, scale);
     var excludedIcon = detected && HasNonPickIcon(frame, promptPoint, promptHeight,
         scale, settingsTemplate, chatTemplate);
+    var lKeyPresent = detected && HasLKey(frame, referenceSize, origin, scale, lTemplate);
     var promptX = promptPoint.X + origin.X;
     var promptY = promptPoint.Y + origin.Y;
+    // PlayCover 的 F 提示与名称间距略小于 Windows，起点前移可避免首字被裁掉。
     var textX = promptX + 96 * scale;
     var textWidth = 304 * scale;
     return new PromptMatch(detected, confidence,
         (int)Math.Round(promptX * imageScaleX), (int)Math.Round(promptY * imageScaleY),
         (int)Math.Round(textX * imageScaleX), (int)Math.Round(promptY * imageScaleY),
         Math.Max(1, (int)Math.Round(textWidth * imageScaleX)),
-        Math.Max(1, (int)Math.Round(promptHeight * imageScaleY)), transitioning, excludedIcon);
+        Math.Max(1, (int)Math.Round(promptHeight * imageScaleY)), transitioning, excludedIcon,
+        lKeyPresent, !detected && scrollVisible);
+}
+
+/// <summary>检查右缘 L 键模板，千星奇遇等场景不应触发拾取。</summary>
+static bool HasLKey(Mat frame, Size referenceSize, Point origin, double scale, Mat? template)
+{
+    if (template is null || template.Empty())
+        return false;
+
+    var fullRect = new Rect(
+        (int)(referenceSize.Width - 110 * scale),
+        (int)(550 * scale),
+        (int)(70 * scale),
+        (int)(100 * scale));
+    var localRect = new Rect(fullRect.X - origin.X, fullRect.Y - origin.Y, fullRect.Width, fullRect.Height);
+    localRect.Intersect(new Rect(0, 0, frame.Width, frame.Height));
+    if (localRect.Width <= 0 || localRect.Height <= 0)
+        return false;
+
+    using var l = new Mat();
+    Cv2.Resize(template, l, default, scale, scale, InterpolationFlags.Area);
+    if (l.Width > localRect.Width || l.Height > localRect.Height)
+        return false;
+    using var area = new Mat(frame, localRect);
+    var (_, score) = TemplateMatchHelper.MatchTemplate(area, l, TemplateMatchModes.CCoeffNormed);
+    return double.IsFinite(score) && score >= 0.8;
 }
 
 /// <summary>检查 F 与物品名称之间的图标，识别对话和设置类交互。</summary>
@@ -331,4 +380,5 @@ static Mat? LoadOptionalGrayImage(string path)
 
 /// <summary>输出可供 macOS 客户端解析的识别结果，坐标使用原截图像素。</summary>
 internal readonly record struct PromptMatch(bool Detected, double Score, int X, int Y,
-    int TextX, int TextY, int TextWidth, int TextHeight, bool IsTransitioning, bool IsExcludedIcon);
+    int TextX, int TextY, int TextWidth, int TextHeight, bool IsTransitioning, bool IsExcludedIcon,
+    bool IsLKeyPresent, bool RequiresScroll);

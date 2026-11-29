@@ -52,6 +52,10 @@ final class GameProbeModel {
     /// 持续取帧不可用时的截图复查间隔，单位为毫秒。
     private(set) var triggerInterval = 50
     private static let triggerIntervalKey = "RealtimeTriggerIntervalMilliseconds"
+    /// 自动拾取开启时使用的持续取帧上限。识别链路忙时会丢弃中间帧，只保留最新画面。
+    private(set) var pickFrameRate = 60
+    private static let pickFrameRateKey = "AutoPickCaptureFrameRate"
+    static let supportedPickFrameRates = [60, 120]
     private static let linkedStartEnabledKey = "LinkedStartGenshinEnabled"
     private static let autoPickEnabledKey = "AutoPickEnabled"
     private static let autoPickKeyKey = "AutoPickKey"
@@ -127,6 +131,10 @@ final class GameProbeModel {
     @ObservationIgnored private var autoPickRestorePending = false
     /// 输入停止 300 ms 后落盘，避免连续按键触发大量磁盘写入。
     @ObservationIgnored private var filterSaveTask: Task<Void, Never>?
+    /// 首次接收到的列表过渡画面时间，用于区分真实动画与静止画面的错误梯度。
+    @ObservationIgnored private var pickTransitionSince: ContinuousClock.Instant?
+    /// 列表没有提示但出现滚动图标时的节流时间。
+    @ObservationIgnored private var lastPickScroll: ContinuousClock.Instant?
     private let recognizer = PickPromptRecognizer()
     private let itemNameRecognizer = ItemNameRecognizer()
     private let pickNameRules = Bundle.main.resourceURL.flatMap { try? PickNameRules(resources: $0) }
@@ -180,6 +188,8 @@ final class GameProbeModel {
     init() {
         let savedInterval = UserDefaults.standard.integer(forKey: Self.triggerIntervalKey)
         if (1...Int(Int32.max)).contains(savedInterval) { triggerInterval = savedInterval }
+        let savedPickFrameRate = UserDefaults.standard.integer(forKey: Self.pickFrameRateKey)
+        if Self.supportedPickFrameRates.contains(savedPickFrameRate) { pickFrameRate = savedPickFrameRate }
         linkedStartEnabled = UserDefaults.standard.bool(forKey: Self.linkedStartEnabledKey)
         quickTeleportRunRequested = quickTeleportSettings.enabled
         mapMaskRunRequested = mapMask.enabled
@@ -229,6 +239,8 @@ final class GameProbeModel {
         skillCooldownTrigger?.reset(discardCooldowns: true)
         mapMaskOverlay.hide()
         autoPickRestorePending = false
+        pickTransitionSince = nil
+        lastPickScroll = nil
         maps.stopRecording()
         updateStoryAudio()
         saveFilterSettings()
@@ -249,6 +261,8 @@ final class GameProbeModel {
         guard enabled else {
             autoPickRestorePending = false
             isAutoPicking = false
+            pickTransitionSince = nil
+            lastPickScroll = nil
             if !hasRealtimeTriggers { realtimeTask?.cancel() }
             return
         }
@@ -323,6 +337,13 @@ final class GameProbeModel {
     func setTriggerInterval(_ milliseconds: Int) {
         triggerInterval = min(max(1, milliseconds), Int(Int32.max))
         UserDefaults.standard.set(triggerInterval, forKey: Self.triggerIntervalKey)
+    }
+
+    /// 只接受 60 或 120 FPS，保存后由下一次实时取帧会话生效。
+    func setPickFrameRate(_ framesPerSecond: Int) {
+        guard Self.supportedPickFrameRates.contains(framesPerSecond) else { return }
+        pickFrameRate = framesPerSecond
+        UserDefaults.standard.set(framesPerSecond, forKey: Self.pickFrameRateKey)
     }
 
     /// 使用系统模态文件选择器限定选择应用包，并保留到下次启动。
@@ -520,6 +541,8 @@ final class GameProbeModel {
                              quickTeleport: QuickTeleportTrigger, mapMask: MapMaskTrigger,
                              skillCooldown: SkillCooldownTrigger, autoEat: AutoEatTrigger) async throws {
         let storyLogger = Logger(subsystem: "io.bettergi.mac.prototype", category: "AutoStory")
+        pickTransitionSince = nil
+        lastPickScroll = nil
         let teleportLogger = Logger(subsystem: "io.bettergi.mac.prototype", category: "QuickTeleport")
         var lastInput: ContinuousClock.Instant?
         var lastPickedCapture: ContinuousClock.Instant?
@@ -717,14 +740,11 @@ final class GameProbeModel {
                 }
 
                 while isCurrent(), sourceIsCurrent() {
-                    if PlayCoverGame.movementKeyIsHeld {
-                        try await Task.sleep(for: .milliseconds(75))
-                        continue
-                    }
                     do {
                         try await PickFrameStream.run(source: source, isCurrent: isCurrent, sourceIsCurrent: sourceIsCurrent,
-                                                      framesPerSecond: picking || runSkillCooldown ? 60 : 20,
+                                                      framesPerSecond: Int32(picking ? pickFrameRate : (runSkillCooldown ? 30 : 20)),
                                                       maximumSize: CGSize(width: picking ? 3888 : 1920, height: 1080),
+                                                      queueDepth: picking && pickFrameRate >= 120 ? 2 : 4,
                                                       capturesFullWindow: runMapMask || runSkillCooldown,
                                                       observe: runSkillCooldown || runMapMask ? observeOverlays : nil) { frame, canConsume in
                             try await consume(frame.image, capturedAt: frame.capturedAt, at: frame.displayedAt,
@@ -733,10 +753,9 @@ final class GameProbeModel {
                         }
                         break
                     } catch is PickFrameStream.Unavailable {
-                        // 回退期间保留触发器状态，并给窗口捕获留出稳定的重连间隔。
+                        // 回退期间保留触发器状态；移动中也必须继续复查，不能把拾取绑定到松键。
                         let deadline = ContinuousClock.now + .seconds(2)
-                        while isCurrent(), sourceIsCurrent(), ContinuousClock.now < deadline,
-                              !PlayCoverGame.movementKeyIsHeld {
+                        while isCurrent(), sourceIsCurrent(), ContinuousClock.now < deadline {
                             let started = ContinuousClock.now
                             let image = try await PlayCoverGame.capture(source: source)
                             let canUseScreenshot: @MainActor () -> Bool = { isCurrent() && sourceIsCurrent() }
@@ -784,12 +803,37 @@ final class GameProbeModel {
         guard isCurrent(), ContinuousClock.now - displayedAt <= maxAge else { return lastInput }
         let match = try await detectPrompt(in: image, pickKey: pickKey, started: displayedAt)
         guard isCurrent(), ContinuousClock.now - displayedAt <= maxAge else { return lastInput }
-        if PickFrameRunner.isSettling(match, sinceLastInput: sinceLastInput) {
-            status = "拾取列表正在变化，等待下一帧。"
+
+        if match.isTransitioning {
+            if pickTransitionSince == nil { pickTransitionSince = displayedAt }
+        } else {
+            pickTransitionSince = nil
+        }
+        let transitionAge = pickTransitionSince.map { displayedAt - $0 }
+
+        guard match.detected else {
+            if match.requiresScroll, canScrollPickList() {
+                lastPickScroll = .now
+                do {
+                    try await PlayCoverGame.scroll(lines: -2, in: app)
+                    status = "拾取列表较长，正在向下滚动。"
+                } catch {
+                    try Task.checkCancellation()
+                    if isCurrent() { status = "滚动拾取列表失败：\(error.localizedDescription)" }
+                }
+            } else {
+                status = "自动拾取运行中，等待 \(pickKey) 提示。"
+            }
             return lastInput
         }
-        guard match.detected else {
-            status = "自动拾取运行中，等待 \(pickKey) 提示。"
+
+        if match.isLKeyPresent {
+            status = "检测到 L 键提示，跳过本次交互。"
+            return lastInput
+        }
+
+        if PickFrameRunner.isSettling(match, sinceLastInput: sinceLastInput, transitionAge: transitionAge) {
+            status = "拾取列表正在变化，等待下一帧。"
             return lastInput
         }
 
@@ -801,12 +845,14 @@ final class GameProbeModel {
         }
 
         do {
-            let sent = try await PickFrameRunner.run(prompt: match, sinceLastInput: sinceLastInput, isForeground: {
+            let sent = try await PickFrameRunner.run(prompt: match, sinceLastInput: sinceLastInput,
+                                                     transitionAge: transitionAge, isForeground: {
                 isCurrent() && ContinuousClock.now - displayedAt <= maxAge
             }) {
                 try await PlayCoverGame.tap(autoPickKeyCode, in: app, holdDuration: .milliseconds(10))
             }
             if sent {
+                pickTransitionSince = nil
                 interactionCount += 1
                 status = "自动拾取运行中，已发送 \(interactionCount) 次交互。"
                 return .now
@@ -817,6 +863,12 @@ final class GameProbeModel {
             if isCurrent() { throw error }
         }
         return lastInput
+    }
+
+    /// 滚动图标只在本帧没有提示时生效，并限制为每 250 ms 最多一次。
+    private func canScrollPickList() -> Bool {
+        guard let lastPickScroll else { return true }
+        return ContinuousClock.now - lastPickScroll >= .milliseconds(250)
     }
 
     private var autoPickKeyCode: Int {

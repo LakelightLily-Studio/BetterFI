@@ -6,6 +6,19 @@ struct PickFilterSettingsView: View {
 
     var body: some View {
         Form {
+            LabeledContent("连续取帧上限") {
+                Picker("连续取帧上限", selection: Binding(
+                    get: { model.pickFrameRate },
+                    set: { model.setPickFrameRate($0) }
+                )) {
+                    Text("60 FPS（省电）").tag(60)
+                    Text("120 FPS（低延迟）").tag(120)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            }
+            Text("120 FPS 只提高截取最新画面的频率；单帧识别超过 8.3 ms 时会跳过中间帧。")
+                .foregroundStyle(.secondary)
             Picker("过滤模式", selection: $model.pickFilterMode) {
                 Text("黑名单").tag(PickNameFilter.Mode.blacklist)
                 Text("白名单").tag(PickNameFilter.Mode.whitelist)

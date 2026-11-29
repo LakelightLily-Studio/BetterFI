@@ -16,7 +16,8 @@ struct RecognitionBenchmark {
         try await checkAlbumPlayEntry()
         try await checkAlbumDifficultyAndStart()
         var presses = 0
-        let ready = PickPrompt(detected: true, score: 1, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1, isTransitioning: false, isExcludedIcon: false)
+        let ready = PickPrompt(detected: true, score: 1, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1,
+                               isTransitioning: false, isExcludedIcon: false, isLKeyPresent: false, requiresScroll: false)
         let sent = try await PickFrameRunner.run(prompt: ready, isForeground: { true }) {
             presses += 1
         }
@@ -26,8 +27,10 @@ struct RecognitionBenchmark {
             presses += 1
         }
         guard !lostFocus, presses == 0 else { fatalError("失焦后继续交互") }
-        for prompt in [PickPrompt(detected: false, score: 0, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1, isTransitioning: false, isExcludedIcon: false),
-                       PickPrompt(detected: true, score: 1, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1, isTransitioning: true, isExcludedIcon: false)] {
+        for prompt in [PickPrompt(detected: false, score: 0, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1,
+                                 isTransitioning: false, isExcludedIcon: false, isLKeyPresent: false, requiresScroll: false),
+                       PickPrompt(detected: true, score: 1, x: 0, y: 0, textX: 0, textY: 0, textWidth: 1, textHeight: 1,
+                                  isTransitioning: true, isExcludedIcon: false, isLKeyPresent: false, requiresScroll: false)] {
             _ = try await PickFrameRunner.run(prompt: prompt, sinceLastInput: .milliseconds(60), isForeground: { true }) {
                 presses += 1
             }
@@ -98,7 +101,8 @@ struct RecognitionBenchmark {
         CTLineDraw(CTLineCreateWithAttributedString(attributed), context)
         let ocrPrompt = PickPrompt(detected: true, score: 1, x: 1100, y: 400,
                                    textX: 1205, textY: 400, textWidth: 453, textHeight: 51,
-                                   isTransitioning: false, isExcludedIcon: false)
+                                   isTransitioning: false, isExcludedIcon: false,
+                                   isLKeyPresent: false, requiresScroll: false)
         let itemNameRecognizer = ItemNameRecognizer()
         await itemNameRecognizer.warmUp()
         let ocrImage = context.makeImage()!
@@ -269,15 +273,34 @@ struct RecognitionBenchmark {
         let backgroundPrompt = try await recognizer.detect(in: backgroundFrame)
         guard backgroundPrompt.detected, backgroundPrompt.isTransitioning else { fatalError("静止背景误判未复现") }
         let firstPick = try await PickFrameRunner.run(prompt: backgroundPrompt, isForeground: { true }) { }
-        let earlyPick = try await PickFrameRunner.run(prompt: backgroundPrompt, sinceLastInput: .milliseconds(60), isForeground: { true }) { }
-        let laterPick = try await PickFrameRunner.run(prompt: backgroundPrompt, sinceLastInput: .milliseconds(250), isForeground: { true }) { }
-        guard firstPick, !earlyPick, laterPick else { fatalError("静止背景持续阻止拾取，或动画等待未生效") }
-        print("静止背景误判与交互后动画等待检查通过")
+        let earlyPick = try await PickFrameRunner.run(prompt: backgroundPrompt, sinceLastInput: .milliseconds(60),
+                                                      transitionAge: .milliseconds(100), isForeground: { true }) { }
+        let laterPick = try await PickFrameRunner.run(prompt: backgroundPrompt, sinceLastInput: .milliseconds(250),
+                                                      transitionAge: .milliseconds(600), isForeground: { true }) { }
+        guard !firstPick, !earlyPick, laterPick else { fatalError("静止背景误判或动画等待失效") }
+        print("首次过渡等待、持续过渡误判放行检查通过")
         await recognizer.close()
         let blank = CGContext(data: nil, width: 1920, height: 1080, bitsPerComponent: 8, bytesPerRow: 1920,
                               space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
         let negative = try await recognizer.detect(in: blank.makeImage()!)
         guard !negative.detected else { fatalError("空白帧误命中") }
+        let scrollContext = CGContext(data: nil, width: 1920, height: 1080, bitsPerComponent: 8,
+                                      bytesPerRow: 1920 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        scrollContext.setFillColor(NSColor.black.cgColor)
+        scrollContext.fill(CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        func fillScrollPixel(y: Int, color: NSColor) {
+            scrollContext.setFillColor(color.cgColor)
+            scrollContext.fill(CGRect(x: 1062, y: 1080 - y - 1, width: 1, height: 1))
+        }
+        fillScrollPixel(y: 524, color: .white)
+        fillScrollPixel(y: 537, color: NSColor(calibratedRed: 1, green: 233 / 255.0, blue: 44 / 255.0, alpha: 1))
+        fillScrollPixel(y: 554, color: .white)
+        let scrollMatch = try await recognizer.detect(in: scrollContext.makeImage()!)
+        guard !scrollMatch.detected, scrollMatch.requiresScroll else {
+            fatalError("滚动图标采样或协议传递失败：\(scrollMatch)")
+        }
+        print("滚动图标黄白采样与识别协议检查通过")
         await recognizer.close()
         let pending = Task { try await recognizer.detect(in: image) }
         pending.cancel()
@@ -329,13 +352,15 @@ struct RecognitionBenchmark {
         precondition(capture.shouldKeepRunning(at: timedOut, movementKeyIsHeld: true)
                         && !capture.canUseFrame(generation: capture.generation, at: timedOut),
                      "按住方向键期间避免主动停流，旧帧仍不可用")
+        precondition(!capture.shouldKeepRunning(at: afterIdle + .seconds(3), movementKeyIsHeld: true),
+                     "移动中也不能无限等待无回调的流")
         precondition(capture.receiveFrame(at: afterIdle + .milliseconds(600)))
         precondition(capture.canUseFrame(generation: capture.generation, at: afterIdle + .seconds(1)))
         precondition(!capture.canUseFrame(generation: generation, at: afterIdle + .seconds(1)), "恢复后拒绝中断前的帧")
         capture.stop()
         precondition(!capture.receiveFrame(at: timedOut) && !capture.shouldKeepRunning(at: timedOut, movementKeyIsHeld: true),
                      "已经被系统停止的流必须结束")
-        print("持续取帧静止保活、旧帧失效、方向键延后重连与停流检查通过")
+        print("持续取帧静止保活、旧帧失效、移动中硬超时与停流检查通过")
     }
 
     private static func checkAlbumTitleBounds() async throws {

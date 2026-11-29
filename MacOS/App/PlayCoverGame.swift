@@ -253,6 +253,20 @@ enum PlayCoverGame {
         try await Task.sleep(for: holdDuration)
     }
 
+    /// 在前台游戏窗口发送一次滚轮事件，供拾取列表溢出时翻阅后续物品。
+    static func scroll(lines: Int32, in app: NSRunningApplication) async throws {
+        try Task.checkCancellation()
+        guard CGPreflightPostEventAccess() else { throw failure("缺少辅助功能授权，已取消滚动。") }
+        guard isForeground(app), let source = CGEventSource(stateID: .combinedSessionState),
+              let event = CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 1,
+                                  wheel1: lines, wheel2: 0, wheel3: 0) else {
+            throw failure("系统无法创建滚动事件。")
+        }
+        event.setIntegerValueField(.eventSourceUserData, value: syntheticInputTag)
+        event.post(tap: .cghidEventTap)
+        try await Task.sleep(for: .milliseconds(50))
+    }
+
     nonisolated static func failure(_ message: String) -> NSError {
         NSError(domain: "io.bettergi.mac.prototype", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }

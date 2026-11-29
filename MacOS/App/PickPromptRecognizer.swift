@@ -55,7 +55,7 @@ actor PickPromptRecognizer {
         templateName = nil
     }
 
-    func detect(in image: CGImage, pickKey: String = "F", needsName: Bool = false,
+    func detect(in image: CGImage, pixels: PickFramePixels? = nil, pickKey: String = "F", needsName: Bool = false,
                 needsExcludedName: Bool = false, transitionWaitExpired: Bool = false) throws -> PickPrompt {
         try Task.checkCancellation()
         let started = ContinuousClock.now
@@ -82,20 +82,24 @@ actor PickPromptRecognizer {
             try request.withUnsafeMutableBytes { buffer in
                 buffer.storeBytes(of: UInt32(width).littleEndian, as: UInt32.self)
                 buffer.storeBytes(of: UInt32(height).littleEndian, toByteOffset: MemoryLayout<UInt32>.size, as: UInt32.self)
-                let flags = (scrollIndicatorVisible(in: image, referenceWidth: width, referenceHeight: height) ? 1 : 0)
-                    | (needsName ? 2 : 0)
-                    | (needsExcludedName ? 4 : 0)
-                    | (transitionWaitExpired ? 8 : 0)
-                buffer.storeBytes(of: UInt8(flags),
-                                  toByteOffset: 2 * MemoryLayout<UInt32>.size, as: UInt8.self)
-                guard let context = CGContext(data: buffer.baseAddress?.advanced(by: headerSize),
-                                              width: cropWidth, height: cropHeight,
-                                              bitsPerComponent: 8, bytesPerRow: cropWidth,
-                                              space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else {
-                    throw failure("无法转换游戏画面。")
+                let destination = buffer.baseAddress!.advanced(by: headerSize)
+                let scrollVisible: Bool
+                if let visible = pixels?.copyGray(to: destination, width: cropWidth, height: cropHeight,
+                                                 left: left, top: top, contentWidth: width, contentHeight: height) {
+                    scrollVisible = visible
+                } else {
+                    guard let context = CGContext(data: destination, width: cropWidth, height: cropHeight,
+                                                  bitsPerComponent: 8, bytesPerRow: cropWidth,
+                                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else {
+                        throw failure("无法转换游戏画面。")
+                    }
+                    context.interpolationQuality = .medium
+                    context.draw(image, in: CGRect(x: -left, y: bottom - height, width: width, height: height))
+                    scrollVisible = scrollIndicatorVisible(in: image, referenceWidth: width, referenceHeight: height)
                 }
-                context.interpolationQuality = .medium
-                context.draw(image, in: CGRect(x: -left, y: bottom - height, width: width, height: height))
+                let flags = (scrollVisible ? 1 : 0) | (needsName ? 2 : 0)
+                    | (needsExcludedName ? 4 : 0) | (transitionWaitExpired ? 8 : 0)
+                buffer.storeBytes(of: UInt8(flags), toByteOffset: 2 * MemoryLayout<UInt32>.size, as: UInt8.self)
             }
             let preparedAt = ContinuousClock.now
             let (response, sentAt) = try exchange(request)
@@ -146,29 +150,10 @@ actor PickPromptRecognizer {
         }
         guard drawn else { return false }
 
-        func components(_ row: Int) -> (Int, Int, Int) {
+        return PickFramePixels.hasScrollColors(height: height) { row in
             let offset = row * 4
-            let first = Int(pixels[offset])
-            let second = Int(pixels[offset + 1])
-            let third = Int(pixels[offset + 2])
-            return (first, second, third)
+            return (pixels[offset], pixels[offset + 1], pixels[offset + 2])
         }
-        func isWhite(_ row: Int) -> Bool {
-            let (a, b, c) = components(row)
-            return min(a, b, c) >= 230
-        }
-        func isYellow(_ row: Int) -> Bool {
-            let (blue, green, red) = components(row)
-            return red >= 225 && green >= 195 && blue <= 100
-        }
-        // 裁剪行序可能随 CGImage 方向变化，按“黄色点上下都有白点”判断，
-        // 不依赖首行、中心行和末行的绝对索引。
-        for row in 0..<height where isYellow(row) {
-            if (0..<row).contains(where: isWhite) && ((row + 1)..<height).contains(where: isWhite) {
-                return true
-            }
-        }
-        return false
     }
 
     /// 通过同一个工作进程，用原版 Paddle 模型识别已经裁剪好的物品名称。

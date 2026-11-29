@@ -216,6 +216,30 @@ struct RecognitionBenchmark {
             else { samples.append(ms) }
         }
         print("后续帧平均 ms: \(samples.reduce(0, +) / Double(samples.count))")
+
+        // 按连续取帧的 BGRA 格式和留边布局提供像素，CGImage 故意为空白以排除回退路径。
+        var sourceBuffer: CVPixelBuffer?
+        guard CVPixelBufferCreate(nil, 1968, 1100, kCVPixelFormatType_32BGRA, nil, &sourceBuffer) == kCVReturnSuccess,
+              let sourceBuffer, CVPixelBufferLockBaseAddress(sourceBuffer, []) == kCVReturnSuccess else {
+            fatalError("无法准备 BGRA 取帧测试缓冲")
+        }
+        let rawBounds = CGRect(x: 24, y: 10, width: 1920, height: 1080)
+        let rawContext = CGContext(data: CVPixelBufferGetBaseAddress(sourceBuffer), width: 1968, height: 1100,
+                                   bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(sourceBuffer),
+                                   space: CGColorSpaceCreateDeviceRGB(),
+                                   bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+        rawContext.draw(image, in: rawBounds)
+        rawContext.flush()
+        CVPixelBufferUnlockBaseAddress(sourceBuffer, [])
+        let rawPixels = PickFramePixels(buffer: sourceBuffer, content: rawBounds)
+        let placeholder = CGContext(data: nil, width: 1920, height: 1080, bitsPerComponent: 8, bytesPerRow: 1920,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!.makeImage()!
+        let rawMatch = try await recognizer.detect(in: placeholder, pixels: rawPixels)
+        guard rawMatch.detected, rawMatch.x == 1100, rawMatch.y == 400 else {
+            fatalError("BGRA 取帧灰度转换或有效内容坐标异常：\(rawMatch)")
+        }
+        print("连续取帧的原始 BGRA 与留边裁剪检查通过")
+
         // 通过 Swift 裁剪和流协议验证搜索区的上下边缘，避免改变提示坐标。
         for y in [315, 775 - template.height] {
             let edgeContext = CGContext(data: nil, width: 1920, height: 1080, bitsPerComponent: 8,

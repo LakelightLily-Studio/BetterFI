@@ -678,6 +678,7 @@ final class GameProbeModel {
 
                 func consume(_ image: CGImage, capturedAt: ContinuousClock.Instant,
                              at displayedAt: ContinuousClock.Instant, maxAge: Duration,
+                             pixels: PickFramePixels? = nil,
                              canConsume: @escaping @MainActor () -> Bool) async throws {
                     if let teleportGame {
                         do {
@@ -721,7 +722,7 @@ final class GameProbeModel {
                     if isAutoPicking, capturedAt != lastPickedCapture {
                         let pickMaxAge = runTeleport && !runStory ? min(maxAge, .milliseconds(150)) : maxAge
                         let previousInput = lastInput
-                        lastInput = try await processAutoPickFrame(image, displayedAt: displayedAt,
+                        lastInput = try await processAutoPickFrame(image, pixels: pixels, displayedAt: displayedAt,
                                                                    maxAge: pickMaxAge,
                                                                    lastInput: lastInput, pickKey: pickKey, in: app,
                                                                    isCurrent: { canConsume() && self.isAutoPicking })
@@ -759,6 +760,7 @@ final class GameProbeModel {
                                                       observe: runSkillCooldown || runMapMask ? observeOverlays : nil) { frame, canConsume in
                             try await consume(frame.image, capturedAt: frame.capturedAt, at: frame.displayedAt,
                                               maxAge: .milliseconds(runStory || runTeleport ? 200 : 150),
+                                              pixels: frame.pixels,
                                               canConsume: canConsume)
                         }
                         break
@@ -803,7 +805,8 @@ final class GameProbeModel {
     }
 
     /// 截图和流帧走同一套名单、拾取动画与发键检查。
-    private func processAutoPickFrame(_ image: CGImage, displayedAt: ContinuousClock.Instant, maxAge: Duration,
+    private func processAutoPickFrame(_ image: CGImage, pixels: PickFramePixels?,
+                                      displayedAt: ContinuousClock.Instant, maxAge: Duration,
                                       lastInput: ContinuousClock.Instant?, pickKey: String, in app: NSRunningApplication,
                                       isCurrent: @MainActor () -> Bool) async throws -> ContinuousClock.Instant? {
         try Task.checkCancellation()
@@ -815,7 +818,7 @@ final class GameProbeModel {
         let filter = nameFilter
         let transitionAge = pickTransitionSince.map { displayedAt - $0 }
         let transitionWaitExpired = PickFrameRunner.transitionWaitExpired(transitionAge)
-        let match = try await detectPrompt(in: image, pickKey: pickKey, started: displayedAt,
+        let match = try await detectPrompt(in: image, pixels: pixels, pickKey: pickKey, started: displayedAt,
                                            needsName: filter.decisionWithoutName(isExcludedIcon: false) == nil,
                                            needsExcludedName: filter.decisionWithoutName(isExcludedIcon: true) == nil,
                                            transitionWaitExpired: transitionWaitExpired)
@@ -1427,12 +1430,12 @@ final class GameProbeModel {
     }
 
     /// 持续取帧时直接使用回调交付的像素，不让预览持有流的缓冲区。
-    private func detectPrompt(in image: CGImage, pickKey: String,
+    private func detectPrompt(in image: CGImage, pixels: PickFramePixels? = nil, pickKey: String,
                               started: ContinuousClock.Instant, needsName: Bool = false,
                               needsExcludedName: Bool = false, transitionWaitExpired: Bool = false) async throws -> PickPrompt {
         let match: PickPrompt
         do {
-            match = try await recognizer.detect(in: image, pickKey: pickKey, needsName: needsName,
+            match = try await recognizer.detect(in: image, pixels: pixels, pickKey: pickKey, needsName: needsName,
                                                 needsExcludedName: needsExcludedName,
                                                 transitionWaitExpired: transitionWaitExpired)
         } catch let error as PickPromptRecognizer.UnsupportedFrameSize {

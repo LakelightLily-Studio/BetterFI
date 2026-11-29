@@ -13,6 +13,7 @@ enum PickFrameStream {
     struct Frame: Sendable {
         let image: CGImage
         let windowImage: CGImage
+        let pixels: PickFramePixels
         let surfaceContent: CGRect?
         let capturedAt: ContinuousClock.Instant
         let displayedAt: ContinuousClock.Instant
@@ -199,7 +200,8 @@ enum PickFrameStream {
         func repeatIdleFrame() {
             state.withLock {
                 guard $0.activity.isIdle, let frame = $0.latest else { return }
-                yield(Frame(image: frame.image, windowImage: frame.windowImage, surfaceContent: frame.surfaceContent,
+                yield(Frame(image: frame.image, windowImage: frame.windowImage, pixels: frame.pixels,
+                            surfaceContent: frame.surfaceContent,
                             capturedAt: frame.capturedAt, displayedAt: .now, repeated: true, generation: frame.generation))
             }
         }
@@ -245,6 +247,7 @@ enum PickFrameStream {
                 guard let pixels = Self.contentPixels(in: bounds, metadata: metadata) else { return }
                 let surfaceContent = pixels == bounds ? nil : pixels
                 let image = surfaceContent.flatMap { windowImage.cropping(to: $0) } ?? windowImage
+                let framePixels = PickFramePixels(buffer: buffer, content: pixels)
                 let displayedAt = (metadata[.displayTime] as? UInt64).flatMap { time in
                     let hostNow = CMClockGetTime(CMClockGetHostTimeClock())
                     let age = (hostNow - CMClockMakeHostTimeFromSystemUnits(time)).seconds
@@ -252,7 +255,8 @@ enum PickFrameStream {
                 } ?? now
                 state.withLock {
                     guard $0.activity.receiveFrame(at: now) else { return }
-                    let frame = Frame(image: image, windowImage: windowImage, surfaceContent: surfaceContent,
+                    let frame = Frame(image: image, windowImage: windowImage,
+                                      pixels: framePixels, surfaceContent: surfaceContent,
                                       capturedAt: now, displayedAt: displayedAt, repeated: false, generation: $0.activity.generation)
                     $0.latest = frame
                     yield(frame)

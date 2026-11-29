@@ -68,6 +68,7 @@ final class MapMaskTrigger {
         pending = nil
         overlay.hide()
         lastRecognition = nil
+        lastMiniMapStatus = nil
         nextSampleAt = .now
     }
 
@@ -89,7 +90,7 @@ final class MapMaskTrigger {
                 } catch {
                     guard !Task.isCancelled else { break }
                     guard frame.generation == generation else { continue }
-                    overlay.hide()
+                    if frame.isCurrent() { overlay.missedRecognition() }
                     if lastError != error.localizedDescription {
                         lastError = error.localizedDescription
                         logger.error("\(error.localizedDescription, privacy: .public)")
@@ -114,29 +115,29 @@ final class MapMaskTrigger {
             recognition = try await recognize(frame, command: command)
         }
         try Task.checkCancellation()
-        guard frame.generation == generation else { return }
-        guard frame.isCurrent(), !model.points.isEmpty,
+        guard frame.generation == generation, frame.isCurrent() else { return }
+        guard !model.points.isEmpty,
               let window = PlayCoverGame.windowBounds(frame.windowID, processID: frame.app.processIdentifier) else {
             overlay.hide()
             return
         }
         // 特征首次加载可能超时。保留识别结果，供取帧器确认仍是同一张静止画面时复用。
         lastRecognition = recognition
-        guard ContinuousClock.now - frame.displayedAt < .milliseconds(800) else { overlay.hide(); return }
+        guard ContinuousClock.now - frame.displayedAt < .milliseconds(800) else { return }
         if let map = recognition.result.map {
             let area = MapMaskProjection.windowArea(of: recognition.recognizedArea, capturedContent: recognition.capturedContent)
             overlay.render(area: area, isMiniMap: false,
                            app: frame.app, windowID: frame.windowID, windowBounds: window, project: map.project)
         } else if model.miniMapEnabled, let mini = recognition.result.mini {
             // 移动时即使识别正确，延迟太久的结果也会偏离当前位置。
-            guard ContinuousClock.now - frame.displayedAt < .milliseconds(200) else { overlay.hide(); return }
+            guard ContinuousClock.now - frame.displayedAt < .milliseconds(200) else { return }
             let area = MapMaskProjection.windowArea(of: mini.area.inContent(recognition.recognizedArea),
                                                    capturedContent: recognition.capturedContent)
             let count = overlay.render(area: area, isMiniMap: true,
                                        app: frame.app, windowID: frame.windowID, windowBounds: window, project: mini.project)
             reportMiniMap(count, image: frame.image)
         } else {
-            overlay.hide()
+            overlay.missedRecognition()
             if model.miniMapEnabled { reportMiniMap(nil, image: frame.image) }
         }
     }

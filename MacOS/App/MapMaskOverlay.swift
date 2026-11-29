@@ -12,6 +12,7 @@ final class MapMaskOverlay {
     private var monitor: Task<Void, Never>?
     private var lastDetailAnchor: CGPoint?
     private var targetBounds: CGRect?
+    private var visibleUntil: ContinuousClock.Instant?
 
     init(model: MapMaskModel) {
         self.model = model
@@ -72,6 +73,7 @@ final class MapMaskOverlay {
         targetBounds = windowBounds
         canvas.isMiniMap = isMiniMap
         canvas.markers = markers
+        visibleUntil = .now + .milliseconds(isMiniMap ? 400 : 800)
         if !window.isVisible { window.orderFrontRegardless() }
         startMonitor(app: app, windowID: windowID)
         updateMouseState()
@@ -87,6 +89,12 @@ final class MapMaskOverlay {
         panel?.ignoresMouseEvents = true
         canvas.markers = []
         targetBounds = nil
+        visibleUntil = nil
+    }
+
+    /// 小地图短暂失去匹配时沿用上一帧，超过有效期由监视器收起。
+    func missedRecognition() {
+        if !canvas.isMiniMap { hide() }
     }
 
     private func makeOverlay() -> NSPanel {
@@ -117,6 +125,7 @@ final class MapMaskOverlay {
         monitor = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, model.enabled, !canvas.isMiniMap || model.miniMapEnabled,
+                      let visibleUntil, ContinuousClock.now < visibleUntil,
                       PlayCoverGame.isForeground(app),
                       PlayCoverGame.windowBounds(windowID, processID: app.processIdentifier) == targetBounds else {
                     self?.hide()

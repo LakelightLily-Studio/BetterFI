@@ -68,6 +68,26 @@ struct MapRouteChecks {
         let rect = mini.area.inContent(CGRect(x: 0.1, y: 0, width: 0.8, height: 1))
         precondition(abs(rect.minX - 0.14) < 0.001 && abs(rect.width - 0.08) < 0.001)
         precondition(rect.minY == 0.02 && rect.height == 0.2)
+        // 用实机截图回放得到的小地图位置校验急冻树洞口标注。
+        let crystalViewport = try JSONDecoder().decode(MapMaskProjection.MiniViewport.self, from: Data("""
+            {"center":{"x":-1643.617,"y":2075.773},"halfWidth":{"x":-176.819,"y":-0.062},
+             "area":{"x":0.032407,"y":0.015741,"width":0.110532,"height":0.176852}}
+            """.utf8))
+        let crystal = try decoder.decode(MapMaskAPI.Point.self, from: Data(#"{"id":2923,"label_id":63,"x_pos":915.5,"y_pos":250.14383833486409}"#.utf8))
+        let correctedCrystal = crystal.correctingKnownPosition()
+        let crystalArea = crystalViewport.area.inContent(CGRect(x: 0, y: 0, width: 2880, height: 1800))
+        let oldMarker = MapMaskProjection.location(crystalViewport.project(x: crystal.x, y: crystal.y), in: crystalArea, circle: true)
+        let newMarker = MapMaskProjection.location(crystalViewport.project(x: correctedCrystal.x, y: correctedCrystal.y), in: crystalArea, circle: true)
+        precondition(hypot(oldMarker!.x - crystalArea.midX, oldMarker!.y - crystalArea.midY) > 19)
+        precondition(hypot(newMarker!.x - crystalArea.midX, newMarker!.y - crystalArea.midY) < 1)
+        for updated in [
+            MapMaskAPI.Point(id: 2923, labelId: 63, xPos: 894, yPos: 247),
+            MapMaskAPI.Point(id: 2924, labelId: 63, xPos: crystal.xPos, yPos: crystal.yPos),
+            MapMaskAPI.Point(id: 2923, labelId: 64, xPos: crystal.xPos, yPos: crystal.yPos)
+        ] {
+            let unchanged = updated.correctingKnownPosition()
+            precondition(unchanged.x == updated.x && unchanged.y == updated.y)
+        }
         let catalog = MapTeleportCatalog(data: [
             .init(mapName: "Teyvat", description: "", points: [
                 .init(name: "望风角", country: "蒙德", type: "TeleportWaypoint",

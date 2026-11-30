@@ -65,6 +65,15 @@ actor MapMaskAPI {
 
         var x: Double { -749.75 - xPos }
         var y: Double { 2322 - yPos }
+
+        /// 米游社和 HoYoLAB 的急冻树洞口电气水晶使用了同一个偏移标注。
+        func correctingKnownPosition() -> Point {
+            guard id == 2923, labelId == 63, abs(xPos - 915.5) < 0.01,
+                  abs(yPos - 250.14384) < 0.01 else { return self }
+            // 在水晶正上方的小地图回放定位约为 (-1643.5, 2075.6)。
+            // 只替换两站当前共有的原始坐标，上游更新后直接使用新标注。
+            return Point(id: id, labelId: labelId, xPos: 893.75, yPos: 246.4)
+        }
     }
 
     struct Detail: Decodable, Sendable {
@@ -116,7 +125,7 @@ actor MapMaskAPI {
         if let cached = points[key] { return cached }
         let result = try await fetch(Points.self, dataset: dataset, path: "v3/map/point/list",
                                      query: [.init(name: "label_ids", value: String(parent))])
-        let valid = result.pointList.filter { $0.x.isFinite && $0.y.isFinite }
+        let valid = result.pointList.filter { $0.x.isFinite && $0.y.isFinite }.map { $0.correctingKnownPosition() }
         points[key] = valid
         return valid
     }

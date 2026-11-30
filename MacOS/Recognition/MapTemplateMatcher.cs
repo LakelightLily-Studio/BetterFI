@@ -20,6 +20,8 @@ internal sealed class MapTemplateMatcher : IDisposable
     private Layer? _overlayLayer;
     /// <summary>当前地面底图的原始灰度像素。</summary>
     private Mat? _overlayTerrain;
+    /// <summary>遮罩继续定位时，后台至多解码一张精修用的底图。</summary>
+    private (Layer Layer, Task<Mat> Image)? _overlayLoad;
 
     /// <summary>仅索引清单，匹配时按需解码对应图层，控制大地图的内存占用。</summary>
     public MapTemplateMatcher(string directory)
@@ -83,12 +85,12 @@ internal sealed class MapTemplateMatcher : IDisposable
     }
 
     /// <summary>用特征定位给出的缩放和旋转将附近底图采样到截图，复核亚像素平移。</summary>
-    public Point2d RefineOverlayCenter(Mat gray, Mat mask, Point2d center, Point2d step) =>
-        MatchOverlayCenter(gray, mask, center, step, padding: 4, maxOffset: 2, minimumScore: 0.70) ?? center;
+    public Point2d RefineOverlayCenter(Mat gray, Mat mask, Point2d center, Point2d step, bool loadInBackground = false) =>
+        MatchOverlayCenter(gray, mask, center, step, padding: 4, maxOffset: 2, minimumScore: 0.70, loadInBackground) ?? center;
 
     /// <summary>特征暂时不足时，用最近的朝向和比例与底图重新验证当前帧。</summary>
-    public Point2d? TrackOverlayCenter(Mat gray, Mat mask, Point2d center, Point2d step) =>
-        MatchOverlayCenter(gray, mask, center, step, padding: 10, maxOffset: 8, minimumScore: 0.80);
+    public Point2d? TrackOverlayCenter(Mat gray, Mat mask, Point2d center, Point2d step, bool loadInBackground = false) =>
+        MatchOverlayCenter(gray, mask, center, step, padding: 10, maxOffset: 8, minimumScore: 0.80, loadInBackground);
 
     /// <summary>底图纹理与实机不同的场景，可用最近已定位的实机帧验证局部位移。</summary>
     public static Point2d? TrackOverlayFrame(Mat gray, Mat mask, Mat reference, double scale = 1, Point2d offset = default)
@@ -118,11 +120,11 @@ internal sealed class MapTemplateMatcher : IDisposable
 
     /// <summary>在附近的同一张底图上搜索当前位置，返回通过置信度检查的亚像素位置。</summary>
     private Point2d? MatchOverlayCenter(Mat gray, Mat mask, Point2d center, Point2d step,
-        int padding, double maxOffset, double minimumScore)
+        int padding, double maxOffset, double minimumScore, bool loadInBackground)
     {
         var half = (gray.Width - 1) / 2d + padding;
         var span = double.Hypot(step.X, step.Y) * half * Math.Sqrt(2);
-        var layer = OverlayLayer(center, span);
+        var layer = OverlayLayer(center, span, loadInBackground);
         if (layer is null || _overlayTerrain is null)
             return null;
 
@@ -181,13 +183,35 @@ internal sealed class MapTemplateMatcher : IDisposable
     }
 
     /// <summary>选择覆盖当前位置的原版地面底图，分层或缺图时继续沿用特征定位。</summary>
-    private Layer? OverlayLayer(Point2d center, double span)
+    private Layer? OverlayLayer(Point2d center, double span, bool loadInBackground)
     {
         bool Covers(Layer layer, Size size) =>
             (layer.Left - center.X - span) * layer.Scale >= 0 &&
             (layer.Top - center.Y - span) * layer.Scale >= 0 &&
             (layer.Left - center.X + span) * layer.Scale < size.Width &&
             (layer.Top - center.Y + span) * layer.Scale < size.Height;
+
+        bool CacheIfCovered(Layer layer, Mat image)
+        {
+            var size = image.Size();
+            _overlaySizes[layer.LayerId] = size;
+            if (image.Empty() || !Covers(layer, size))
+            {
+                image.Dispose();
+                return false;
+            }
+            _overlayTerrain?.Dispose();
+            _overlayTerrain = image;
+            _overlayLayer = layer;
+            return true;
+        }
+
+        if (_overlayLoad is { } pending && pending.Image.IsCompleted)
+        {
+            _overlayLoad = null;
+            if (CacheIfCovered(pending.Layer, pending.Image.GetAwaiter().GetResult()))
+                return pending.Layer;
+        }
 
         if (_overlayLayer is { } active && _overlayTerrain is { } terrain)
         {
@@ -204,17 +228,13 @@ internal sealed class MapTemplateMatcher : IDisposable
         {
             if (_overlaySizes.TryGetValue(layer.LayerId, out var size) && !Covers(layer, size))
                 continue;
-            var image = Cv2.ImRead(layer.GrayPath, ImreadModes.Grayscale);
-            _overlaySizes[layer.LayerId] = image.Size();
-            if (image.Empty() || !Covers(layer, image.Size()))
+            if (loadInBackground)
             {
-                image.Dispose();
-                continue;
+                _overlayLoad ??= (layer, Task.Run(() => Cv2.ImRead(layer.GrayPath, ImreadModes.Grayscale)));
+                return null;
             }
-            _overlayTerrain?.Dispose();
-            _overlayTerrain = image;
-            _overlayLayer = layer;
-            return layer;
+            if (CacheIfCovered(layer, Cv2.ImRead(layer.GrayPath, ImreadModes.Grayscale)))
+                return layer;
         }
         return null;
     }
@@ -252,6 +272,18 @@ internal sealed class MapTemplateMatcher : IDisposable
         _cachedExact?.Dispose();
         _cachedColor?.Dispose();
         _overlayTerrain?.Dispose();
+        if (_overlayLoad is { } pending)
+        {
+            _overlayLoad = null;
+            try
+            {
+                pending.Image.GetAwaiter().GetResult().Dispose();
+            }
+            catch (OpenCVException)
+            {
+                // 识别流已关闭，失败的底图解码没有需要回收的图像。
+            }
+        }
     }
 
     /// <summary>原版地图清单所定义的坐标变换和资源名称。</summary>

@@ -312,7 +312,7 @@ internal sealed class MapRecognitionStream : IDisposable
     {
         if (IsBigMap(gray))
         {
-            ResetMiniMapTracking();
+            ResetMiniMapTracking(keepReference: showMiniMap);
             return new MapMaskUi(ProjectMap(frame, MapFeatureMatcher.Projection.AxisAligned), null, MapMaskStatus.BigMap);
         }
         if (!showMiniMap)
@@ -328,7 +328,7 @@ internal sealed class MapRecognitionStream : IDisposable
         {
             var pageClose = FindIcon(gray, "page_close_white", gray.Width - 130 * scale, 0, 130 * scale, 110 * scale, scale, 0.85, false);
             if (pageClose is not null)
-                ResetMiniMapTracking();
+                ResetMiniMapTracking(keepReference: true);
             return new MapMaskUi(null, null, pageClose is null ? MapMaskStatus.MainHudNotFound : MapMaskStatus.OtherInterface);
         }
 
@@ -338,13 +338,16 @@ internal sealed class MapRecognitionStream : IDisposable
         return new MapMaskUi(null, mini, status);
     }
 
-    /// <summary>离开主界面后，旧帧的朝向和比例不再用于跟踪。</summary>
-    private void ResetMiniMapTracking()
+    /// <summary>离开主界面时暂停跟踪，返回后可以用当前小地图地形复核保留的参考帧。</summary>
+    private void ResetMiniMapTracking(bool keepReference = false)
     {
         _lastMiniMapPose = null;
         _lastMiniMapGlobalSearch = null;
-        _miniMapReference?.Gray.Dispose();
-        _miniMapReference = null;
+        if (!keepReference)
+        {
+            _miniMapReference?.Gray.Dispose();
+            _miniMapReference = null;
+        }
     }
 
     /// <summary>在不占用任何实时画面的情况下准备小地图首次定位所需的索引。</summary>
@@ -362,24 +365,28 @@ internal sealed class MapRecognitionStream : IDisposable
         rect = MiniMapOverlayBounds.Locate(frame, rect);
 
         using var normalized = GetMiniMap(frame, rect);
+        using var terrainMask = CreateMiniMapMask(normalized.Size(), outerRadius: 86, innerRadius: 30);
+        var frameSize = frame.Size();
+        var returningToMiniMap = _lastMiniMapPose is null && _miniMapReference is not null;
+        if (returningToMiniMap && TrackMiniMapPose(normalized, terrainMask, rect, frameSize) is { } resumed)
+            return StoreMiniMapViewport(resumed);
+
         using var mask = CreateMiniMapMask(normalized.Size());
         // 尝试附近地形，再决定是否让全图搜索占用识别进程。
         var nearby = LastMiniMapFeaturePosition();
         using var local = nearby is { } hint
             ? MatchMiniMapGround(normalized, mask, hint, allowRotation: true, searchGlobalAfterMiss: false)
             : null;
-        using var terrainMask = CreateMiniMapMask(normalized.Size(), outerRadius: 86, innerRadius: 30);
-        var frameSize = frame.Size();
         var justSearched = _lastMiniMapGlobalSearch is { } lastSearch
             && Stopwatch.GetElapsedTime(lastSearch).TotalMilliseconds < 450;
         if (local is not null
             && ReadMiniMapPose(local, normalized, terrainMask, rect, frameSize, refine: !justSearched) is { } located)
             return StoreMiniMapViewport(located, normalized);
 
-        if (TrackMiniMapPose(normalized, terrainMask, rect, frameSize) is { } tracked)
+        if (!returningToMiniMap && TrackMiniMapPose(normalized, terrainMask, rect, frameSize) is { } tracked)
             return StoreMiniMapViewport(tracked);
 
-        if (justSearched || (_lastMiniMapPose is { } recent && Stopwatch.GetElapsedTime(recent.VerifiedAt).TotalMilliseconds < 400))
+        if (justSearched || (_lastMiniMapPose is { } recent && Stopwatch.GetElapsedTime(recent.VerifiedAt).TotalMilliseconds < 200))
             return null;
 
         using var global = MatchMiniMapGround(normalized, mask, null, allowRotation: true);
@@ -405,7 +412,7 @@ internal sealed class MapRecognitionStream : IDisposable
             try
             {
                 _templateMatcher ??= new MapTemplateMatcher(_root);
-                center = _templateMatcher.RefineOverlayCenter(normalized, terrainMask, center, step);
+                center = _templateMatcher.RefineOverlayCenter(normalized, terrainMask, center, step, loadInBackground: true);
             }
             catch (OpenCVException)
             {
@@ -418,16 +425,10 @@ internal sealed class MapRecognitionStream : IDisposable
     /// <summary>验证新帧地形后，才用上一笔位置和方向恢复定位。</summary>
     private MiniMapPose? TrackMiniMapPose(Mat normalized, Mat terrainMask, Rect rect, Size frameSize)
     {
-        if (_lastMiniMapPose is not { } last || last.FrameSize != frameSize
-            || Stopwatch.GetElapsedTime(last.VerifiedAt).TotalMilliseconds >= 900)
-            return null;
-
-        if (AlignMiniMapPose(last, rect) is not { } seed)
-            return null;
-
         try
         {
-            if (_miniMapReference is { } reference && reference.Pose.VerifiedAt == last.VerifiedAt
+            // 每次都直接与 SIFT 验证过的实机画面比较，因此连续跟踪不会累积误差。
+            if (_miniMapReference is { } reference && reference.Pose.FrameSize == frameSize
                 && AlignMiniMapPose(reference.Pose, rect) is { } aligned
                 && MapTemplateMatcher.TrackOverlayFrame(normalized, terrainMask, reference.Gray, aligned.Scale, aligned.Offset) is { } offset)
             {
@@ -435,7 +436,13 @@ internal sealed class MapRecognitionStream : IDisposable
                 var moved = OffsetMiniMapCenter(pose, offset);
                 return pose with { Center = moved };
             }
-            var center = _templateMatcher?.TrackOverlayCenter(normalized, terrainMask, seed.Pose.Center, seed.Pose.Step);
+            if (_lastMiniMapPose is not { } last || last.FrameSize != frameSize
+                || Stopwatch.GetElapsedTime(last.VerifiedAt).TotalMilliseconds >= 900
+                || AlignMiniMapPose(last, rect) is not { } seed)
+                return null;
+
+            var center = _templateMatcher?.TrackOverlayCenter(normalized, terrainMask,
+                seed.Pose.Center, seed.Pose.Step, loadInBackground: true);
             return center is { } found ? seed.Pose with { Center = found } : null;
         }
         catch (OpenCVException)
@@ -881,10 +888,39 @@ internal sealed class MapRecognitionStream : IDisposable
         if (MapTemplateMatcher.TrackOverlayFrame(resized, mask, patch, 216d / 212, new Point2d(4, -1)) is not { } motion
             || double.Hypot(motion.X, motion.Y) > 0.25)
             throw new InvalidOperationException("圆边轻微缩放或偏移被误算成玩家位置变化。");
+
+        var verifiedAt = Stopwatch.GetTimestamp() - 10 * Stopwatch.Frequency;
+        StoreMiniMapViewport(new MiniMapPose(expected, new Point2d(-1, 0), rect, frame.Size(), patch.Width, verifiedAt), patch);
+        using var mapFrame = new Mat(frame.Size(), MatType.CV_8UC1, Scalar.All(96));
+        var mapButton = GetUiTemplate("MapSettingsButton");
+        using var mapButtonRegion = new Mat(mapFrame, new Rect(25, mapFrame.Height - 90, mapButton.Width, mapButton.Height));
+        mapButton.CopyTo(mapButtonRegion);
+        using var map = mapFrame.CvtColor(ColorConversionCodes.GRAY2BGR);
+        if (FindMapMask(map, showMiniMap: true) is not { Status: MapMaskStatus.BigMap, Mini: null })
+            throw new InvalidOperationException("进入大地图时没有暂停小地图遮罩。");
+        mapButtonRegion.SetTo(Scalar.All(96));
+        var closeButton = GetUiTemplate("page_close_white");
+        using var closeRegion = new Mat(mapFrame, new Rect(mapFrame.Width - closeButton.Width - 18, 22, closeButton.Width, closeButton.Height));
+        closeButton.CopyTo(closeRegion);
+        using var closingMap = mapFrame.CvtColor(ColorConversionCodes.GRAY2BGR);
+        if (FindMapMask(closingMap, showMiniMap: true) is not { Status: MapMaskStatus.OtherInterface, Mini: null })
+            throw new InvalidOperationException("退图动画只剩关闭按钮时，仍返回了地图遮罩。");
+
+        // 即使已超出旧姿态有效期、近邻特征不可用，回到同一片地形也能首帧复核位置。
+        _lastPosition = new Point2f(90_000, 90_000);
+        shifted.CopyTo(terrain);
+        using var returned = frame.CvtColor(ColorConversionCodes.GRAY2BGR);
+        if (FindMapMask(returned, showMiniMap: true) is not { Status: MapMaskStatus.Tracked, Mini: { } restored }
+            || double.Hypot(restored.Center.X - (expected.X - 4), restored.Center.Y - (expected.Y + 3)) > 0.35)
+            throw new InvalidOperationException("关闭大地图后的第一帧未按当前地形恢复小地图位置。");
+        terrain.SetTo(Scalar.All(96));
+        if (TrackMiniMapPose(terrain, mask, rect, frame.Size()) is not null)
+            throw new InvalidOperationException("背景换成无纹理画面后仍沿用了地图切换前的位置。");
+        patch.CopyTo(terrain);
         ResetMiniMapTracking();
         if (TrackMiniMapPose(terrain, mask, rect, frame.Size()) is not null)
             throw new InvalidOperationException("离开主界面后仍尝试复用旧小地图位置。");
-        Console.WriteLine("小地图漏识恢复、旋转跟踪和无纹理拒绝校验通过。");
+        Console.WriteLine("小地图漏识恢复、旋转跟踪、大地图返回首帧复核和无纹理拒绝校验通过。");
     }
 
     /// <summary>标题栏计入帧高后，小地图仍按包括标题栏的坐标绘制。</summary>
@@ -973,7 +1009,22 @@ internal sealed class MapRecognitionStream : IDisposable
         using var flat = new Mat(patch.Size(), MatType.CV_8UC1, Scalar.All(96));
         if (matcher.RefineOverlayCenter(flat, mask, expected, new Point2d(-1, 0)) != expected)
             throw new InvalidOperationException("小地图无地形纹理时改变了原始定位。");
-        Console.WriteLine("小地图地形亚像素校正和低置信度回退校验通过。");
+
+        using var coldMatcher = new MapTemplateMatcher(_root);
+        var coldSeed = new Point2d(expected.X + 0.75, expected.Y - 1.25);
+        var direction = new Point2d(-1, 0);
+        if (coldMatcher.RefineOverlayCenter(patch, mask, coldSeed, direction, loadInBackground: true) != coldSeed)
+            throw new InvalidOperationException("小地图首帧未先交付特征定位结果。");
+        var deadline = Stopwatch.StartNew();
+        var refined = coldSeed;
+        while (refined == coldSeed && deadline.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            Thread.Sleep(25);
+            refined = coldMatcher.RefineOverlayCenter(patch, mask, coldSeed, direction, loadInBackground: true);
+        }
+        if (refined.DistanceTo(expected) > 0.25)
+            throw new InvalidOperationException("后台底图加载后未恢复小地图精修。");
+        Console.WriteLine("小地图地形后台加载、亚像素校正和低置信度回退校验通过。");
     }
 
     /// <summary>检查分层地图在坐标转换后能重新定位一次局部切片。</summary>

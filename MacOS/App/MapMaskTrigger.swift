@@ -70,7 +70,7 @@ final class MapMaskTrigger {
     private var reportedTerrainTracking = false
     private var preparedMiniMap = false
     private var streamGeneration: UInt64?
-    private var latestImage: CGImage?
+    private var latestFrame: Frame?
     private var generation: UInt64 = 0
 
     init(model: MapMaskModel, overlay: MapMaskOverlay) {
@@ -85,12 +85,12 @@ final class MapMaskTrigger {
             reset(captureChanged: true)
             self.streamGeneration = streamGeneration
         }
-        latestImage = image
         if !repeated { overlay.noteNewFrame() }
         let now = ContinuousClock.now
-        guard now - displayedAt < .milliseconds(650) else { return }
         let frame = Frame(image: image, surfaceContent: surfaceContent, displayedAt: displayedAt, repeated: repeated,
                           app: app, windowID: windowID, windowSize: windowSize, generation: generation, isCurrent: isCurrent)
+        latestFrame = frame
+        guard now - displayedAt < .milliseconds(650) else { return }
         // 有一帧已经排队时，后续画面替换它，但不额外增加一次识别。
         if pending != nil {
             pending = frame
@@ -100,7 +100,8 @@ final class MapMaskTrigger {
         if preparedMiniMap || !model.miniMapEnabled {
             // 单帧丢失时维持跟踪频率，让下一帧在浮窗过期前有机会恢复定位。
             let tracking = lastMiniMapFixAt.map { now - $0 < .milliseconds(400) } ?? false
-            nextSampleAt = now + .milliseconds(tracking ? 75 : 180)
+            let retrying = lastRecognition?.result.status == .terrainNotFound
+            nextSampleAt = now + .milliseconds(tracking || retrying ? 75 : 180)
         }
         pending = frame
         startIfNeeded()
@@ -108,12 +109,12 @@ final class MapMaskTrigger {
 
     func reset(captureChanged: Bool = false) {
         // 切换捕获流时使旧帧失效，仍让子进程完成首次特征加载。
-        if captureChanged, model.miniMapEnabled, let image = latestImage {
-            reportMiniMap(.captureChanged, image: image)
+        if captureChanged, model.miniMapEnabled, let latestFrame {
+            reportMiniMap(.captureChanged, image: latestFrame.image)
         }
         generation &+= 1
         pending = nil
-        latestImage = nil
+        latestFrame = nil
         streamGeneration = nil
         overlay.hide()
         lastRecognition = nil
@@ -208,9 +209,19 @@ final class MapMaskTrigger {
                            app: frame.app, windowID: frame.windowID, windowBounds: window,
                            isCurrent: frame.isCurrent, project: map.project)
         } else if model.miniMapEnabled, let mini = recognition.result.mini {
+            // 取帧器仍在重复同一张图时，识别结果对应的就是当前画面。
+            let confirmedAt: ContinuousClock.Instant?
+            if let latestFrame, latestFrame.repeated, latestFrame.image === frame.image,
+               latestFrame.surfaceContent == frame.surfaceContent, latestFrame.windowID == frame.windowID,
+               latestFrame.windowSize == frame.windowSize {
+                confirmedAt = latestFrame.displayedAt
+            } else {
+                confirmedAt = nil
+            }
+            let miniAge = now - (confirmedAt ?? frame.displayedAt)
             // 移动时即使识别正确，延迟太久的结果也会偏离当前位置。
-            guard age < .milliseconds(200) else {
-                reportMiniMap(.expired, image: frame.image, age: age)
+            guard miniAge < .milliseconds(200) else {
+                reportMiniMap(.expired, image: frame.image, age: miniAge)
                 // 子进程已记住这个位置，下一张新帧可用局部匹配复核。
                 nextSampleAt = .now
                 return
@@ -225,7 +236,7 @@ final class MapMaskTrigger {
                                                    capturedContent: recognition.capturedContent)
             let count = overlay.render(area: area, isMiniMap: true,
                                        app: frame.app, windowID: frame.windowID, windowBounds: window,
-                                       stableFrame: frame.repeated && latestImage === frame.image,
+                                       stableFrame: confirmedAt != nil,
                                        isCurrent: frame.isCurrent, project: mini.project)
             reportMiniMap(count == 0 ? .noPoints : .visible, image: frame.image, markers: count)
         } else if recognition.result.status == .bigMap || recognition.result.status == .otherInterface {

@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor
 final class MapMaskOverlay {
     /// 覆盖跟踪中偶发丢帧和下一次识别的时间，同时限制旧点位在移动中的保留时间。
-    private static let movingMiniMapLifetime: Duration = .milliseconds(250)
+    private static let movingMiniMapLifetime: Duration = .milliseconds(350)
     private let model: MapMaskModel
     private let canvas = MapMaskCanvas()
     private var panel: NSPanel?

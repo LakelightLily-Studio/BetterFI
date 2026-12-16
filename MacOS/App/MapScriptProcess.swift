@@ -149,6 +149,24 @@ enum MapScriptProcess {
             let entries = (try? FileManager.default.contentsOfDirectory(atPath: path.path)) ?? []
             let paths = entries.sorted().map { relative.isEmpty ? $0 : "\(relative)/\($0)" }
             return String(decoding: try JSONEncoder().encode(paths), as: UTF8.self)
+        case "strategyExists", "strategyFile", "strategyFolder", "strategyList":
+            let root = CombatStrategyLibrary.directory
+            let path = try MapRouteLibrary.resolve(argument, under: root)
+            var directory = ObjCBool(false)
+            let exists = FileManager.default.fileExists(atPath: path.path, isDirectory: &directory)
+            switch request.command {
+            case "strategyExists": return String(exists)
+            case "strategyFile": return String(exists && !directory.boolValue)
+            case "strategyFolder": return String(exists && directory.boolValue)
+            default:
+                guard exists && directory.boolValue else { return "[]" }
+                let rootPath = root.resolvingSymlinksInPath().standardizedFileURL.path
+                let prefix = path.path.dropFirst(rootPath.count).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let entries = try FileManager.default.contentsOfDirectory(atPath: path.path).sorted()
+                return String(decoding: try JSONEncoder().encode(entries.map {
+                    prefix.isEmpty ? $0 : "\(prefix)/\($0)"
+                }), as: UTF8.self)
+            }
         case "log":
             status(String(argument.prefix(500)))
             return nil

@@ -57,9 +57,9 @@ final class SkillCooldownOverlay {
         self.settings = settings
     }
 
-    func render(remaining: [Double], offsetY: Double, imageSize: CGSize, window: CGRect) {
+    func render(remaining: [Double?], estimated: Set<Int>, offsetY: Double, imageSize: CGSize, window: CGRect) {
         guard settings[.scale] > 0, let screenTop = NSScreen.screens.first?.frame.maxY,
-              !settings.hideWhenZero || remaining.contains(where: { $0 > 0 }) else { hide(); return }
+              remaining.contains(where: { value in value.map { !settings.hideWhenZero || $0 > 0 } ?? false }) else { hide(); return }
         let frame = CGRect(x: window.minX, y: screenTop - window.maxY, width: window.width, height: window.height)
         let panel = panel ?? makePanel()
         if panel.frame != frame { panel.setFrame(frame, display: false) }
@@ -78,13 +78,14 @@ final class SkillCooldownOverlay {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for (i, badge) in badges.enumerated() {
-            let seconds = remaining[i]
+            guard remaining.indices.contains(i), let seconds = remaining[i] else { badge.isHidden = true; continue }
             badge.isHidden = settings.hideWhenZero && seconds <= 0
             guard !badge.isHidden else { continue }
             let displayed = (seconds * 10).rounded() / 10
             let ready = displayed < 0.8
             let y = (settings[.y] + offsetY + Double(i) * settings[.gap]) * scale / imageSize.height
-            badge.update(displayed.formatted(format), font: font, foreground: ready ? readyText : normalText,
+            let prefix = estimated.contains(i) ? "≈" : ""
+            badge.update(prefix + displayed.formatted(format), font: font, foreground: ready ? readyText : normalText,
                          background: ready ? readyBackground : normalBackground, unit: unit,
                          minimumTextWidth: minimumTextWidth, topLeft: CGPoint(x: x, y: frame.height * (1 - y)),
                          backingScale: panel.backingScaleFactor)

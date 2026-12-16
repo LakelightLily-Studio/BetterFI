@@ -146,6 +146,33 @@ final class SkillCooldownSettings {
         Self.parseColor(self[field]) ?? Self.parseColor(field.initial) ?? .white
     }
 
+    func gameLabels(for sample: FaritoneAvatar) -> [FaritoneRouteTelemetry.HUDLabel] {
+        guard enabled, self[.scale] > 0, let scene = sample.scene_id, sample.valid(at: FaritoneAvatar.uptime) else { return [] }
+        func rgba(_ field: ColorField) -> String {
+            let text = self[field].trimmingCharacters(in: .whitespacesAndNewlines)
+            let raw = Self.parseColor(text) == nil ? field.initial : text
+            let hex = raw.hasPrefix("#") ? String(raw.dropFirst()) : raw
+            return hex.count == 6 ? hex + "FF" : hex
+        }
+        return sample.members.compactMap { member in
+            let seconds = member.game_skill_seconds
+            guard !hideWhenZero || seconds != 0 else { return nil }
+            let ready = seconds.map { $0 < 0.8 } ?? false
+            let text = seconds.map { value in
+                String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), value == 0 ? 0 : max(0.1, value))
+            } ?? "?"
+            let slot = Double(member.slot - 1)
+            let positionY = self[.y] + slot * self[.gap]
+            return .init(scene_id: scene, slot: member.slot, identity: member.identity, uptime_ms: sample.uptime_ms,
+                         text: text,
+                         foreground: rgba(ready ? .textReady : .textNormal),
+                         background: rgba(ready ? .backgroundReady : .backgroundNormal), size: max(1, 19 * self[.scale]),
+                         dx: self[.x] - NumberField.x.initial - 4,
+                         dy: positionY - NumberField.y.initial - slot * NumberField.gap.initial,
+                         x: min(NumberField.x.maximum, self[.x] + 8), y: positionY)
+        }
+    }
+
     /// 原版接受 RRGGBB 和 RRGGBBAA，正在输入的无效颜色暂用默认值。
     static func parseColor(_ text: String) -> NSColor? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

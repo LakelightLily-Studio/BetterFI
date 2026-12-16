@@ -3,6 +3,31 @@ import Foundation
 
 /// 识别 ScreenCaptureKit 单窗口捕获中的透明留边和内容实际范围。
 enum MapCaptureContent {
+    struct RouteWindowReadiness {
+        private var previousID: CGWindowID?
+        private var previousSize: CGSize?
+        private var previousPixels: CGSize?
+
+        mutating func observe(id: CGWindowID, size: CGSize?, pixels: CGSize) -> Bool {
+            guard let size, size.width >= 320, size.height >= 180,
+                  pixels.width >= 320, pixels.height >= 180,
+                  abs((size.width / size.height) / (pixels.width / pixels.height) - 1) < 0.03 else {
+                self = .init()
+                return false
+            }
+            let stable = previousID == id && previousSize == size && previousPixels == pixels
+            previousID = id
+            previousSize = size
+            previousPixels = pixels
+            return stable
+        }
+    }
+
+    /// 窗口平移不改变独立窗口的识别画面，只影响发送到屏幕绝对位置的事件。
+    static func matchesWindow(_ captured: CGRect, _ current: CGRect, forScreenPosition: Bool) -> Bool {
+        forScreenPosition ? captured == current : captured.size == current.size
+    }
+
     /// 完整窗口捕获可能在缓冲区内缩放并留边，实际窗口仍对应其中的游戏画面。
     static func cropWindowSurface(_ image: CGImage, reportedContent: CGRect?, windowSize: CGSize? = nil)
         -> (image: CGImage, rectangle: CGRect) {

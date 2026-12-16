@@ -5,6 +5,16 @@ struct MapDispatchGroup: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var name: String
     var entries: [Entry] = []
+    var combat: Combat?
+
+    /// 配置组选用自己的战斗设置。旧组缺少高级配置时继承对应的全局值。
+    struct Combat: Codable, Equatable, Sendable {
+        var strategy: String
+        var teamNames: String
+        var detectFinish: Bool
+        var pickup: Bool
+        var advanced: AutoFightConfiguration.Advanced?
+    }
 
     struct Entry: Codable, Equatable, Identifiable, Sendable {
         var id = UUID()

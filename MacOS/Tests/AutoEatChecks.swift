@@ -23,6 +23,7 @@ enum AutoEatChecks {
             try await trigger.process(image, displayedAt: .now - age, maxAge: .milliseconds(150),
                                       checkInterval: checkInterval, eatInterval: eatInterval, isCurrent: { focused }) {
                 presses += 1
+                return true
             }
         }
 
@@ -43,6 +44,25 @@ enum AutoEatChecks {
         try await process(revive)
         try await process(revive)
         precondition(presses == 2, "复活识别或独立复活间隔异常")
+
+        trigger.reset()
+        var native: [Bool] = []
+        func observe(_ image: CGImage, low: Bool, down: Bool) async throws {
+            try await trigger.processFood(image, displayedAt: .now, maxAge: .milliseconds(150), checkInterval: .zero,
+                                          eatInterval: .seconds(1), canRecover: low, canRevive: down, isCurrent: { true }) { revive in
+                native.append(revive)
+                return true
+            }
+        }
+        try await observe(ready, low: false, down: false)
+        try await observe(revive, low: true, down: false)
+        try await observe(red, low: true, down: true)
+        precondition(native.isEmpty)
+        try await observe(frame(width: 1920, lowHealth: false, icon: recovery), low: true, down: false)
+        try await observe(ready, low: true, down: false)
+        try await observe(revive, low: false, down: true)
+        try await observe(revive, low: false, down: true)
+        precondition(native == [false, true])
 
         for width in [1280, 2560] {
             trigger.reset()

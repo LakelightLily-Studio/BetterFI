@@ -1,45 +1,208 @@
 import Foundation
 
-/// 解析原版 combat_script 中可由当前角色或指定队伍槽位执行的基础指令。
+/// Windows 文本策略与路线内联策略共用的解析器。
 enum MapCombatCommands {
-    /// 角色由当前槽位或 1～4 指定，指令时长使用原版秒单位。
-    struct Command {
-        let slot: Int?
-        let name: String
-        let seconds: Double?
+    enum Target: Equatable, Sendable {
+        case current
+        case slot(Int)
+        case avatar(String)
     }
 
-    static func parse(_ script: String) throws -> [Command] {
-        let separators = CharacterSet.newlines.union(CharacterSet(charactersIn: ";；"))
-        let normalized = script.replacingOccurrences(of: "（", with: "(")
+    enum Action: Equatable, Sendable {
+        case skill(hold: Duration, cooldown: SkillCooldown, longPress: Bool = false)
+        case burst(Duration)
+        case attack(Duration)
+        case charge(Duration)
+        case wait(Duration)
+        case movement(String, Duration)
+        case jump(Duration)
+        case dash(Duration)
+        case ready
+        case check
+        case press(CombatInput)
+        case down(CombatInput)
+        case up(CombatInput)
+        case moveBy(x: Int32, y: Int32)
+        case scroll(Int32)
+        case atTime(Duration)
+        case cursor(x: Double, y: Double)
+        case recordedMovement(x: Int32, y: Int32, heading: Int?)
+    }
+
+    enum SkillCooldown: Sendable {
+        case none, skip, wait
+    }
+
+    struct Command: Equatable, Sendable {
+        let target: Target
+        let action: Action
+        let rounds: [ClosedRange<Int>]
+
+        func runs(in round: Int) -> Bool {
+            rounds.isEmpty || rounds.contains { $0.contains(round) }
+        }
+    }
+
+    /// Windows 的分支以 | 切分，括号内的逗号属于指令参数。
+    static func parse(_ script: String, defaultTarget: Target = .current) throws -> [Command] {
+        let normalized = script.replacingOccurrences(of: "\u{FEFF}", with: "")
+            .replacingOccurrences(of: "（", with: "(")
             .replacingOccurrences(of: "）", with: ")")
             .replacingOccurrences(of: "，", with: ",")
         var result = [Command]()
-        let pattern = #"^\s*(attack|普攻|普通攻击|charge|重击|skill|e|战技|burst|q|爆发|wait|after|等待|jump|j|跳跃|dash|冲刺|w|a|s|d)\s*(?:\(\s*([0-9]+(?:\.[0-9]+)?|hold)?\s*\))?\s*$"#
-        let regex = try NSRegularExpression(pattern: pattern, options: .caseInsensitive)
-        for line in normalized.components(separatedBy: separators) {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty || trimmed.hasPrefix("//") || trimmed.hasPrefix("#") { continue }
-            let parts = trimmed.split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
-            let slot = parts.first.flatMap { Int($0) }.flatMap { (1...4).contains($0) ? $0 : nil }
-            let hasPrefix = parts.count == 2 && (slot != nil || parts[0] == "当前角色")
-            let operations = hasPrefix ? String(parts[1]) : trimmed
-            for operation in operations.split(separator: ",") {
-                let methodText = String(operation)
-                guard let match = regex.firstMatch(in: methodText, range: NSRange(methodText.startIndex..., in: methodText)),
-                      let method = Range(match.range(at: 1), in: methodText) else {
-                    throw MapRouteError("macOS 暂无法执行战斗指令「\(trimmed)」。")
+        for rawLine in normalized.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty, !line.hasPrefix("//"), !line.hasPrefix("#") else { continue }
+            for rawBlock in line.split(whereSeparator: { $0 == ";" || $0 == "；" }) {
+                let block = rawBlock.trimmingCharacters(in: .whitespaces)
+                guard !block.isEmpty else { continue }
+                do {
+                    try appendBlock(block, defaultTarget: defaultTarget, to: &result)
+                } catch {
+                    throw MapRouteError("战斗策略「\(block.prefix(96))」 · \(error.localizedDescription)")
                 }
-                let name = methodText[method].lowercased()
-                let argument = Range(match.range(at: 2), in: methodText).map { String(methodText[$0]).lowercased() }
-                let duration = argument == "hold" && ["e", "skill", "战技"].contains(name) ? 0.8 : argument.flatMap(Double.init)
-                guard (duration ?? 0) <= 30, argument == nil || duration != nil else {
-                    throw MapRouteError("战斗指令时长或参数不受支持。")
-                }
-                result.append(Command(slot: slot, name: name, seconds: duration))
             }
         }
         guard !result.isEmpty else { throw MapRouteError("战斗策略为空。") }
         return result
+    }
+
+    private static func appendBlock(_ block: String, defaultTarget: Target, to result: inout [Command]) throws {
+        let tokens = block.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        let target: Target
+        let operations: String
+        // 无角色前缀的指令可能在逗号或括号附近包含空格。
+        if tokens.count == 2,
+           !tokens[0].contains(where: { "(),|".contains($0) }),
+           !tokens[1].hasPrefix("("), !tokens[1].hasPrefix(","), !tokens[1].hasPrefix("|") {
+            target = try parseTarget(String(tokens[0]))
+            operations = String(tokens[1])
+        } else {
+            target = defaultTarget
+            operations = block
+        }
+
+        for branch in operations.split(separator: "|") {
+            var rounds: [ClosedRange<Int>] = []
+            for (index, token) in try splitOperations(branch).enumerated() {
+                let (method, args) = try parseOperation(token)
+                if method == "round" {
+                    guard index == 0, !args.isEmpty else { throw MapRouteError("round 必须写在当前分支开头并指定回合。") }
+                    rounds = try args.map(parseRound)
+                } else {
+                    result.append(Command(target: target, action: try action(method, args), rounds: rounds))
+                }
+            }
+        }
+    }
+
+    static func parseTarget(_ name: String) throws -> Target {
+        guard !name.isEmpty, name != "当前角色" else { return .current }
+        if let slot = Int(name) {
+            guard (1...4).contains(slot) else { throw MapRouteError("队伍槽位必须在 1～4 之间。") }
+            return .slot(slot)
+        }
+        return .avatar(name)
+    }
+
+    private static func splitOperations(_ text: Substring) throws -> [Substring] {
+        var parts = [Substring]()
+        var start = text.startIndex
+        var inArguments = false
+        for index in text.indices {
+            switch (text[index], inArguments) {
+            case ("(", false): inArguments = true
+            case (")", true): inArguments = false
+            case ("(", true), (")", false): throw MapRouteError("指令括号不匹配。")
+            case (",", false):
+                parts.append(text[start..<index])
+                start = text.index(after: index)
+            default: break
+            }
+        }
+        guard !inArguments else { throw MapRouteError("指令括号未闭合。") }
+        parts.append(text[start...])
+        return parts.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+
+    private static func parseOperation(_ token: Substring) throws -> (String, [String]) {
+        let text = token.trimmingCharacters(in: .whitespaces)
+        guard let start = text.firstIndex(of: "(") else { return (text.lowercased(), []) }
+        guard text.last == ")" else { throw MapRouteError("括号后有额外内容。") }
+        let name = text[..<start].trimmingCharacters(in: .whitespaces).lowercased()
+        let values = text[text.index(after: start)..<text.index(before: text.endIndex)]
+        let args = values.split(separator: ",", omittingEmptySubsequences: false).map {
+            $0.trimmingCharacters(in: .whitespaces).lowercased()
+        }
+        return (name, args == [""] ? [] : args)
+    }
+
+    private static func parseRound(_ text: String) throws -> ClosedRange<Int> {
+        let values = text.split(separator: "-", omittingEmptySubsequences: false)
+        guard (1...2).contains(values.count),
+              let start = Int(values[0].trimmingCharacters(in: .whitespaces)),
+              let end = Int(values[values.count - 1].trimmingCharacters(in: .whitespaces)),
+              start > 0, start <= end else { throw MapRouteError("无效回合范围「\(text)」。") }
+        return start...end
+    }
+
+    private static func action(_ name: String, _ args: [String]) throws -> Action {
+        func invalid() -> MapRouteError { MapRouteError("战斗指令「\(name)」的参数无效。") }
+        func seconds(_ value: String) throws -> Duration {
+            guard let number = Double(value), number.isFinite, (0...120).contains(number) else { throw invalid() }
+            return .seconds(number)
+        }
+        func duration(_ fallback: Duration) throws -> Duration {
+            guard args.count <= 1 else { throw invalid() }
+            return try args.first.map(seconds) ?? fallback
+        }
+
+        switch name {
+        case "e", "skill", "战技":
+            if args.count == 1, let value = Double(args[0]), value.isFinite {
+                return .skill(hold: try seconds(args[0]), cooldown: .none)
+            }
+            guard args.allSatisfy({ ["hold", "wait", "fast"].contains($0) }),
+                  Set(args).count == args.count, !(args.contains("wait") && args.contains("fast")) else {
+                throw invalid()
+            }
+            let cooldown: SkillCooldown = args.contains("wait") ? .wait : args.contains("fast") ? .skip : .none
+            let longPress = args.contains("hold")
+            return .skill(hold: .milliseconds(longPress ? 800 : 90), cooldown: cooldown, longPress: longPress)
+        case "q", "burst", "爆发": return .burst(try duration(.milliseconds(90)))
+        case "attack", "普攻", "普通攻击": return .attack(try duration(.zero))
+        case "charge", "重击": return .charge(try duration(.seconds(1)))
+        case "wait", "after", "等待": return .wait(try duration(.seconds(1)))
+        case "jump", "j", "跳跃": return .jump(try duration(.milliseconds(90)))
+        case "dash", "冲刺": return .dash(try duration(.milliseconds(200)))
+        case "w", "a", "s", "d": return .movement(name, try duration(.milliseconds(120)))
+        case "walk", "行走":
+            guard args.count == 2, !args[0].isEmpty, args[0].allSatisfy({ "wasd".contains($0) }) else { throw invalid() }
+            return .movement(args[0], try seconds(args[1]))
+        case "check", "检测", "ready", "完成":
+            guard args.isEmpty else { throw invalid() }
+            return ["check", "检测"].contains(name) ? .check : .ready
+        case "keydown", "keyup", "keypress", "mousedown", "mouseup", "click":
+            let input: CombatInput?
+            if ["mousedown", "mouseup", "click"].contains(name) {
+                guard args.count <= 1 else { throw invalid() }
+                input = CombatInput.mouse(named: args.first ?? "left")
+            } else {
+                guard args.count == 1 else { throw invalid() }
+                input = CombatInput(named: args[0])
+            }
+            guard let input else { throw invalid() }
+            if name.hasSuffix("down") { return .down(input) }
+            if name.hasSuffix("up") { return .up(input) }
+            return .press(input)
+        case "moveby":
+            guard args.count == 2, let x = Int32(args[0]), let y = Int32(args[1]) else { throw invalid() }
+            return .moveBy(x: x, y: y)
+        case "scroll", "verticalscroll":
+            guard args.count == 1, let count = Int32(args[0]) else { throw invalid() }
+            return .scroll(count)
+        default:
+            throw MapRouteError("未知战斗指令「\(name)」。")
+        }
     }
 }

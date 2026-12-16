@@ -14,6 +14,26 @@ struct MapDispatcherGroupEditor: View {
             VStack(alignment: .leading, spacing: 12) {
                 TextField("配置组名称", text: $group.name)
                     .modifier(FluentFieldStyle())
+                Toggle("使用此配置组的战斗设置", isOn: Binding(get: { group.combat != nil }, set: { enabled in
+                    let defaults = model.autoFightSettings
+                    group.combat = enabled ? .init(strategy: defaults.strategy, teamNames: defaults.teamNames,
+                                                   detectFinish: defaults.detectFinish, pickup: defaults[.pickup],
+                                                   advanced: defaults.advanced) : nil
+                }))
+                if group.combat != nil {
+                    CombatStrategyPickerView(strategy: combatValue(\.strategy, fallback: CombatStrategyLibrary.automatic))
+                    TextField("队伍角色（按槽位以逗号分隔）", text: combatValue(\.teamNames, fallback: ""))
+                        .modifier(FluentFieldStyle())
+                    Toggle("自动检测战斗结束", isOn: combatValue(\.detectFinish, fallback: true))
+                    Toggle("战后扫描掉落物", isOn: combatValue(\.pickup, fallback: true))
+                    DisclosureGroup("高级战斗设置") {
+                        MapDispatchCombatSettings(values: Binding(
+                            get: { group.combat?.advanced ?? model.autoFightSettings.advanced },
+                            set: { group.combat?.advanced = $0 }
+                        ))
+                        .padding(.vertical, 8)
+                    }
+                }
                 ForEach($group.entries) { $entry in
                     HStack {
                         Toggle(isOn: $entry.enabled) {
@@ -62,6 +82,11 @@ struct MapDispatcherGroupEditor: View {
     }
 
     private var index: Int? { group.entries.firstIndex { $0.id == selected } }
+
+    private func combatValue<Value>(_ key: WritableKeyPath<MapDispatchGroup.Combat, Value>, fallback: Value) -> Binding<Value> {
+        Binding(get: { group.combat?[keyPath: key] ?? fallback },
+                set: { group.combat?[keyPath: key] = $0 })
+    }
 
     private func canMove(_ offset: Int) -> Bool {
         guard let index else { return false }

@@ -158,14 +158,12 @@ internal sealed class PickItemOcr(string directory) : IDisposable
         }
     }
 
-    /// <summary>关闭进程前释放两套会话，再释放 ONNX Runtime 环境。</summary>
+    /// <summary>等待两套模型完成预热，再释放各自的会话。</summary>
     public void Dispose()
     {
         var paddle = _model.GetAwaiter().GetResult();
         var yap = _yap.GetAwaiter().GetResult();
         paddle?.Dispose();
         yap?.Dispose();
-        if (paddle is not null || yap is not null)
-            OrtEnv.Instance().Dispose();
     }
 }

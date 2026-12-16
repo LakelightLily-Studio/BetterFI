@@ -8,8 +8,9 @@ struct MapTeleportInterface: Decodable, Sendable {
     let choose: MapScreenPoint?
     let waypoint: MapScreenPoint?
     let ground: MapScreenPoint?
+    let areaSelector: MapScreenPoint?
 
-    var isMapOpen: Bool { mapControl != nil || close != nil }
+    var isMapOpen: Bool { mapControl != nil }
 }
 
 /// 识别器返回的控件中心采用归一化窗口坐标。

@@ -24,6 +24,27 @@ actor MapRecognitionWorker {
         case skillCooldownTeam = 13
         case skillCooldownNumber = 14
         case prepareMiniMapMask = 15
+        case combatCondition = 16
+        case combatSkills = 17
+        case combatParty = 18
+        case combatTeam = 19
+        case combatWorld = 20
+        case combatDamage = 21
+        case comboProfiles = 22
+        case sandroneOverheat = 23
+        case combatElementalSkill = 24
+        case routeMotion = 25
+        case routeOre = 26
+        case routeLocationHint = 27
+        case trackRoute = 28
+        case playerMapMarkers = 29
+        case locateRouteCrop = 30
+        case relocateRouteCrop = 31
+        case trackRouteCrop = 32
+
+        var usesRouteCrop: Bool {
+            self == .locateRouteCrop || self == .relocateRouteCrop || self == .trackRouteCrop
+        }
     }
 
     private let scene: MapRouteScene
@@ -39,28 +60,42 @@ actor MapRecognitionWorker {
 
     /// 没有画面也可初始化小地图定位索引。
     func prepareMiniMapMask() async throws {
-        let _: Bool = try await request(Bool.self, command: .prepareMiniMapMask, image: nil)
+        let _: Bool = try await request(Bool.self, command: .prepareMiniMapMask, payload: Data())
+    }
+
+    func setRouteLocationHint(x: Double, y: Double) async throws {
+        let _: Bool = try await request(Bool.self, command: .routeLocationHint, payload: JSONEncoder().encode([x, y]))
     }
 
     /// 传输一张图片并解码一条结果。
     func recognize<Result: Decodable & Sendable>(_ type: Result.Type, command: Command, image: CGImage) async throws -> Result {
-        try await request(type, command: command, image: image)
+        try await request(type, command: command, payload: encode(image, command: command))
     }
 
-    private func request<Result: Decodable & Sendable>(_ type: Result.Type, command: Command, image: CGImage?) async throws -> Result {
+    func chooseCombatAction(_ state: ConditionalCombatStrategy.Evaluation) async throws -> Int? {
+        try await request(Int?.self, command: .combatCondition, payload: JSONEncoder().encode(state))
+    }
+
+    func comboProfiles(for party: [String]) async throws -> AutoComboPlanner.Profiles {
+        try await request(AutoComboPlanner.Profiles.self, command: .comboProfiles, payload: JSONEncoder().encode(party))
+    }
+
+    private func request<Result: Decodable & Sendable>(_ type: Result.Type, command: Command, payload: Data) async throws -> Result {
         do {
             try Task.checkCancellation()
             try start()
             guard let input, let output else { throw MapRouteError("地图识别进程未启动。") }
-            let encoded = try image.map { try encode($0, command: command) } ?? Data()
+            guard payload.count <= 16_000_000 else { throw MapRouteError("识别进程请求过大。") }
             var request = Data([command.rawValue])
-            var length = UInt32(encoded.count).littleEndian
+            var length = UInt32(payload.count).littleEndian
             withUnsafeBytes(of: &length) { request.append(contentsOf: $0) }
-            request.append(encoded)
+            request.append(payload)
 
             let timeout: Duration = switch command {
-            case .skillCooldownHUD, .skillCooldownTeam, .skillCooldownNumber: .seconds(3)
-            case .interface, .quickTeleport: .seconds(5)
+            case .combatTarget, .combatCondition, .combatSkills, .combatParty, .combatTeam, .combatDamage, .comboProfiles, .sandroneOverheat,
+                 .combatElementalSkill, .skillCooldownHUD, .skillCooldownTeam, .skillCooldownNumber: .seconds(3)
+            case .interface, .quickTeleport, .routeMotion, .routeLocationHint: .seconds(5)
+            case .combatWorld, .routeOre: .seconds(8)
             default: .seconds(45)
             }
             let deadline = ContinuousClock.now + timeout
@@ -84,7 +119,8 @@ actor MapRecognitionWorker {
                 else if count == 0 { throw MapRouteError("地图识别进程已退出。请检查地图资源和运行库。") }
                 else if errno != EAGAIN && errno != EINTR { throw MapRouteError("读取地图识别结果失败。") }
                 else { try await Task.sleep(for: .milliseconds(4)) }
-                guard response.count <= 4096 else { throw MapRouteError("地图识别结果格式异常。") }
+                let responseLimit = command == .comboProfiles ? 16_384 : 4096
+                guard response.count <= responseLimit else { throw MapRouteError("地图识别结果格式异常。") }
             }
             return try JSONDecoder().decode(type, from: response)
         } catch {
@@ -94,12 +130,25 @@ actor MapRecognitionWorker {
     }
 
     private func encode(_ image: CGImage, command: Command) throws -> Data {
-        let sample = switch command {
-        case .skillCooldownHUD, .skillCooldownTeam: try normalizedSkillFrame(image)
-        default: image
+        let sample: CGImage
+        if command.usesRouteCrop {
+            // 保留原窗口顶部和小地图的像素，由识别器用原始帧高判断标题栏。
+            let height = min(image.height, max(Int(ceil(Double(image.height) * 0.24)),
+                                               Int(ceil(Double(image.width) * 0.20))))
+            guard let cropped = image.cropping(to: CGRect(x: 0, y: 0, width: image.width, height: height)) else {
+                throw MapRouteError("无法裁剪路线小地图画面。")
+            }
+            sample = cropped
+        } else {
+            sample = switch command {
+            case .skillCooldownHUD, .skillCooldownTeam, .combatSkills, .combatParty, .combatTeam, .combatElementalSkill:
+                try normalizedSkillFrame(image)
+            default: image
+            }
         }
         let encoded = NSMutableData()
-        let lossless = command == .combatTarget || command == .fishingInterface || command == .skillCooldownNumber
+        let lossless = command.usesRouteCrop || command == .combatTarget || command == .combatDamage || command == .sandroneOverheat
+            || command == .fishingInterface || command == .skillCooldownNumber
         let format = lossless ? UTType.png : UTType.jpeg
         guard let destination = CGImageDestinationCreateWithData(encoded, format.identifier as CFString, 1, nil) else {
             throw MapRouteError("无法创建地图识别帧。")
@@ -109,13 +158,27 @@ actor MapRecognitionWorker {
         guard CGImageDestinationFinalize(destination), encoded.length <= 16_000_000 else {
             throw MapRouteError("无法编码地图识别帧。")
         }
-        return encoded as Data
+        guard command.usesRouteCrop else { return encoded as Data }
+        var height = UInt32(image.height).littleEndian
+        var payload = withUnsafeBytes(of: &height) { Data($0) }
+        payload.append(encoded as Data)
+        return payload
     }
 
     /// 识别与浮层共用的冷却截图尺寸，Retina 截图先限制在原版 HUD 模板的尺度。
     nonisolated static func skillFrameSize(_ image: CGImage) -> CGSize {
         let scale = min(1, 1920 / Double(image.width), 1200 / Double(image.height))
         return CGSize(width: (Double(image.width) * scale).rounded(), height: (Double(image.height) * scale).rounded())
+    }
+
+    /// 将原版出战角色战技数字区域映射回当前截图像素。
+    nonisolated static func skillNumberImage(_ image: CGImage) -> CGImage? {
+        let size = skillFrameSize(image)
+        let scale = min(size.width / 1920, 1)
+        let transform = CGAffineTransform(scaleX: Double(image.width) / size.width, y: Double(image.height) / size.height)
+        let rect = CGRect(x: size.width - 241 * scale, y: size.height - 97 * scale,
+                          width: 41 * scale, height: 18 * scale).applying(transform).integral
+        return image.cropping(to: rect)
     }
 
     private func normalizedSkillFrame(_ image: CGImage) throws -> CGImage {

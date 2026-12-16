@@ -207,14 +207,33 @@ extension XamlControl {
             return (presentation.raw(options[prefix + "Content"]), options[prefix + "Icon"], false,
                     session.action(path, page: page), nil)
         case "SoloTaskButton":
-            guard let mode = XamlElement.binding(options["State"]).flatMap(MusicAlbumTask.Mode.init(rawValue:)) else {
+            let model = session.model
+            let binding = XamlElement.binding(options["State"])
+            if binding == "SoloTaskStates[auto_combo_build]" {
+                if model.comboBuildRunning {
+                    return ("停止建树", "{ui:SymbolIcon Dismiss24}", false, { model.toggleAutoComboBuild() }, nil)
+                }
+                if let reason = model.soloTaskStartBlockReason {
+                    return ("启动建树", "{ui:SymbolIcon Play24}", false, nil, reason)
+                }
+                return ("启动建树", "{ui:SymbolIcon Play24}", false, { model.toggleAutoComboBuild() }, nil)
+            }
+            if binding == "SoloTaskStates[auto_fight]" {
+                if model.autoFightRunning {
+                    return ("停止", "{ui:SymbolIcon Dismiss24}", false, model.toggleAutoFight, nil)
+                }
+                if let reason = model.soloTaskStartBlockReason {
+                    return ("启动", "{ui:SymbolIcon Play24}", false, nil, reason)
+                }
+                return ("启动", "{ui:SymbolIcon Play24}", false, { model.toggleAutoFight() }, nil)
+            }
+            guard let mode = binding.flatMap(MusicAlbumTask.Mode.init(rawValue:)) else {
                 return ("启动", "{ui:SymbolIcon Play24}", false, nil, nil)
             }
-            let model = session.model
             if model.musicMode == mode {
                 return ("停止", "{ui:SymbolIcon Dismiss24}", false, { model.stopMusicGame(mode) }, nil)
             }
-            if let reason = model.musicStartBlockReason {
+            if let reason = model.soloTaskStartBlockReason {
                 return ("启动", "{ui:SymbolIcon Play24}", false, nil, reason)
             }
             return ("启动", "{ui:SymbolIcon Play24}", false, { model.startMusicGame(mode) }, nil)
@@ -254,29 +273,50 @@ extension XamlControl {
             }
             .toggleStyle(FluentToggleStyle(shape: style))
             .accessibilityLabel(label ?? "开关")
-            .disabled(mapped == nil || (binding == "Config.AutoPickConfig.Enabled" &&
-                                        session.model.isBusy && !session.model.isAutoPicking))
+            .disabled(mapped == nil || (binding == "Config.AutoPickConfig.Enabled" && session.model.isSoloTaskRunning))
             .help(binding.map(AutoStorySettings.deferredBindings.contains) == true ? "P1 待实现" : mapped == nil ? "未移植" : "")
         }
     }
 
     @ViewBuilder func field(_ options: [String: String]) -> some View {
-        let key = node.name == "NumberBox" ? "Value" : "Text"
+        let key = node.name == "NumberBox" ? "Value" : node.name == "PasswordBox" ? "Password" : "Text"
         let binding = XamlElement.binding(options[key])
+        let comboField = AutoComboSettings.Field(binding: binding)
         let input = session.textBinding(binding)
         let numeric = storyNumberField(binding)
         let teleportDelay = QuickTeleportSettings.Delay(binding: binding)
         let cooldownNumber = SkillCooldownSettings.NumberField(binding: binding)
         let cooldownColor = SkillCooldownSettings.ColorField(binding: binding)
         let eatInterval = AutoEatSettings.Interval(binding: binding)
+        let fightNumber = AutoFightConfiguration.Number(binding: binding)
         let canEdit = input != nil || numeric != nil || teleportDelay != nil
             || cooldownNumber != nil || cooldownColor != nil || eatInterval != nil || binding == "Config.TriggerInterval"
+            || fightNumber != nil || comboField != nil || binding == "Config.AutoFightConfig.Timeout"
         let value = input ?? .constant(presentation.raw(options[key]) ?? "")
         let placeholder = presentation.raw(options["PlaceholderText"]) ?? ""
         let multiline = options["AcceptsReturn"] == "True" || node.name == "RichTextBox"
 
         Group {
-            if binding == "Config.TriggerInterval" {
+            if comboField == .apiKey {
+                let settings = session.model.autoComboSettings
+                let field: AutoComboSettings.Field = .apiKey
+                VStack(alignment: .leading, spacing: 4) {
+                    SecureField("服务密钥", text: Binding(get: { settings[field] }, set: { settings[field] = $0 }))
+                        .modifier(FluentFieldStyle())
+                    if let issue = settings.secretIssue { Text(issue).foregroundStyle(.red) }
+                }
+            } else if comboField == .model {
+                AutoComboModelField(settings: session.model.autoComboSettings)
+            } else if binding == "Config.AutoFightConfig.Timeout" {
+                @Bindable var fight = session.model.autoFightSettings
+                TextField("自动战斗超时（秒）", value: $fight.timeout, format: .number.grouping(.never))
+                    .modifier(FluentFieldStyle())
+            } else if let fightNumber {
+                @Bindable var fight = session.model.autoFightSettings
+                TextField(fightNumber.details.title, value: $fight[fightNumber], format: .number.grouping(.never))
+                    .multilineTextAlignment(.center)
+                    .modifier(FluentFieldStyle())
+            } else if binding == "Config.TriggerInterval" {
                 let interval = Binding(get: { session.model.triggerInterval }, set: { session.model.setTriggerInterval($0) })
                 TextField("触发器间隔（毫秒）", value: interval, format: .number.grouping(.never))
                     .modifier(FluentFieldStyle())
@@ -342,6 +382,39 @@ extension XamlControl {
         let label = selection ?? (list.indices.contains(index) ? presentation.text(list[index]) : "")
         if page == "MusicPage" {
             musicCombo(options, list: list)
+        } else if selectedBinding == "GameControlScheme" {
+            let schemes = GameControlScheme.allCases
+            FluentComboBox(title: GameControlScheme.settingTitle, options: schemes.map(\.label),
+                           selection: session.model.gameControlScheme.label, style: buttonStyle(options)) { label in
+                if let scheme = schemes.first(where: { $0.label == label }) {
+                    session.model.setGameControlScheme(scheme)
+                }
+            }
+        } else if AutoComboSettings.Field(binding: selectedBinding) == .provider {
+            let settings = session.model.autoComboSettings
+            let field: AutoComboSettings.Field = .provider
+            let providers = AutoComboPlanner.Provider.allCases
+            FluentComboBox(title: "LLM 服务商", options: providers.map(\.title),
+                           selection: AutoComboPlanner.Provider(rawValue: settings[field])?.title ?? "",
+                           style: buttonStyle(options)) { name in
+                if let selected = providers.first(where: { $0.title == name }) { settings[field] = selected.rawValue }
+            }
+        } else if AutoFightConfiguration.Text(binding: selectedBinding) == .damageMode {
+            let settings = session.model.autoFightSettings
+            let field: AutoFightConfiguration.Text = .damageMode
+            let values = [("颜色识别", "Color"), ("OCR识别", "Ocr"), ("禁用", "Disabled")]
+            FluentComboBox(title: "伤害数字识别模式", options: values.map(\.0),
+                           selection: values.first { $0.1 == settings[field] }?.0 ?? "颜色识别",
+                           style: buttonStyle(options)) { name in
+                if let value = values.first(where: { $0.0 == name }) { settings[field] = value.1 }
+            }
+        } else if AutoFightConfiguration.Text(binding: selectedBinding) == .guardian {
+            let settings = session.model.autoFightSettings
+            let guardian: AutoFightConfiguration.Text = .guardian
+            FluentComboBox(title: "盾奶位角色", options: ["关闭", "1", "2", "3", "4"],
+                           selection: settings[guardian], placeholder: "关闭", style: buttonStyle(options)) {
+                settings[guardian] = $0 == "关闭" ? "" : $0
+            }
         } else if let key = AutoStorySettings.Key(binding: selectedBinding),
                   let menu = storyMenu(key) {
             FluentComboBox(title: menu.title, options: menu.values, selection: session.model.storySettings[key],
@@ -453,6 +526,13 @@ extension XamlControl {
     }
 
     @ViewBuilder func slider(_ options: [String: String]) -> some View {
+        if let key = AutoFightConfiguration.Number(binding: XamlElement.binding(options["Value"])) {
+            @Bindable var settings = session.model.autoFightSettings
+            Slider(value: $settings[key], in: key.details.range, step: key == .speed ? 1 : 0.05) {
+                Text(key.details.title)
+            }
+            .frame(minWidth: 104, idealWidth: 140, maxWidth: 240)
+        } else {
         let min = resources.number(options["Minimum"]) ?? 0
         let max = resources.number(options["Maximum"]) ?? 100
         let resolved = Double(presentation.raw(options["Value"]) ?? "") ?? Double(min)
@@ -464,6 +544,7 @@ extension XamlControl {
                    minHeight: isPlayback ? 26 : 21, maxHeight: isPlayback ? 26 : 21)
             .accessibilityLabel(isPlayback ? "播放进度" : "滑块")
             .help("未移植")
+        }
     }
 
     @ViewBuilder func progress(_ options: [String: String]) -> some View {

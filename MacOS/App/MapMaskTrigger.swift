@@ -26,6 +26,7 @@ final class MapMaskTrigger {
 
     private struct Frame {
         let image: CGImage
+        let native: Bool
         let surfaceContent: CGRect?
         let displayedAt: ContinuousClock.Instant
         let repeated: Bool
@@ -72,6 +73,8 @@ final class MapMaskTrigger {
     private var streamGeneration: UInt64?
     private var latestFrame: Frame?
     private var generation: UInt64 = 0
+    private var viewClient: FaritoneRouteTelemetry?
+    private var usingNativeView: Bool?
 
     init(model: MapMaskModel, overlay: MapMaskOverlay) {
         self.model = model
@@ -79,15 +82,15 @@ final class MapMaskTrigger {
     }
 
     func submit(_ image: CGImage, surfaceContent: CGRect?, at displayedAt: ContinuousClock.Instant, repeated: Bool,
-                streamGeneration: UInt64?, app: NSRunningApplication, windowID: CGWindowID, windowSize: CGSize,
+                streamGeneration: UInt64?, native: Bool, app: NSRunningApplication, windowID: CGWindowID, windowSize: CGSize,
                 isCurrent: @escaping @MainActor () -> Bool) {
-        if self.streamGeneration != streamGeneration {
+        if self.streamGeneration != streamGeneration || latestFrame?.native != native {
             reset(captureChanged: true)
             self.streamGeneration = streamGeneration
         }
         if !repeated { overlay.noteNewFrame() }
         let now = ContinuousClock.now
-        let frame = Frame(image: image, surfaceContent: surfaceContent, displayedAt: displayedAt, repeated: repeated,
+        let frame = Frame(image: image, native: native, surfaceContent: surfaceContent, displayedAt: displayedAt, repeated: repeated,
                           app: app, windowID: windowID, windowSize: windowSize, generation: generation, isCurrent: isCurrent)
         latestFrame = frame
         guard now - displayedAt < .milliseconds(650) else { return }
@@ -97,7 +100,9 @@ final class MapMaskTrigger {
             return
         }
         guard now >= nextSampleAt else { return }
-        if preparedMiniMap || !model.miniMapEnabled {
+        if native {
+            nextSampleAt = now + .milliseconds(75)
+        } else if preparedMiniMap || !model.miniMapEnabled {
             // 单帧丢失时维持跟踪频率，让下一帧在浮窗过期前有机会恢复定位。
             let tracking = lastMiniMapFixAt.map { now - $0 < .milliseconds(400) } ?? false
             let retrying = lastRecognition?.result.status == .terrainNotFound
@@ -113,6 +118,11 @@ final class MapMaskTrigger {
             reportMiniMap(.captureChanged, image: latestFrame.image)
         }
         generation &+= 1
+        if let viewClient {
+            self.viewClient = nil
+            Task { await viewClient.close() }
+        }
+        usingNativeView = nil
         pending = nil
         latestFrame = nil
         streamGeneration = nil
@@ -137,6 +147,10 @@ final class MapMaskTrigger {
             while !Task.isCancelled, let frame = pending {
                 pending = nil
                 do {
+                    if frame.native, try await renderNative(frame) {
+                        lastError = nil
+                        continue
+                    }
                     if model.miniMapEnabled, !preparedMiniMap {
                         // 预热时 submit 持续替换待处理帧。等索引就绪后，从最新画面开始识别。
                         try await worker.prepareMiniMapMask()
@@ -152,7 +166,10 @@ final class MapMaskTrigger {
                     guard !Task.isCancelled else { break }
                     preparedMiniMap = false
                     guard frame.generation == generation else { continue }
-                    if frame.isCurrent() { overlay.missedRecognition() }
+                    if frame.isCurrent() {
+                        if frame.native { overlay.hide() }
+                        else { overlay.missedRecognition() }
+                    }
                     if lastError != error.localizedDescription {
                         lastError = error.localizedDescription
                         logger.error("\(error.localizedDescription, privacy: .public)")
@@ -164,6 +181,38 @@ final class MapMaskTrigger {
             task = nil
             startIfNeeded()
         }
+    }
+
+    private func renderNative(_ frame: Frame) async throws -> Bool {
+        guard frame.generation == generation, frame.isCurrent() else { return true }
+        guard !model.points.isEmpty else { overlay.hide(); return true }
+        let client = viewClient ?? FaritoneRouteTelemetry()
+        viewClient = client
+        let view = try await client.mapView(expectedPID: frame.app.processIdentifier)
+        try Task.checkCancellation()
+        guard frame.generation == generation, frame.isCurrent() else { return true }
+        guard let window = PlayCoverGame.windowBounds(frame.windowID, processID: frame.app.processIdentifier),
+              window.size == frame.windowSize else { overlay.hide(); return true }
+        if usingNativeView != (view != nil) {
+            usingNativeView = view != nil
+            lastRecognition = nil
+            lastMiniMapFixAt = nil
+            overlay.hide()
+            if view == nil { logger.notice("Faritone 暂无地图几何或标定，使用原版识图。") }
+        }
+        guard let view else { return false }
+        switch view {
+        case .big(let bounds):
+            overlay.render(area: MapMaskProjection.fullArea, isMiniMap: false, app: frame.app, windowID: frame.windowID,
+                           windowBounds: window, isCurrent: frame.isCurrent, project: bounds.project)
+        case .mini(let mini) where model.miniMapEnabled:
+            overlay.render(area: mini.area.inContent(MapMaskProjection.fullArea), isMiniMap: true,
+                           app: frame.app, windowID: frame.windowID, windowBounds: window,
+                           isCurrent: frame.isCurrent, project: mini.project)
+        default:
+            overlay.hide()
+        }
+        return true
     }
 
     private func process(_ frame: Frame) async throws {

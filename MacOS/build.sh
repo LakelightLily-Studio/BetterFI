@@ -21,6 +21,7 @@ if [[ -z "$pick_assets_version" || -z "$map_assets_version" || -z "$model_assets
 fi
 contents="$staging/BetterFI.app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
+zsh "$project_dir/pathing-assets.sh" "$contents/Resources"
 
 # 直接打包 Windows 源文件，macOS 与同次构建的原版页面使用同一份 XAML。
 ui_source="$repo_dir/BetterGenshinImpact"
@@ -42,8 +43,18 @@ cp "$project_dir/Fluent/"{Dark,Light,MainNavigation}.xaml "$ui_resources/"
 # 应用内徽章和 Finder、Dock 使用的系统图标分别打包。
 logo="$project_dir/Branding/logo.png"
 sips -z 128 128 "$logo" --out "$ui_resources/Images/logo.png" >/dev/null
+# .icon 由 actool 编译成 Assets.car，运行时通过 CFBundleIconName 查找，无需单独打包 ICNS。
+icon="$project_dir/Branding/BetterFI.icon"
+icon_build="$staging/AppIcon"
+mkdir -p "$icon_build"
+if ! xcrun actool --compile "$icon_build" --platform macosx --minimum-deployment-target 14.0 \
+    --app-icon BetterFI --output-partial-info-plist "$icon_build/Info.plist" \
+    --errors --warnings "$icon" >"$icon_build/actool.plist" 2>&1; then
+    cat "$icon_build/actool.plist" >&2
+    exit 1
+fi
 # 签名要求包内图标没有 Finder 扩展属性或资源分支。
-cp -X "$project_dir/Branding/BetterFI.icns" "$contents/Resources/BetterFI.icns"
+cp -X "$icon_build/Assets.car" "$contents/Resources/Assets.car"
 
 "$dotnet_path" publish "$project_dir/Recognition/BetterFI.Mac.Recognition.csproj" \
     --configuration Release --runtime osx-arm64 --self-contained true --nologo \
@@ -59,7 +70,7 @@ mkdir -p "$contents/Resources/Teleport"
 cp "$repo_dir/BetterGenshinImpact/GameTask/QuickTeleport/Assets/1920x1080/"*.png "$contents/Resources/Teleport/"
 element_templates="$repo_dir/BetterGenshinImpact/GameTask/Common/Element/Assets/1920x1080"
 wood_templates="$repo_dir/BetterGenshinImpact/GameTask/AutoWood/Assets/1920x1080"
-cp "$element_templates/"{paimon_menu,page_close_white,btn_back_teyvat,wonderland_close,btn_black_confirm,party_btn_choose_view,party_btn_delete}.png "$contents/Resources/Teleport/"
+cp "$element_templates/"{paimon_menu,in_domain,page_close_white,btn_back_teyvat,wonderland_close,btn_black_confirm,party_btn_choose_view,party_btn_delete,key_space,key_x}.png "$contents/Resources/Teleport/"
 cp "$wood_templates/"{menu_bag,exit_welcome,confirm}.png "$contents/Resources/Teleport/"
 fish_templates="$repo_dir/BetterGenshinImpact/GameTask/AutoFishing/Assets/1920x1080"
 cp "$fish_templates/"{switch_bait,wait_bite,lift_rod,exit_fishing}.png "$contents/Resources/Teleport/"
@@ -69,6 +80,9 @@ fight_assets="$ui_source/GameTask/AutoFight/Assets"
 mkdir -p "$skill_assets"
 cp "$element_templates/"{paimon_menu,in_domain,index_1,index_2,index_3,index_4,current_avatar_threshold}.png "$skill_assets/"
 cp "$fight_assets/1920x1080/"{p,1p}.png "$fight_assets/combat_avatar.json" "$skill_assets/"
+cp "$fight_assets/1920x1080/"{experience_57,experience_58,experience_60}.png "$contents/Resources/Teleport/"
+cp "$fight_assets/1920x1080/confirm.png" "$contents/Resources/Teleport/fight_confirm.png"
+cp -R "$ui_source/User/AutoFight" "$contents/Resources/CombatStrategies"
 "$contents/Resources/Recognition/BetterFI.Mac.Recognition" --skill-cooldown-self-test "$skill_assets"
 cp "$repo_dir/BetterGenshinImpact/GameTask/AutoPick/Assets/1920x1080/icon_settings.png" "$contents/Resources/icon_settings.png"
 story_source="$ui_source/GameTask/AutoSkip/Assets"
@@ -95,6 +109,8 @@ for key in F E G; do
     "$contents/Resources/Recognition/BetterFI.Mac.Recognition" --self-test "$contents/Resources/$key.png"
 done
 "$contents/Resources/Recognition/BetterFI.Mac.Recognition" --map-self-test "$contents/Resources/Recognition/MapAssets"
+"$contents/Resources/Recognition/BetterFI.Mac.Recognition" --combat-self-test "$contents/Resources/Recognition/MapAssets" "$contents/Resources/Teleport"
+"$contents/Resources/Recognition/BetterFI.Mac.Recognition" --route-self-test "$contents/Resources/Recognition/MapAssets" "$contents/Resources/Teleport"
 "$contents/Resources/Recognition/BetterFI.Mac.Recognition" --quick-teleport-self-test "$contents/Resources/Recognition/MapAssets" "$contents/Resources/Teleport"
 "$contents/Resources/Recognition/BetterFI.Mac.Recognition" --map-mask-self-test "$contents/Resources/Recognition/MapAssets" "$contents/Resources/Teleport"
 for list in black white fuzzy_white; do

@@ -35,7 +35,16 @@ final class AutoEatTrigger {
     /// 两种图标共用道具键，复活优先且使用独立的两秒间隔。
     func process(_ image: CGImage, displayedAt: ContinuousClock.Instant, maxAge: Duration,
                  checkInterval: Duration, eatInterval: Duration, isCurrent: () -> Bool,
-                 press: () async throws -> Void) async throws {
+                 press: () async throws -> Bool) async throws {
+        try await processFood(image, displayedAt: displayedAt, maxAge: maxAge, checkInterval: checkInterval,
+                              eatInterval: eatInterval, canRecover: nil, canRevive: true, isCurrent: isCurrent) { _ in
+            try await press()
+        }
+    }
+
+    func processFood(_ image: CGImage, displayedAt: ContinuousClock.Instant, maxAge: Duration,
+                     checkInterval: Duration, eatInterval: Duration, canRecover: Bool?, canRevive: Bool,
+                     isCurrent: () -> Bool, press: (Bool) async throws -> Bool) async throws {
         try Task.checkCancellation()
         let now = ContinuousClock.now
         guard let templates, now - displayedAt <= maxAge,
@@ -43,14 +52,14 @@ final class AutoEatTrigger {
         previousCheck = now
 
         let scale = min(Double(image.width) / 1920, Double(image.height) / 1080)
-        let canRevive = lastResurrection.map { now - $0 >= .seconds(2) } ?? true
+        let reviveDue = canRevive && (lastResurrection.map { now - $0 >= .seconds(2) } ?? true)
         let canEat = lastEat.map { now - $0 >= eatInterval } ?? true
-        let revive = canRevive && Self.matches(templates.resurrection, in: image, scale: scale, roiSize: (18, 19))
-        let eat = !revive && canEat && Self.isLowHealth(image, scale: scale)
+        let revive = reviveDue && Self.matches(templates.resurrection, in: image, scale: scale, roiSize: (18, 19))
+        let eat = !revive && canEat && (canRecover ?? Self.isLowHealth(image, scale: scale))
             && Self.matches(templates.recovery, in: image, scale: scale, roiSize: (23, 23))
         guard revive || eat, isCurrent(), ContinuousClock.now - displayedAt <= maxAge else { return }
 
-        try await press()
+        guard try await press(revive) else { return }
         if revive { lastResurrection = .now }
         else { lastEat = .now }
     }

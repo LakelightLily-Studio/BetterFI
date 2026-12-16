@@ -17,11 +17,18 @@ final class MapFishingTask {
     func run() async throws {
         let initial = try await game.capture()
         if try await inspect(initial).exit == nil {
-            guard try await reader.find(["钓鱼", "Fishing"], in: initial,
-                                        region: CGRect(x: 0.48, y: 0.22, width: 0.5, height: 0.58)) != nil else {
-                throw MapRouteError("钓鱼点附近没有识别到交互提示。")
+            let names = ["钓鱼", "Fishing"]
+            let queued = try await game.withFaritone(["gathering.get_state", "gathering.execute"]) { client in
+                try await client.interactWithOption(named: Set(names)) { [game] in try game.checkRouteInput() }
             }
-            try await game.key(kVK_ANSI_F)
+            if queued != true {
+                let frame = if game.nativeAvatars { try await game.capture() } else { initial }
+                guard try await reader.find(names, in: frame,
+                                            region: CGRect(x: 0.48, y: 0.22, width: 0.5, height: 0.58)) != nil else {
+                    throw MapRouteError("钓鱼点附近没有识别到交互提示。")
+                }
+                try await game.key(kVK_ANSI_F)
+            }
             try await Task.sleep(for: .milliseconds(900))
         }
         var current = try await game.capture()

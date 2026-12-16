@@ -14,6 +14,7 @@ final class AutoStoryShortcuts {
         case quickTeleportHold
         case mapMask
         case skillCooldown
+        case autoFight
 
         var id: String { rawValue }
         var title: String {
@@ -24,6 +25,7 @@ final class AutoStoryShortcuts {
             case .quickTeleportHold: "手动触发快速传送（按住起效）"
             case .mapMask: "地图遮罩开关"
             case .skillCooldown: "冷却提示开关"
+            case .autoFight: "启动／停止自动战斗"
             }
         }
     }
@@ -176,8 +178,13 @@ final class AutoStoryShortcuts {
     }
 
     private func handle(_ shortcut: Shortcut) {
-        guard let model, model.gameWindowIsForeground,
-              let item = Item.allCases.first(where: { values[$0.rawValue]?.matches(shortcut) == true }) else { return }
+        guard let model, let item = Item.allCases.first(where: { values[$0.rawValue]?.matches(shortcut) == true }) else { return }
+        if item == .autoFight {
+            guard model.canUseAutoFightShortcut else { return }
+            model.toggleAutoFight()
+            return
+        }
+        guard model.gameWindowIsForeground else { return }
         let enabled: Bool
         switch item {
         case .story, .hangout:
@@ -187,7 +194,7 @@ final class AutoStoryShortcuts {
         case .quickTeleportToggle:
             enabled = !model.quickTeleportSettings.enabled
             model.setQuickTeleportEnabled(enabled)
-        case .quickTeleportHold:
+        case .quickTeleportHold, .autoFight:
             return
         case .mapMask:
             enabled = !model.mapMask.enabled

@@ -6,9 +6,10 @@ namespace BetterFI.Mac.Recognition;
 internal static class MiniMapOverlayBounds
 {
     /// <summary>识别随游戏一起捕获的 PlayCover 标题栏，返回游戏内容顶部的像素坐标。</summary>
-    public static int GameContentTop(Mat gray)
+    public static int GameContentTop(Mat gray, int? windowHeight = null)
     {
-        var scanHeight = gray.Height / 10;
+        var height = windowHeight ?? gray.Height;
+        var scanHeight = Math.Min(height / 10, gray.Height);
         if (gray.Width < 320 || scanHeight < 24)
             return 0;
 
@@ -27,10 +28,10 @@ internal static class MiniMapOverlayBounds
                 break;
         }
 
-        if (y < Math.Max(8, gray.Height / 65) || y + 2 >= scanHeight)
+        if (y < Math.Max(8, height / 65) || y + 2 >= scanHeight)
             return 0;
         // 取样到的均匀区域应刚好覆盖窗口标题栏，剩下的内容回到游戏的标准宽高比。
-        var aspect = gray.Width / (double)(gray.Height - y);
+        var aspect = gray.Width / (double)(height - y);
         if (Math.Min(Math.Abs(aspect / (16d / 10) - 1), Math.Abs(aspect / (16d / 9) - 1)) > 0.015)
             return 0;
         return HasTitleBackground(strip, y + 1, background) || HasTitleBackground(strip, y + 2, background) ? 0 : y;

@@ -4,13 +4,132 @@ import CoreMedia
 import ScreenCaptureKit
 import os
 
-/// 千音雅集单曲演奏：将游戏窗口的持续采样转换为前台六键输入。
 @MainActor
 enum AutoMusicGameTask {
     private static let keys = [kVK_ANSI_A, kVK_ANSI_S, kVK_ANSI_D, kVK_ANSI_J, kVK_ANSI_K, kVK_ANSI_L]
     private static let keyNames = ["A", "S", "D", "J", "K", "L"]
     private static let log = OSLog(subsystem: "io.bettergi.mac.prototype", category: "MusicGame")
     private static let logger = Logger(log)
+
+    static func runNative(in app: NSRunningApplication, album: FaritoneRouteTelemetry.AlbumRequest?,
+                          background: @MainActor () -> Bool,
+                          report: @MainActor (String) -> Void) async throws {
+        let session = FaritoneRouteTelemetry()
+        do {
+            logger.notice("千音雅集正在订阅 Faritone，原神 PID=\(app.processIdentifier)。")
+            try await session.startMusic(expectedPID: app.processIdentifier, album: album, background: background())
+            report(album == nil ? "Faritone 已连接。请开始单人六轨演奏。" : "Faritone 正在确认主题专辑和曲目…")
+            try await playNative(in: app, session: session, album: album != nil, background: background, report: report)
+        } catch {
+            if !(error is CancellationError) {
+                logger.notice("千音雅集 Faritone 停止：\(error.localizedDescription, privacy: .public)")
+            }
+            await session.close()
+            throw error
+        }
+        await session.close()
+    }
+
+    private static func playNative(in app: NSRunningApplication, session: FaritoneRouteTelemetry, album: Bool,
+                                   background: @MainActor () -> Bool,
+                                   report: @MainActor (String) -> Void) async throws {
+        var armed = false
+        var label = "千音雅集"
+        var lastMessage = ""
+        var lastPhase: FaritoneRouteTelemetry.MusicHits.Phase?
+        var start = ContinuousClock.now
+        var pausedAt: ContinuousClock.Instant?
+        while album || pausedAt != nil || ContinuousClock.now - start < .seconds(600) {
+            try Task.checkCancellation()
+            guard album || armed || pausedAt != nil || ContinuousClock.now - start < .seconds(90) else {
+                throw PlayCoverGame.failure("Faritone 未读到演奏中的千音雅集六轨谱面，请进入单人垂落模式后重试。")
+            }
+            let hits = try await session.nextMusic(background: background())
+            try Task.checkCancellation()
+            guard !app.isTerminated else { throw PlayCoverGame.failure("原神已退出，自动演奏已停止。") }
+            guard let hits else { continue }
+            if hits.phase == .paused && hits.binding == "foreground" {
+                if pausedAt == nil {
+                    pausedAt = .now
+                    report("千音雅集已暂停操作。请切回原神，或在启动页开启「后台运行」。")
+                }
+                continue
+            }
+            if let since = pausedAt {
+                start += ContinuousClock.now - since
+                pausedAt = nil
+                lastMessage = ""
+                report(armed ? "\(label) · 演奏中 · Faritone" : "千音雅集已恢复，等待演奏。")
+            }
+            if hits.phase != lastPhase {
+                lastPhase = hits.phase
+                logger.notice("千音雅集 Faritone 状态=\(hits.phase.rawValue, privacy: .public)。")
+            }
+            switch hits.phase {
+            case .album:
+                guard album, let level = hits.difficulty, let difficulty = MusicAlbumSettings.Difficulty.allCases.first(where: { $0.scoreIndex == level }),
+                      let index = hits.index, let total = hits.total, (0...100).contains(total), (0...total).contains(index) else {
+                    throw PlayCoverGame.failure("Faritone 专辑进度无效。")
+                }
+                armed = false
+                if index > 0, let title = hits.title, !title.isEmpty { label = "\(index)/\(total) · \(title) · \(difficulty.rawValue)" }
+                let stage = ["list": "确认专辑", "difficulty": "选择难度", "confirm": "核对难度", "play": "等待开曲",
+                             "result": "等待结算", "return": "返回专辑", "next": "切换曲目"][hits.binding ?? ""] ?? "准备中"
+                let message = "\(label) · \(stage) · 已演奏 \(hits.played ?? 0)，跳过 \(hits.skipped ?? 0)"
+                if message != lastMessage {
+                    report(message)
+                    logger.notice("\(message, privacy: .public)")
+                    lastMessage = message
+                }
+            case .waiting, .paused:
+                continue
+            case .finished:
+                if album {
+                    guard hits.binding == "done", let played = hits.played, let skipped = hits.skipped else {
+                        throw PlayCoverGame.failure("Faritone 未确认专辑已完成。")
+                    }
+                    report("千音雅集专辑结束，演奏 \(played) 首，跳过 \(skipped) 首。")
+                    return
+                }
+                if armed { report("千音雅集乐曲已结算。"); return }
+            case .ended:
+                throw PlayCoverGame.failure("千音雅集已退出演奏页面。")
+            case .unsupported:
+                switch hits.binding {
+                case "multiplayer":
+                    throw PlayCoverGame.failure("Faritone 仅支持单人演奏，请退出多人模式。")
+                case "track_count":
+                    throw PlayCoverGame.failure("当前谱面不是六轨，请选择 A S D J K L 六键谱面。")
+                case "multiple_contexts":
+                    throw PlayCoverGame.failure("Faritone 读到多个演奏页面，请返回选曲页后重试。")
+                case "note_timing":
+                    throw PlayCoverGame.failure("Faritone 读到空谱面或异常音符时间，已停止演奏。")
+                default:
+                    let detail = hits.binding.map { "（\($0)）" } ?? "，请检查插件版本"
+                    throw PlayCoverGame.failure("Faritone 无法验证原生谱面\(detail)。")
+                }
+            case .unavailable:
+                if let reason = hits.binding, let message = [
+                    "album_required": "请进入千音雅集的中文主题专辑，停在「前往演奏」页后重新启动。",
+                    "album_transition": "专辑页面未按预期切换，已停止以避免重复点击。",
+                    "album_changed": "专辑或曲目总数已改变，任务已停止。",
+                    "song_changed": "当前曲目与专辑进度不符，任务已停止。",
+                    "album_button": "原生按钮不可操作，已停止。",
+                    "result_mismatch": "结算页的曲目或难度不符，已停止。",
+                    "music_input": "原生按键提交失败，演奏已停止。"
+                ][reason] { throw PlayCoverGame.failure("\(label)：\(message)") }
+                let detail = hits.binding.map { "（\($0)）" } ?? ""
+                throw PlayCoverGame.failure("Faritone 的千音雅集原生读数暂不可用\(detail)。")
+            case .playing:
+                if !armed {
+                    armed = true
+                    report("\(label) · 演奏中 · Faritone")
+                    logger.notice("千音雅集已由 Faritone 在游戏进程内演奏。")
+                }
+            }
+        }
+        throw PlayCoverGame.failure("等待千音雅集结算超时。")
+    }
 
     /// 并行识别结算界面，使演奏循环独立于低频界面检测。
     static func run(in app: NSRunningApplication, window: PlayCoverGame.WindowSource, marker: MusicPlayMarker,
@@ -69,12 +188,11 @@ enum AutoMusicGameTask {
         }
     }
 
-    /// 对每个实际按下的键保留对应释放事件，保证取消、失焦和异常路径都能清理。
-    private static func play(in app: NSRunningApplication, output: MusicFrameOutput, reportArmed: () -> Void) async throws {
+    private static func makeKeyEvents() throws -> [(down: CGEvent, up: CGEvent)] {
         guard let source = CGEventSource(stateID: .combinedSessionState) else {
             throw PlayCoverGame.failure("系统无法创建演奏键盘事件。")
         }
-        let events = try keys.map { code -> (down: CGEvent, up: CGEvent) in
+        return try keys.map { code -> (down: CGEvent, up: CGEvent) in
             let key = CGKeyCode(code)
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
                   let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else {
@@ -86,6 +204,11 @@ enum AutoMusicGameTask {
             up.setIntegerValueField(.eventSourceUserData, value: PlayCoverGame.syntheticInputTag)
             return (down, up)
         }
+    }
+
+    /// 对每个实际按下的键保留对应释放事件，保证取消、失焦和异常路径都能清理。
+    private static func play(in app: NSRunningApplication, output: MusicFrameOutput, reportArmed: () -> Void) async throws {
+        let events = try makeKeyEvents()
         let started = ContinuousClock.now
         var detector = MusicNoteDetector()
         var held = [Bool](repeating: false, count: keys.count)
@@ -169,12 +292,10 @@ enum AutoMusicGameTask {
             for transition in transitions {
                 switch transition {
                 case let .press(index):
-                    let event = events[index].down
-                    event.timestamp = DispatchTime.now().uptimeNanoseconds
-                    event.post(tap: .cghidEventTap)
+                    let route = press(events[index].down, in: app)
                     held[index] = true
                     postedKeys += 1
-                    actual?.append("\(keyNames[index])↓(HID)")
+                    actual?.append("\(keyNames[index])↓(\(route))")
                 case let .release(index):
                     let route = release(events[index].up, in: app)
                     held[index] = false
@@ -238,6 +359,18 @@ enum AutoMusicGameTask {
     private static func milliseconds(_ duration: Duration) -> Double {
         let parts = duration.components
         return Double(parts.seconds) * 1000 + Double(parts.attoseconds) / 1e15
+    }
+
+    private static func press(_ event: CGEvent, in app: NSRunningApplication) -> String {
+        event.timestamp = DispatchTime.now().uptimeNanoseconds
+        if PlayCoverGame.isForeground(app) {
+            event.post(tap: .cghidEventTap)
+            return "HID"
+        } else if !app.isTerminated {
+            event.postToPid(app.processIdentifier)
+            return "PID"
+        }
+        return "游戏已退出，未发出"
     }
 
     /// 返回实际选择的投递路径。Quartz 发出事件后没有游戏接收回执。

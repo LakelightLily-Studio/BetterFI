@@ -178,6 +178,12 @@ struct XamlControl: View {
         case "ToggleSwitch", "CheckBox", "RadioButton": toggle(options)
         case "TextBox", "PasswordBox", "NumberBox", "RichTextBox", "AutoSuggestBox": field(options)
         case "ComboBox", "MultiSelectComboBox", "CascadeSelector", "ComboBoxWithPopup": combo(options)
+        case "CombatStrategyPicker" where XamlElement.binding(options["Strategy"]) == "Config.AutoFightConfig.StrategyName":
+            @Bindable var settings = session.model.autoFightSettings
+            CombatStrategyPickerView(strategy: $settings.strategy)
+        case "ItemsControl" where XamlElement.binding(options["ItemsSource"]) == "Config.AutoComboBuildConfig.AvatarDescriptionOverrides":
+            AutoComboDescriptionEditor(settings: session.model.autoComboSettings)
+        case "AutoComboTreePreview": AutoComboTreePreview(plan: session.model.comboPlan)
         case "TabControl": tabs(options)
         case "PickFrameRateControl": PickFrameRateControl(model: session.model, theme: theme)
         case "Slider": slider(options)

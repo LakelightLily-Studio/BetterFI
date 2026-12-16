@@ -8,25 +8,14 @@ struct WindowsDialogView: View {
 
     var body: some View {
         switch dialog {
-        case .routes:
-            chrome("开发者工具") {
-                MapTrackingView(model: session.model)
-                    .frame(width: 840, height: 600)
-            }
-        case .routeSettings:
-            @Bindable var maps = session.model.maps
-            chrome("设置") {
-                MapRouteSettingsView(options: $maps.options) {
-                    do { try maps.saveOptions() } catch { session.model.showMapError(error) }
-                }
-            }
         case .scripts:
             chrome("打开脚本目录") {
                 MapScriptView(model: session.model).frame(width: 680, height: 280)
             }
         case .dispatcher:
             chrome("配置组") {
-                MapDispatcherView(model: session.model).frame(width: 840, height: 520)
+                MapDispatcherView(model: session.model, initialGroupID: session.selectedGroup?.id)
+                    .frame(width: 840, height: 520)
             }
         }
     }

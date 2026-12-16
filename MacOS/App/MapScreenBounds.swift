@@ -11,4 +11,8 @@ struct MapScreenBounds: Decodable, Sendable {
         guard left.isFinite, right.isFinite, top.isFinite, bottom.isFinite, left > right, top > bottom else { return nil }
         return CGPoint(x: (left - x) / (left - right), y: (top - y) / (top - bottom))
     }
+
+    func position(at point: CGPoint) -> CGPoint {
+        CGPoint(x: left - (left - right) * point.x, y: top - (top - bottom) * point.y)
+    }
 }

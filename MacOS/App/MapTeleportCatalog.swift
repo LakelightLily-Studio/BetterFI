@@ -9,6 +9,8 @@ struct MapTeleportCatalog: Decodable {
     }
 
     struct Destination: Decodable, Sendable {
+        /// 游戏地图标记 ID。老目录仅有坐标时仍可供原版识图使用。
+        var id: UInt32? = nil
         let name: String
         let country: String
         let type: String
@@ -17,6 +19,18 @@ struct MapTeleportCatalog: Decodable {
 
         var x: Double { position[2] }
         var y: Double { position[0] }
+
+        var landing: (x: Double, y: Double, altitude: Double)? {
+            guard type == "Goddess" || type == "TeleportWaypoint", let tranPosition,
+                  tranPosition.count == 3, tranPosition.allSatisfy(\.isFinite),
+                  tranPosition[2] != 0 || tranPosition[0] != 0 else { return nil }
+            return (tranPosition[2], tranPosition[0], tranPosition[1])
+        }
+
+        func matchesLanding(_ player: MapPlayerPosition, altitude: Double?) -> Bool {
+            guard let landing, let altitude else { return false }
+            return hypot(player.x - landing.x, player.y - landing.y) <= 2 && abs(altitude - landing.altitude) <= 2
+        }
     }
 
     let data: [Scene]

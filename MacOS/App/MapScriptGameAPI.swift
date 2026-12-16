@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 /// 提供路线脚本直接依赖的原版 genshin 地图、传送和队伍接口。
 @MainActor
@@ -12,13 +13,31 @@ final class MapScriptGameAPI {
         var name: String?
         var hour: Int?
         var minute: Int?
+        var fight: MapScriptCombatParameters?
+        var script: String?
+        var avatarName: String?
     }
 
     private let game: MapGameSession
+    private let controlScheme: GameControlScheme
     private var worker: MapRecognitionWorker?
     private var settings: (MapRouteScene, String)?
+    private let fightReference: String
+    private let fightOptions: AutoFightTask.Options
+    private let combo: AutoComboPlan?
+    private let status: (String) -> Void
+    private let pick: (CGImage) async throws -> Bool
 
-    init(game: MapGameSession) { self.game = game }
+    init(game: MapGameSession, controlScheme: GameControlScheme, fightReference: String, fightOptions: AutoFightTask.Options, combo: AutoComboPlan?,
+         status: @escaping (String) -> Void, pick: @escaping (CGImage) async throws -> Bool) {
+        self.game = game
+        self.controlScheme = controlScheme
+        self.fightReference = fightReference
+        self.fightOptions = fightOptions
+        self.combo = combo
+        self.status = status
+        self.pick = pick
+    }
 
     func close() async {
         await worker?.close()
@@ -27,21 +46,73 @@ final class MapScriptGameAPI {
     }
 
     func execute(_ command: String, json: String) async throws -> String? {
-        let arguments = try JSONDecoder().decode(Arguments.self, from: Data(json.utf8))
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .custom { keys in
+            let key = keys.last?.stringValue ?? ""
+            let normalized = key.first.map { $0.lowercased() + key.dropFirst() } ?? ""
+            return MapScriptCombatParameters.Key(stringValue: normalized)
+        }
+        let arguments = try decoder.decode(Arguments.self, from: Data(json.utf8))
         guard let scene = MapRouteScene(rawValue: arguments.scene ?? "Teyvat") else {
             throw MapRouteError("无效的脚本地图名称。")
         }
         let method = arguments.method ?? "TemplateMatch"
         guard ["TemplateMatch", "SIFT"].contains(method) else { throw MapRouteError("无效的脚本地图匹配方法。") }
+        if controlScheme == .faritone, command == "game.bigMap" {
+            guard scene == .teyvat else { return "null" }
+            let client = FaritoneRouteTelemetry()
+            let view = try await client.mapView(expectedPID: game.processIdentifier)
+            await client.close()
+            try Task.checkCancellation()
+            guard case .big(let bounds) = view else { return "null" }
+            return try coordinates(((bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2))
+        }
+        if controlScheme == .faritone, command == "game.position" || command == "game.heading" {
+            let position = try await FaritoneRouteTelemetry().readPosition(expectedPID: game.processIdentifier, scene: scene)
+            return command == "game.heading" ? String(position.heading) : try coordinates((position.x, position.y))
+        }
         let worker = await recognizer(scene, method: method)
         switch command {
+        case "game.autoFight":
+            let reference = arguments.fight?.reference ?? fightReference
+            if arguments.fight?.reference != nil && (reference.hasPrefix("/") || reference.contains(":\\")
+                || reference.contains(":/") && !reference.hasPrefix("auto:") && !reference.hasPrefix("keymouse:")) {
+                throw MapRouteError("脚本传入的战斗策略必须引用本机策略库。")
+            }
+            let options = arguments.fight?.applying(to: fightOptions) ?? fightOptions
+            let task = AutoFightTask(game: game, worker: worker, status: status, pick: pick)
+            do {
+                try await task.run(CombatStrategyLibrary.candidates(for: reference, combo: combo),
+                                   autoMatch: CombatStrategyLibrary.isAutomatic(reference), options: options)
+            } catch {
+                try await task.recoverWithoutWaypoint(from: error, scene: scene)
+                throw MapRouteError("已前往七天神像恢复，请从战斗前重新运行。")
+            }
+            return nil
+        case "game.combatScript":
+            guard let script = arguments.script else { throw MapRouteError("策略字符串不能为空。") }
+            let target = try MapCombatCommands.parseTarget(arguments.avatarName ?? "")
+            let task = AutoFightTask(game: game, worker: worker, status: status)
+            try await task.runOnce(MapCombatCommands.parse(script, defaultTarget: target), teamOverride: fightOptions.teamOverride)
+            return nil
         case "game.tp":
             guard let x = arguments.x, let y = arguments.y, x.isFinite, y.isFinite else {
                 throw MapRouteError("传送必须提供有效的 X 和 Y 坐标。")
             }
             var point = MapRoutePoint(x: x, y: y, type: "teleport")
             if arguments.force == true { point.action = "force_tp" }
-            _ = try await MapRouteTeleporter(game: game, worker: worker, scene: scene).teleport(to: point)
+            let client = controlScheme == .faritone ? FaritoneRouteTelemetry() : nil
+            if let client {
+                guard scene == .teyvat else { throw MapRouteError("Faritone 当前仅支持提瓦特地图。") }
+                try await client.start(expectedPID: game.processIdentifier)
+            }
+            do {
+                _ = try await MapRouteTeleporter(game: game, worker: worker, scene: scene, telemetry: client).teleport(to: point)
+            } catch {
+                await client?.close()
+                throw error
+            }
+            await client?.close()
             return nil
         case "game.position":
             let image = try await game.capture()

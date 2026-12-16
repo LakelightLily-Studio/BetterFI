@@ -130,18 +130,86 @@ enum WindowsViews {
         if path == "View/Pages/HomePage" {
             adaptHomeCaptureSettings(in: document)
             adaptHomeStartSettings(in: document)
+            appendBackgroundSetting(to: document)
+        } else if path == "View/Pages/CommonSettingsPage" {
+            adaptCommonSettings(in: document)
         } else if path == "View/Pages/ScriptControlPage" {
             adaptScriptControlSidebar(in: document)
         } else if path == "View/Pages/TriggerSettingsPage" {
             adaptTriggerSettings(in: document)
         } else if path == "View/Pages/TaskSettingsPage" {
             adaptMusicGameSettings(in: document)
+            adaptAutoComboSettings(in: document)
         } else if path.hasPrefix("View/Windows/AutoPick") && path.hasSuffix("ConfigWindow") {
             adaptPickRuleWindow(in: document)
         }
         applyProductName(to: document)
         documents[path] = document
         return document
+    }
+
+    private static func appendBackgroundSetting(to document: XamlElement) {
+        guard let home = document.first(where: { $0["x:Name"] == "HomeContent" }) else { return }
+        let card = XamlElement(id: -530, name: "ui:CardControl", attributes: [
+            "Margin": "0,0,0,12", "Icon": "{ui:SymbolIcon DesktopPulse24}"
+        ])
+        let header = XamlElement(id: -531, name: "ui:CardControl.Header", attributes: [:])
+        let labels = XamlElement(id: -532, name: "StackPanel", attributes: [:])
+        labels.children = [
+            XamlElement(id: -533, name: "ui:TextBlock", attributes: ["Text": "后台运行", "FontTypography": "Body"]),
+            XamlElement(id: -534, name: "ui:TextBlock", attributes: [
+                "Text": "使用 Faritone 时，切换到其他应用后仍可演奏千音雅集、推进剧情和邀约。",
+                "Foreground": "{ui:ThemeResource TextFillColorTertiaryBrush}", "TextWrapping": "Wrap"
+            ])
+        ]
+        header.children = [labels]
+        card.children = [header, XamlElement(id: -535, name: "ui:ToggleSwitch", attributes: [
+            "Margin": "12,0,36,0", "VerticalAlignment": "Center", "IsChecked": "{Binding BackgroundRunningEnabled, Mode=TwoWay}"
+        ])]
+        home.children.append(card)
+    }
+
+    private static func adaptCommonSettings(in document: XamlElement) {
+        if let description = document.first(where: {
+            XamlElement.display($0["Text"]) == "在游戏窗口上方显示日志、状态、识别结果等信息。需要重启生效。"
+        }) {
+            description.attributes["Text"] = "在原神窗口左下角显示运行日志，开关即时生效。"
+        }
+        let section = "通用功能设置"
+        guard let container = document.first(where: { node in
+            node.content.contains { XamlElement.display($0["Text"]) == section }
+        }), let heading = container.children.firstIndex(where: { XamlElement.display($0["Text"]) == section }) else { return }
+
+        let card = XamlElement(id: -520, name: "ui:CardControl", attributes: [
+            "Margin": "0,0,0,12", "Icon": "{ui:SymbolIcon KeyboardMouse16}"
+        ])
+        let header = XamlElement(id: -521, name: "ui:CardControl.Header", attributes: [:])
+        let row = XamlElement(id: -522, name: "Grid", attributes: ["ColumnDefinitions": "*,Auto"])
+        row.children = [
+            XamlElement(id: -523, name: "ui:TextBlock", attributes: [
+                "Text": GameControlScheme.settingTitle, "VerticalAlignment": "Center", "TextWrapping": "Wrap"
+            ]),
+            XamlElement(id: -524, name: "ComboBox", attributes: [
+                "Grid.Column": "1", "Width": "242", "Margin": "12,0,36,0",
+                "SelectedValue": "{Binding GameControlScheme, Mode=TwoWay}"
+            ])
+        ]
+        header.children = [row]
+        card.children = [header]
+        container.children.insert(card, at: heading + 1)
+    }
+
+    private static func adaptAutoComboSettings(in document: XamlElement) {
+        guard let stack = document.first(where: { node in
+            node.name == "StackPanel" && node.content.contains { XamlElement.binding($0["ItemsSource"])
+                == "Config.AutoComboBuildConfig.AvatarDescriptionOverrides" }
+        }) else { return }
+        if let grid = stack.first(where: { node in
+            node.name == "Grid" && node.content.contains { XamlElement.binding($0["Command"]) == "AddAvatarDescriptionOverrideCommand" }
+        }) {
+            grid.children.removeAll { XamlElement.binding($0["Command"]) == "AddAvatarDescriptionOverrideCommand" }
+        }
+        stack.children.append(XamlElement(id: -412, name: "AutoComboTreePreview", attributes: ["Margin": "16,0,16,12"]))
     }
 
     /// 界面资源仍来自上游 XAML，只替换 macOS 展示给用户的品牌文本。
@@ -327,6 +395,14 @@ enum WindowsViews {
 
     /// 移除未提供的触发入口，适配地图遮罩、传送和拾取的设置。
     private static func adaptTriggerSettings(in document: XamlElement) {
+        if let story = document.first(where: { node in
+            node.name == "StackPanel" && node.children.first?.content.contains(where: {
+                XamlElement.binding($0["IsChecked"]) == "Config.AutoSkipConfig.RunBackgroundEnabled"
+            }) == true
+        }) {
+            story.children.removeFirst()
+            if story.children.first?.name == "Separator" { story.children.removeFirst() }
+        }
         if let container = document.first(where: { $0.children.contains(where: { $0.name == "QuestVoiceCard" }) }) {
             container.children.removeAll { $0.name == "QuestVoiceCard" }
         }
@@ -349,11 +425,17 @@ enum WindowsViews {
         }), let whitelistIndex = modeStack.children.firstIndex(where: {
             $0["Visibility"]?.contains("IsWhitelistAutoPickMode") == true
         }) {
-            // 名单规则之后插入 macOS 的连续取帧设置，黑名单模式下也保持可见。
+            let visualSettings = "{Binding ShowVisualPickSettings, Converter={StaticResource BooleanToVisibilityConverter}}"
+            let visualBindings: Set<String> = ["Config.AutoPickConfig.OcrEngine", "Config.AutoPickConfig.PickKey"]
+            for row in modeStack.children where row.name == "Grid" {
+                if row.content.compactMap({ XamlElement.binding($0["SelectedItem"]) }).contains(where: visualBindings.contains) {
+                    row.attributes["Visibility"] = visualSettings
+                }
+            }
             modeStack.children.insert(XamlElement(
                 id: -103,
                 name: "macOS:PickFrameRateControl",
-                attributes: ["Margin": "16"]
+                attributes: ["Margin": "16", "Visibility": visualSettings]
             ), at: whitelistIndex + 1)
         }
         let fishingBinding = "Config.AutoFishingConfig.Enabled"
@@ -366,6 +448,9 @@ enum WindowsViews {
             container.children.removeAll(where: isHalfAutoFishing)
         }
         updateDescendants(in: document) { element in
+            if XamlElement.display(element["Text"]) == "根据选择的名单模式，自动按下 F 拾取/交互" {
+                return element.updating(["Text": "{Binding AutoPickDescription}"])
+            }
             if XamlElement.binding(element["IsChecked"]) == "Config.MapMaskConfig.MiniMapMaskEnabled" {
                 return element.updating(["IsEnabled": "{Binding \(maskEnabled)}"])
             }

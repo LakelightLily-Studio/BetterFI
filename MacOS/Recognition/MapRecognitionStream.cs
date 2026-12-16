@@ -1,8 +1,10 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using BetterGenshinImpact.Core.Recognition.OpenCv.TemplateMatch;
+using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.Common.Map.MiniMap;
 using OpenCvSharp;
 
@@ -16,6 +18,12 @@ internal sealed class MapRecognitionStream : IDisposable
     private readonly string _scene;
     private readonly string _fishModelPath;
     private MapFishingVision? _fish;
+    /// <summary>从同一资源包载入的掉落物和敌人识别模型。</summary>
+    private readonly string _combatWorldPath;
+    /// <summary>只在开启战后扫描或需要世界识别时初始化。</summary>
+    private CombatWorldVision? _combatWorld;
+    /// <summary>仅在莉奈娅挖矿首次扫描矿石时初始化。</summary>
+    private CombatWorldVision? _routeOre;
     private readonly string _method;
     private readonly Point2d _origin;
     private readonly double _miniScale;
@@ -34,7 +42,13 @@ internal sealed class MapRecognitionStream : IDisposable
     private MapTemplateMatcher? _templateMatcher;
     /// <summary>队伍和战技识别只在冷却提示进程首次收到对应命令时初始化。</summary>
     private SkillCooldownVision? _skillCooldown;
+    /// <summary>自动连招使用的出战角色战技分类器。</summary>
+    private CombatElementalSkillVision? _elementalSkillVision;
+    /// <summary>场上角色使用的爆发图标分类器。</summary>
+    private CombatBurstVision? _burstVision;
     private Point2f? _lastPosition;
+    /// <summary>模板漏识后，保留已由特征确认的位置，下一帧先搜索附近。</summary>
+    private bool _preferRouteFeatureFallback;
     /// <summary>最近一次可信的遮罩位置和投影，仅用于同一画面范围内的地形跟踪。</summary>
     private MiniMapPose? _lastMiniMapPose;
     /// <summary>仅保留最近一次 SIFT 定位的实机画面，短时匹配时不累积漂移。</summary>
@@ -48,6 +62,7 @@ internal sealed class MapRecognitionStream : IDisposable
         _method = method;
         _root = Path.Combine(root, scene);
         _fishModelPath = Path.Combine(root, "..", "MapModels", "bgi_fish.onnx");
+        _combatWorldPath = Path.Combine(root, "..", "MapModels", "bgi_world.onnx");
         _uiDirectory = uiDirectory;
         (_origin, _miniScale) = scene switch
         {
@@ -68,6 +83,7 @@ internal sealed class MapRecognitionStream : IDisposable
         using var input = Console.OpenStandardInput();
         var header = new byte[4];
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var combatConditions = new CombatConditionSession();
         while (input.ReadByte() is var command && command >= 0)
         {
             input.ReadExactly(header);
@@ -83,7 +99,31 @@ internal sealed class MapRecognitionStream : IDisposable
                 throw new ArgumentException("地图识别帧大小超出范围。");
             var bytes = new byte[length];
             input.ReadExactly(bytes);
-            using var image = Cv2.ImDecode(bytes, ImreadModes.Color);
+            if (command == 16)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(combatConditions.Choose(bytes)));
+                Console.Out.Flush();
+                continue;
+            }
+            if (command == 22)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(CombatComboCatalog.Read(bytes),
+                    new JsonSerializerOptions(options) { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+                Console.Out.Flush();
+                continue;
+            }
+            if (command == 27)
+            {
+                worker.SetRouteLocationHint(bytes);
+                Console.WriteLine("true");
+                Console.Out.Flush();
+                continue;
+            }
+            var routeCrop = command is 30 or 31 or 32;
+            if (routeCrop && bytes.Length <= 4)
+                throw new ArgumentException("路线小地图缺少原始帧高或图像。");
+            var windowHeight = routeCrop ? BinaryPrimitives.ReadInt32LittleEndian(bytes) : 0;
+            using var image = Cv2.ImDecode(routeCrop ? bytes[4..] : bytes, ImreadModes.Color);
             if (image.Empty())
                 throw new ArgumentException("无法解码地图识别帧。");
             var result = command switch
@@ -93,7 +133,7 @@ internal sealed class MapRecognitionStream : IDisposable
                 2 => worker.FindUi(image),
                 3 => worker.Locate(image, reset: true),
                 4 => worker.FindActionUi(image),
-                5 => worker.FindCombatTarget(image),
+                5 => worker.InspectCombat(image),
                 6 => worker.FindFishingUi(image),
                 7 => worker.FindFish(image),
                 8 => worker.ReadHeading(image),
@@ -103,6 +143,19 @@ internal sealed class MapRecognitionStream : IDisposable
                 12 => worker.SkillCooldown.Inspect(image, identifyTeam: false),
                 13 => worker.SkillCooldown.Inspect(image, identifyTeam: true),
                 14 => worker.SkillCooldown.ReadNumber(image),
+                17 => worker.InspectCombatSkills(image),
+                18 => worker.SkillCooldown.Inspect(image, identifyTeam: false, allowPartialParty: true),
+                19 => worker.SkillCooldown.Inspect(image, identifyTeam: true, allowPartialParty: true),
+                20 => worker.FindCombatWorld(image),
+                21 => FindCombatDamage(image),
+                23 => InspectSandroneOverheat(image),
+                24 => worker.InspectCombatElementalSkill(image),
+                25 => worker.InspectRouteMotion(image),
+                26 => worker.FindRouteOre(image),
+                28 => worker.Locate(image, reset: false, localOnly: true),
+                29 => worker.FindPlayerMapMarkers(image),
+                30 or 31 or 32 when windowHeight >= image.Height && windowHeight <= 16_384 =>
+                    worker.Locate(image, reset: command == 31, localOnly: command == 32, windowHeight: windowHeight),
                 _ => throw new ArgumentException("未知地图识别命令。")
             };
             Console.WriteLine(JsonSerializer.Serialize(result, options));
@@ -111,37 +164,122 @@ internal sealed class MapRecognitionStream : IDisposable
         return 0;
     }
 
+    /// <summary>由路径起点、前一可信位置或大地图中心提供小地图搜索初值。</summary>
+    private void SetRouteLocationHint(byte[] bytes)
+    {
+        var point = JsonSerializer.Deserialize<float[]>(bytes);
+        if (point is not [var x, var y] || !float.IsFinite(x) || !float.IsFinite(y))
+            throw new ArgumentException("路线定位初值无效。");
+        if (_lastPosition is { } last && double.Hypot(last.X - x, last.Y - y) > 100)
+            _preferRouteFeatureFallback = false;
+        _lastPosition = new Point2f(x, y);
+    }
+
+    /// <summary>复用世界检测模型的坐标解码，识别原版矿石模型的单个类别。</summary>
+    private CombatWorldVision.Detection[] FindRouteOre(Mat frame)
+    {
+        _routeOre ??= new CombatWorldVision(Path.Combine(_root, "..", "..", "MapModels", "bgi_mine.onnx"), oreOnly: true);
+        return _routeOre.Detect(frame);
+    }
+
+    /// <summary>让显示比例改变时的屏幕中心与原版红温特征参考坐标对齐。</summary>
+    private static bool InspectSandroneOverheat(Mat frame)
+    {
+        var scale = Math.Min(frame.Width / 1920d, frame.Height / 1080d);
+        var width = (int)Math.Round(1920 * scale);
+        var height = (int)Math.Round(1080 * scale);
+        if (width < 320 || height < 180)
+            return false;
+        var rectangle = new Rect((frame.Width - width) / 2, (frame.Height - height) / 2, width, height);
+        using var crop = new Mat(frame, rectangle);
+        using var normalized = new Mat();
+        var reference = crop;
+        if (width != 1920 || height != 1080)
+        {
+            Cv2.Resize(crop, normalized, new Size(1920, 1080), interpolation: InterpolationFlags.Linear);
+            reference = normalized;
+        }
+        // 无纹理的暗场会与训练用的环形色相接近，先确认准星特征区有可见结构。
+        using var aim = new Mat(reference, new Rect(1088, 510, 24, 68));
+        Cv2.MeanStdDev(aim, out _, out var deviation);
+        return Math.Max(deviation.Val0, Math.Max(deviation.Val1, deviation.Val2)) >= 2
+            && SandroneOverheat.IsDetected(reference);
+    }
+
     /// <summary>复用图像请求管道，不加载地图特征。</summary>
     private SkillCooldownVision SkillCooldown => _skillCooldown ??= new SkillCooldownVision(
         Path.Combine(_uiDirectory, "..", "SkillCooldown"), AppContext.BaseDirectory);
 
+    /// <summary>先确认出战角色，再读取图标，避免把菜单或其他队伍槽位误当成战技。</summary>
+    private CombatElementalSkillVision.Detection? InspectCombatElementalSkill(Mat frame)
+    {
+        var hud = SkillCooldown.Inspect(frame, identifyTeam: false, allowPartialParty: true);
+        if (hud?.ActiveSlot is not { } slot)
+            return null;
+        _elementalSkillVision ??= new CombatElementalSkillVision(ElementalSkillModelPath());
+        return _elementalSkillVision.Inspect(frame, slot + 1);
+    }
+
+    /// <summary>由原版模型资源包提供，路径相对于识别程序。</summary>
+    private static string ElementalSkillModelPath() =>
+        Path.Combine(AppContext.BaseDirectory, "SkillCooldown", "e_classify_sim.onnx");
+
+    /// <summary>从原版模型资源包读取场上角色的爆发图标模型。</summary>
+    private static string BurstModelPath() =>
+        Path.Combine(AppContext.BaseDirectory, "SkillCooldown", "q_classify_sim.onnx");
+
     /// <summary>先搜索上一帧位置，必要时重新全局定位。坐标统一转换成原版路线坐标。</summary>
-    private object? Locate(Mat frame, bool reset)
+    private RoutePosition? Locate(Mat frame, bool reset, bool localOnly = false, int? windowHeight = null)
     {
         if (reset)
+        {
             _lastPosition = null;
-        using var normalized = GetMiniMap(frame);
+            _preferRouteFeatureFallback = false;
+        }
+        var area = LocateMiniMapRect(frame, windowHeight);
+        using var normalized = GetMiniMap(frame, area);
         var (heading, confidence) = _preprocessor.PredictRotationWithConfidence(normalized);
+        using var gray = normalized.CvtColor(ColorConversionCodes.BGR2GRAY);
+        using var roiMask = CreateMiniMapMask(gray.Size());
+        var point = LastMiniMapFeaturePosition();
+        if (localOnly && point is null)
+            return null;
+        var useTemplate = _method == "TemplateMatch" && _scene is "Teyvat" or "TheChasm" or "Enkanomiya";
+        using var localFallback = useTemplate && _preferRouteFeatureFallback && point is not null
+            ? MatchMiniMapGround(gray, roiMask, point, allowRotation: true, searchGlobalAfterMiss: false)
+            : null;
+        // 移动时只复核附近；漏识后由路线控制器先松键，再请求完整定位。
+        if (localOnly && useTemplate && _preferRouteFeatureFallback && localFallback is null)
+            return null;
 
         Point2f? position = null;
-        if (_method == "TemplateMatch" && _scene is "Teyvat" or "TheChasm" or "Enkanomiya")
+        if (useTemplate && localFallback is null)
         {
             _templateMatcher ??= new MapTemplateMatcher(_root);
             var (template, mask) = _preprocessor.GetMiniMapAndMask(normalized);
             using (template)
             using (mask)
                 position = _templateMatcher.Match(template, mask, _lastPosition);
+            _preferRouteFeatureFallback = false;
         }
 
         if (position is null)
         {
-            using var gray = new Mat();
-            Cv2.CvtColor(normalized, gray, ColorConversionCodes.BGR2GRAY);
-            using var roiMask = CreateMiniMapMask(gray.Size());
-            var point = LastMiniMapFeaturePosition();
-            using var ground = MatchMiniMapGround(gray, roiMask, point);
-            if (ground is not null)
-                position = ToMiniMapPosition(ground);
+            using var searched = localFallback is null
+                ? MatchMiniMapGround(gray, roiMask, point, allowRotation: true, searchGlobalAfterMiss: !localOnly)
+                : null;
+            if ((localFallback ?? searched) is { } ground)
+            {
+                using var terrainMask = CreateMiniMapMask(gray.Size(), outerRadius: 86, innerRadius: 30);
+                if (ReadMiniMapPose(ground, gray, terrainMask, area, frame.Size(), refine: true) is { } pose)
+                {
+                    position = new Point2f((float)pose.Center.X, (float)pose.Center.Y);
+                    _preferRouteFeatureFallback = useTemplate;
+                    // 未锁定小地图时，镜头朝向要从小地图像素方向换回底图方向。
+                    var rotation = Math.Atan2(-pose.Step.Y, -pose.Step.X) * 180 / Math.PI;
+                    heading = (float)((heading + rotation + 360) % 360);
+                }
+            }
             else if (_scene is "SeaOfBygoneEras" or "AncientSacredMountain")
             {
                 _undergroundFeatures ??= Directory.EnumerateFiles(_root, "*_-*_1024.webp").Order()
@@ -149,7 +287,7 @@ internal sealed class MapRecognitionStream : IDisposable
                 foreach (var features in _undergroundFeatures)
                 {
                     using var underground = features.Match(gray, roiMask, point, 0.25, 6)
-                        ?? (point is null ? null : features.Match(gray, roiMask, null, 0.25, 6));
+                        ?? (point is null || localOnly ? null : features.Match(gray, roiMask, null, 0.25, 6));
                     if (underground is null)
                         continue;
                     position = ToMiniMapPosition(underground);
@@ -161,13 +299,13 @@ internal sealed class MapRecognitionStream : IDisposable
         if (position is not { } found || !float.IsFinite(found.X) || !float.IsFinite(found.Y))
             return null;
         _lastPosition = found;
-        return new { found.X, found.Y, Heading = float.IsFinite(heading) ? heading : 0, Confidence = float.IsFinite(confidence) ? confidence : 0 };
+        return new RoutePosition(found.X, found.Y, float.IsFinite(heading) ? heading : 0, float.IsFinite(confidence) ? confidence : 0);
     }
 
     /// <summary>只读取朝向，适用于镜头位于没有可匹配地图贴图的区域。</summary>
     private object? ReadHeading(Mat frame)
     {
-        using var minimap = GetMiniMap(frame);
+        using var minimap = GetMiniMap(frame, LocateMiniMapRect(frame));
         var (heading, confidence) = _preprocessor.PredictRotationWithConfidence(minimap);
         return float.IsFinite(heading) && confidence >= 0.2 ? heading : null;
     }
@@ -177,7 +315,8 @@ internal sealed class MapRecognitionStream : IDisposable
     {
         using var mini = new Mat(frame, area ?? GetMiniMapRect(frame));
         var normalized = new Mat();
-        Cv2.Resize(mini, normalized, new Size(212, 212), interpolation: InterpolationFlags.Linear);
+        var interpolation = mini.Width > 212 ? InterpolationFlags.Area : InterpolationFlags.Linear;
+        Cv2.Resize(mini, normalized, new Size(212, 212), interpolation: interpolation);
         return normalized;
     }
 
@@ -187,6 +326,17 @@ internal sealed class MapRecognitionStream : IDisposable
         var scale = Math.Min(frame.Width / 1920d, 1d);
         return new Rect((int)Math.Round(62 * scale), (int)Math.Round(19 * scale),
             (int)Math.Round(212 * scale), (int)Math.Round(212 * scale));
+    }
+
+    /// <summary>路线和遮罩使用同一个圆边检测，避免窗口标题栏或 HUD 缩放使坐标中心错位。</summary>
+    private static Rect LocateMiniMapRect(Mat frame, int? windowHeight = null)
+    {
+        using var gray = frame.CvtColor(ColorConversionCodes.BGR2GRAY);
+        var scale = windowHeight.HasValue ? gray.Width / 1920d : Math.Min(gray.Width / 1920d, 1d);
+        var expected = new Rect((int)Math.Round(62 * scale), (int)Math.Round(19 * scale),
+            (int)Math.Round(212 * scale), (int)Math.Round(212 * scale));
+        expected.Y += MiniMapOverlayBounds.GameContentTop(gray, windowHeight);
+        return MiniMapOverlayBounds.Locate(gray, expected);
     }
 
     /// <summary>排除小地图外缘控件和玩家箭头，只用地图底图定位。</summary>
@@ -216,17 +366,53 @@ internal sealed class MapRecognitionStream : IDisposable
     /// <summary>将已按小地图中心估计的投影转换为路线坐标。</summary>
     private Point2f ToMiniMapPosition(Mat transform)
     {
-        var center = MapFeatureMatcher.Project(transform, 106, 106);
+        var center = MapFeatureMatcher.Project(transform, 105.5, 105.5);
         return new Point2f((float)(_origin.X - center.X / _miniScale), (float)(_origin.Y - center.Y / _miniScale));
     }
 
     /// <summary>用原版大地图特征计算截图左右和上下边界对应的游戏坐标。</summary>
     private object? FindMap(Mat frame)
     {
-        var ui = FindUi(frame);
-        if (ui.MapControl is null && ui.Close is null)
+        using var gray = frame.CvtColor(ColorConversionCodes.BGR2GRAY);
+        if (FindBigMapControl(gray) is null)
             return null;
         return ProjectMap(frame);
+    }
+
+    /// <summary>识别大地图的高饱和青色实心玩家箭头；细线、传送标记和地图文字不参与定位。</summary>
+    private UiPoint[] FindPlayerMapMarkers(Mat frame)
+    {
+        using var gray = frame.CvtColor(ColorConversionCodes.BGR2GRAY);
+        if (FindBigMapControl(gray) is null)
+            return [];
+        var scale = Math.Min(frame.Width / 1920d, 1d);
+        using var hsv = frame.CvtColor(ColorConversionCodes.BGR2HSV);
+        using var cyan = new Mat();
+        // 同一箭头在截图的 Display P3 和 sRGB 像素中有不同的红通道分量。
+        Cv2.InRange(hsv, new Scalar(78, 112, 200), new Scalar(104, 255, 255), cyan);
+        using var kernel = Cv2.GetStructuringElement(MorphShapes.Ellipse, new Size(5, 5));
+        Cv2.MorphologyEx(cyan, cyan, MorphTypes.Open, kernel);
+        Cv2.FindContours(cyan, out Point[][] contours, out _, RetrievalModes.External, ContourApproximationModes.ApproxSimple);
+        var matches = new List<UiPoint>();
+        foreach (var contour in contours)
+        {
+            var bounds = Cv2.BoundingRect(contour);
+            var x = bounds.X + bounds.Width / 2d;
+            var y = bounds.Y + bounds.Height / 2d;
+            if (x < frame.Width * 0.16 || x > frame.Width * 0.84 || y < frame.Height * 0.12 || y > frame.Height * 0.87
+                || bounds.Width < 24 * scale || bounds.Width > 55 * scale
+                || bounds.Height < 24 * scale || bounds.Height > 55 * scale
+                || Cv2.ContourArea(contour) / (bounds.Width * bounds.Height) is < 0.36 or > 0.85)
+                continue;
+            var hull = Cv2.ConvexHull(contour);
+            var polygon = Cv2.ApproxPolyDP(hull, Cv2.ArcLength(hull, true) * 0.05, true);
+            if (polygon.Length is < 3 or > 5 || Cv2.ContourArea(hull) > 1.23 * Cv2.ContourArea(contour))
+                continue;
+            var moments = Cv2.Moments(contour);
+            if (moments.M00 > 0)
+                matches.Add(new UiPoint(moments.M10 / moments.M00 / frame.Width, moments.M01 / moments.M00 / frame.Height));
+        }
+        return matches.Count <= 12 ? matches.ToArray() : [];
     }
 
     /// <summary>从已确认的大地图画面定位四边，供路线与遮罩共用。</summary>
@@ -261,16 +447,58 @@ internal sealed class MapRecognitionStream : IDisposable
     {
         using var gray = new Mat();
         Cv2.CvtColor(frame, gray, ColorConversionCodes.BGR2GRAY);
+        var mapControl = FindBigMapControl(gray);
+        if (mapControl is null)
+            return new MapUi(null, null, null, null, null, null);
         var s = Math.Min(frame.Width / 1920d, 1d);
         var w = frame.Width;
         var h = frame.Height;
         return new MapUi(
-            FindIcon(gray, "MapScaleButton", 22 * s, 370 * s, 62 * s, 350 * s, s, 0.79, true),
+            mapControl,
             FindIcon(gray, "MapCloseButton", w - 140 * s, 8 * s, 130 * s, 95 * s, s, 0.78, false),
             FindIcon(gray, "GoTeleport", w - 625 * s, h - 150 * s, 615 * s, 145 * s, s, 0.81, false),
             FindIcon(gray, "MapChoose", w - 560 * s, 0, 280 * s, 90 * s, s, 0.78, false),
             FindIcon(gray, "TeleportWaypoint", w - 665 * s, 70 * s, 655 * s, h - 170 * s, s, 0.87, false),
-            FindIcon(gray, "MapUndergroundToGroundButton", w - 140 * s, 220 * s, 130 * s, 650 * s, s, 0.82, false));
+            FindIcon(gray, "MapUndergroundToGroundButton", w - 140 * s, 220 * s, 130 * s, 650 * s, s, 0.82, false),
+            FindAreaSelector(gray));
+    }
+
+    /// <summary>定位大地图右下角的四角星。亮星与灰环分开，旁边的地名和红点不参与匹配。</summary>
+    private static UiPoint? FindAreaSelector(Mat gray)
+    {
+        var scale = Math.Min(gray.Width / 1920d, 1d);
+        var region = new Rect(gray.Width - (int)(210 * scale), gray.Height - (int)(145 * scale),
+            (int)(195 * scale), (int)(132 * scale));
+        if (region.Width < 20 || region.Height < 20)
+            return null;
+        using var search = new Mat(gray, region);
+        using var mask = new Mat();
+        Cv2.Threshold(search, mask, 179, 255, ThresholdTypes.Binary);
+        Cv2.FindContours(mask, out Point[][] contours, out _, RetrievalModes.External, ContourApproximationModes.ApproxSimple);
+
+        UiPoint? match = null;
+        foreach (var contour in contours)
+        {
+            var bounds = Cv2.BoundingRect(contour);
+            if (bounds.Width < 34 * scale || bounds.Width > 80 * scale
+                || bounds.Height < 34 * scale || bounds.Height > 80 * scale
+                || bounds.Width / (double)bounds.Height is < 0.82 or > 1.18
+                || Cv2.ContourArea(contour) / (bounds.Width * bounds.Height) is < 0.18 or > 0.42)
+                continue;
+
+            // 四条轴有亮尖角，四条对角线向内凹。常见圆形和菱形地图标记不会满足此条件。
+            bool IsBright(double x, double y) => mask.At<byte>(bounds.Y + (int)Math.Round(y * (bounds.Height - 1)),
+                bounds.X + (int)Math.Round(x * (bounds.Width - 1))) != 0;
+            if (!IsBright(0.5, 0.5) || !IsBright(0.5, 0.16) || !IsBright(0.5, 0.84)
+                || !IsBright(0.16, 0.5) || !IsBright(0.84, 0.5)
+                || IsBright(0.27, 0.27) || IsBright(0.73, 0.27) || IsBright(0.27, 0.73) || IsBright(0.73, 0.73))
+                continue;
+            if (match is not null)
+                return null;
+            match = new UiPoint((region.X + bounds.X + bounds.Width / 2d) / gray.Width,
+                (region.Y + bounds.Y + bounds.Height / 2d) / gray.Height);
+        }
+        return match;
     }
 
     /// <summary>只在大地图上识别直接传送按钮或已展开的候选列表。</summary>
@@ -501,11 +729,14 @@ internal sealed class MapRecognitionStream : IDisposable
     }
 
     /// <summary>按图标轮廓判断大地图，防止背景纯色造成掩膜匹配误报。</summary>
-    private bool IsBigMap(Mat gray)
+    private bool IsBigMap(Mat gray) => FindBigMapControl(gray) is not null;
+
+    /// <summary>缩放滑块和左下角设置是大地图专用控件，普通关闭按钮不作为开图依据。</summary>
+    private UiPoint? FindBigMapControl(Mat gray)
     {
-        var s = gray.Width / 1920d;
-        return FindIcon(gray, "MapScaleButton", 26 * s, 400 * s, 48 * s, 280 * s, s, 0.79, false) is not null
-            || FindIcon(gray, "MapSettingsButton", 20 * s, gray.Height - 104 * s, 70 * s, 84 * s, s, 0.85, false) is not null;
+        var s = Math.Min(gray.Width / 1920d, 1d);
+        return FindIcon(gray, "MapScaleButton", 26 * s, 400 * s, 48 * s, 280 * s, s, 0.79, false)
+            ?? FindIcon(gray, "MapSettingsButton", 20 * s, gray.Height - 104 * s, 70 * s, 84 * s, s, 0.85, false);
     }
 
     /// <summary>将候选图标右方的文字区域按从上到下的顺序交给 OCR。</summary>
@@ -597,11 +828,178 @@ internal sealed class MapRecognitionStream : IDisposable
         return Cv2.CountNonZero(mask) >= 11;
     }
 
-    /// <summary>在原版血条搜索区域提取连续的红色色带。</summary>
-    private object? FindCombatTarget(Mat frame)
+    /// <summary>复用原版 Space/X 模板和四叶印提示采样点，按窗口底部定位 HUD。</summary>
+    private RouteMotion InspectRouteMotion(Mat frame)
     {
-        var s = Math.Min(frame.Width / 1920d, 1d);
+        using var gray = frame.CvtColor(ColorConversionCodes.BGR2GRAY);
+        var scale = Math.Min(frame.Width / 1920d, 1d);
+        var x = frame.Width - 350 * scale;
+        var y = frame.Height - 70 * scale;
+        var space = FindIcon(gray, "key_space", x, y, 200 * scale, 70 * scale, scale, 0.8, false) is not null;
+        var climb = space && FindIcon(gray, "key_x", x, y, 200 * scale, 70 * scale, scale, 0.8, false) is not null;
+        return new RouteMotion(space && !climb, climb, HasFourLeafPrompt(frame, scale));
+    }
+
+    /// <summary>小地图行走动作使用的队伍外 HUD 提示。</summary>
+    private sealed record RouteMotion(bool Flying, bool Climbing, bool Leaf);
+
+    /// <summary>四叶印的 T 提示会随联机及输入布局左右移动。</summary>
+    private static bool HasFourLeafPrompt(Mat frame, double scale)
+    {
+        ReadOnlySpan<Point> points = [new(0, 80), new(8, 39), new(0, 93), new(0, 70)];
+        foreach (var offset in new[] { 420, 300, 524 })
+        {
+            var allWhite = true;
+            foreach (var point in points)
+            {
+                var x = frame.Width - (int)Math.Round((offset - point.X) * scale);
+                var y = frame.Height - (int)Math.Round(point.Y * scale);
+                if (x < 0 || x >= frame.Width || y < 0 || y >= frame.Height)
+                {
+                    allWhite = false;
+                    break;
+                }
+                var color = frame.At<Vec3b>(y, x);
+                if (color.Item0 >= 245 && color.Item1 >= 245 && color.Item2 >= 245)
+                    continue;
+                allWhite = false;
+                break;
+            }
+            if (allWhite)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>确认游戏 HUD 后才查找敌人，避免把菜单或剧情中的红色图形当成血条。</summary>
+    private CombatUi InspectCombat(Mat frame)
+    {
+        using var gray = frame.CvtColor(ColorConversionCodes.BGR2GRAY);
+        var scale = Math.Min(frame.Width / 1920d, 1d);
+        var playable = FindIcon(gray, "paimon_menu", 0, 0, frame.Width / 4d, frame.Height / 4d,
+                           scale, 0.82, false) is not null ||
+                       FindIcon(gray, "in_domain", 0, 0, frame.Width / 4d, frame.Height / 4d,
+                           scale, 0.82, false) is not null;
+        if (playable)
+        {
+            var experience = HasEliteExperience(frame, gray, scale);
+            var target = FindCombatTarget(frame, scale, out var bounds);
+            return new CombatUi(true, target, bounds, false, false, experience, IsSwimming(frame, scale), false);
+        }
+
+        // 原版以白块和黄色编队进度条同时出现确认可以换队。坐标以画面水平中心为基准。
+        var x = frame.Width / 2d - 192 * scale;
+        var y = (int)Math.Round(50 * scale);
+        var white = frame.At<Vec3b>(y, (int)Math.Round(x));
+        var yellow = frame.At<Vec3b>(y, (int)Math.Round(x + 22 * scale));
+        var loading = white.Item0 >= 240 && white.Item1 >= 240 && white.Item2 >= 240 &&
+                      yellow.Item0 <= 100 && yellow.Item1 >= 200 && yellow.Item2 >= 200;
+        var party = !loading && FindIcon(gray, "party_btn_choose_view", 0, frame.Height * 0.65,
+            frame.Width * 0.30, frame.Height * 0.35, scale, 0.83, false) is not null;
+        var revive = !loading && !party && FindIcon(gray, "fight_confirm", frame.Width * 0.2, frame.Height * 0.42,
+            frame.Width * 0.6, frame.Height * 0.49, scale, 0.86, false) is not null;
+        return new CombatUi(false, null, null, loading, party, false, false, revive);
+    }
+
+    /// <summary>按原版模板和左侧经验值字样的特征色共同确认精英经验。</summary>
+    private bool HasEliteExperience(Mat frame, Mat gray, double scale)
+    {
+        foreach (var name in new[] { "experience_57", "experience_58", "experience_60" })
+        {
+            var match = FindIcon(gray, name, frame.Width * 0.145, frame.Height * 0.5,
+                frame.Width * 0.025, frame.Height * 0.22, scale, 0.90, true);
+            if (match is null)
+                continue;
+            var template = GetUiTemplate(name);
+            // FindIcon 返回模板中点。原版色样以模板左上角为基准向左取 147 个参考像素。
+            var x = (int)Math.Round(match.X * frame.Width - Math.Round(template.Width * scale) / 2 - 147 * scale);
+            var y = (int)Math.Round(match.Y * frame.Height - Math.Round(template.Height * scale) / 2);
+            var radius = scale < 1 ? 1 : 0;
+            var probe = new Rect(x - radius, y - radius, radius * 2 + 1, radius * 2 + 1)
+                & new Rect(0, 0, frame.Width, frame.Height);
+            if (probe.Width <= 0 || probe.Height <= 0)
+                continue;
+            using var pixels = new Mat(frame, probe);
+            using var mask = new Mat();
+            Cv2.InRange(pixels, new Scalar(200, 200, 150), new Scalar(255, 255, 200), mask);
+            if (Cv2.CountNonZero(mask) > 0)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>战斗画面、敌方血条及编队探测的可见状态。</summary>
+    private sealed record CombatUi(bool Playable, UiPoint? Target, UiRegion? TargetBounds, bool PartyLoading,
+        bool PartyOpen, bool EliteExperience, bool Swimming, bool ReviveCandidate);
+
+    /// <summary>归一化元素色命中的伤害数字框。</summary>
+    private static UiRegion? FindCombatDamage(Mat frame)
+    {
+        var scale = Math.Min(frame.Width / 1920d, 1d);
+        return CombatDamageVision.Find(frame, scale) is { } box
+            ? new UiRegion(box.X / (double)frame.Width, box.Y / (double)frame.Height,
+                box.Width / (double)frame.Width, box.Height / (double)frame.Height) : null;
+    }
+
+    /// <summary>识别右下角鼠标/游泳图标中，与原版一致的黄色区域。</summary>
+    private static bool IsSwimming(Mat frame, double scale)
+    {
+        var rect = new Rect(frame.Width - (int)Math.Round(101 * scale), frame.Height - (int)Math.Round(55 * scale),
+            Math.Max(1, (int)Math.Round(9 * scale)), Math.Max(1, (int)Math.Round(11 * scale)));
+        rect &= new Rect(0, 0, frame.Width, frame.Height);
+        if (rect.Width == 0 || rect.Height == 0)
+            return false;
+        using var crop = new Mat(frame, rect);
+        using var mask = new Mat();
+        Cv2.InRange(crop, new Scalar(39, 223, 242), new Scalar(44, 233, 255), mask);
+        return Cv2.CountNonZero(mask) > 0;
+    }
+
+    /// <summary>运行原版世界模型，供战后拾取和真值检测使用。</summary>
+    private CombatWorldVision.Detection[] FindCombatWorld(Mat frame)
+    {
+        _combatWorld ??= new CombatWorldVision(_combatWorldPath);
+        return _combatWorld.Detect(frame);
+    }
+
+    /// <summary>场上角色读取爆发图标，后台角色通过队伍栏的能量圆环判断。</summary>
+    private object InspectCombatSkills(Mat frame)
+    {
+        var hud = SkillCooldown.Inspect(frame, identifyTeam: false, allowPartialParty: true);
+        var scale = Math.Min(frame.Width / 1920d, 1d);
+        var burstReady = new List<int>();
+        for (var slot = 0; hud?.ActiveSlot is int active && slot < hud.SlotCount; slot++)
+        {
+            if (active == slot)
+            {
+                _burstVision ??= new CombatBurstVision(BurstModelPath());
+                if (_burstVision.IsReady(frame))
+                    burstReady.Add(slot + 1);
+                continue;
+            }
+            var area = new Rect((int)(frame.Width - 336 * scale), (int)((216 + hud.SlotSpacing * slot + hud.OffsetY) * scale),
+                (int)(64 * scale), (int)(84 * scale)) & new Rect(0, 0, frame.Width, frame.Height);
+            if (area.Width < 10 || area.Height < 10)
+                continue;
+            using var crop = new Mat(frame, area);
+            using var gray = crop.CvtColor(ColorConversionCodes.BGR2GRAY);
+            var brightness = Cv2.Mean(gray).Val0;
+            using var edges = new Mat();
+            Cv2.Canny(gray, edges, brightness * 0.9, brightness * 2);
+            if (Cv2.HoughCircles(edges, HoughModes.Gradient, 1.2, Math.Max(1, 20 * scale), 90, 25,
+                Math.Max(1, (int)(25 * scale)), Math.Max(2, (int)(34 * scale))).Length > 0)
+                burstReady.Add(slot + 1);
+        }
+        return new { ActiveSlot = hud?.ActiveSlot, BurstReady = burstReady, LowHealth = IsLowHealth(frame, scale) };
+    }
+
+    /// <summary>在原版血条搜索区域提取连续的红色色带。</summary>
+    private static UiPoint? FindCombatTarget(Mat frame, double s, out UiRegion? bounds)
+    {
+        bounds = null;
         var rect = new Rect((int)(200 * s), 0, (int)(1300 * s), Math.Min((int)(900 * s), frame.Height));
+        if (rect.Width <= 0 || rect.Height <= 0)
+            return null;
         using var crop = new Mat(frame, rect);
         using var mask = new Mat();
         Cv2.InRange(crop, new Scalar(78, 78, 237), new Scalar(105, 105, 255), mask);
@@ -624,6 +1022,8 @@ internal sealed class MapRecognitionStream : IDisposable
             if (Math.Abs(point.X - 0.5) < distance)
             {
                 nearest = point;
+                bounds = new UiRegion((rect.X + stats.At<int>(i, 0)) / (double)frame.Width,
+                    stats.At<int>(i, 1) / (double)frame.Height, width / (double)frame.Width, height / (double)frame.Height);
                 distance = Math.Abs(point.X - 0.5);
             }
         }
@@ -742,10 +1142,15 @@ internal sealed class MapRecognitionStream : IDisposable
 
         using var frame = new Mat(1200, 1920, MatType.CV_8UC3, Scalar.All(96));
         Put("GoTeleport", 1464, 1112);
+        Put("MapCloseButton", 1822, 22);
         if (worker.FindQuickTeleport(frame).InMap)
             throw new InvalidOperationException("地图外的传送按钮被误识别。");
+        if (worker.FindUi(frame) is not { MapControl: null, Close: null, Teleport: null } || worker.FindMap(frame) is not null)
+            throw new InvalidOperationException("路线传送将纯色背景或普通关闭按钮误识别为大地图。");
 
         Put("MapSettingsButton", 31, 1110);
+        if (worker.FindUi(frame) is not { MapControl: not null, Close: not null, Teleport: not null })
+            throw new InvalidOperationException("路线传送未能识别大地图设置及传送面板。");
         using var scaled = new Mat();
         foreach (var size in new[] { new Size(1600, 1000), new Size(2880, 1800) })
         {
@@ -756,7 +1161,51 @@ internal sealed class MapRecognitionStream : IDisposable
                 throw new InvalidOperationException($"16:10 帧中的传送按钮位置异常：{size}");
         }
 
+        using var playCoverFrame = new Mat(1080, 1728, MatType.CV_8UC3, Scalar.All(224));
+        if (worker.FindUi(playCoverFrame).MapControl is not null)
+            throw new InvalidOperationException("PlayCover 16:10 亮背景误触发路线传送。");
+
         frame.SetTo(Scalar.All(96));
+        Put("MapScaleButton", 34, 502);
+        if (worker.FindUi(frame).MapControl is null)
+            throw new InvalidOperationException("没有设置按钮时未能通过原版缩放滑块确认大地图。");
+        if (worker.FindUi(frame).AreaSelector is not null)
+            throw new InvalidOperationException("没有区域图标的画面被错误识别。");
+        var areaCenter = new Point(1842, 1138);
+        // 灰环、四角亮星和独立红点构成一帧最小夹具，坐标检查不依赖用户截图。
+        Cv2.Circle(frame, areaCenter, 27, Scalar.All(137), 2);
+        Point[] star =
+        [
+            new(1842, 1109), new(1852, 1128), new(1871, 1138), new(1852, 1148),
+            new(1842, 1167), new(1832, 1148), new(1813, 1138), new(1832, 1128)
+        ];
+        Cv2.FillPoly(frame, new[] { star }, Scalar.All(225));
+        Cv2.Circle(frame, new Point(1883, 1111), 9, new Scalar(85, 70, 239), -1);
+        foreach (var size in new[] { new Size(1920, 1200), new Size(1728, 1080), new Size(1440, 900) })
+        {
+            Cv2.Resize(frame, scaled, size, interpolation: InterpolationFlags.Area);
+            if (worker.FindUi(scaled).AreaSelector is not { } area
+                || Math.Abs(area.X * 1920 - areaCenter.X) > 3 || Math.Abs(area.Y * 1200 - areaCenter.Y) > 3)
+                throw new InvalidOperationException($"地图区域图标没有定位到当前四角星中心：{size}");
+        }
+        using (var scaleButton = new Mat(frame, new Rect(27, 405, 80, 250)))
+            scaleButton.SetTo(Scalar.All(96));
+        if (worker.FindUi(frame).AreaSelector is not null)
+            throw new InvalidOperationException("大地图之外的四角星误触发了区域入口。");
+        // 用两种截图色彩下的像素验证玩家箭头，并确认离开大地图后拒绝相同形状。
+        Point[] player = [new(944, 580), new(944, 617), new(979, 599)];
+        foreach (var color in new[] { new Scalar(250, 219, 104), new Scalar(255, 231, 4) })
+        {
+            Put("MapScaleButton", 34, 502);
+            Cv2.FillConvexPoly(frame, player, color);
+            if (worker.FindPlayerMapMarkers(frame) is not [{ } marker]
+                || Math.Abs(marker.X * 1920 - 956) > 3 || Math.Abs(marker.Y * 1200 - 599) > 3)
+                throw new InvalidOperationException("已打开大地图却未正确识别玩家箭头。");
+        }
+        using (var scaleButton = new Mat(frame, new Rect(27, 405, 80, 250)))
+            scaleButton.SetTo(Scalar.All(96));
+        if (worker.FindPlayerMapMarkers(frame).Length != 0)
+            throw new InvalidOperationException("大地图以外不应识别玩家箭头。");
         Put("MapScaleButton", 34, 502);
         Put("Domain", 1278, 360);
         Put("TeleportWaypoint", 1278, 280);
@@ -777,6 +1226,101 @@ internal sealed class MapRecognitionStream : IDisposable
             using var target = new Mat(frame, new Rect(x, y, template.Width, template.Height));
             Cv2.CvtColor(template, target, ColorConversionCodes.GRAY2BGR);
         }
+    }
+
+    /// <summary>核验两种宽高比的运动提示以及原版单分类矿石模型。</summary>
+    public static void RouteSelfTest(string mapAssetDirectory, string uiDirectory)
+    {
+        using var worker = new MapRecognitionStream(mapAssetDirectory, uiDirectory, "Teyvat", "SIFT");
+        foreach (var height in new[] { 1080, 1200 })
+        {
+            using var frame = new Mat(height, 1920, MatType.CV_8UC3, Scalar.All(96));
+            if (worker.InspectRouteMotion(frame) is not { Flying: false, Climbing: false, Leaf: false })
+                throw new InvalidOperationException("空白画面误识别为路线运动提示。");
+            Put("key_space", 1600);
+            if (worker.InspectRouteMotion(frame) is not { Flying: true, Climbing: false })
+                throw new InvalidOperationException("路线飞行提示识别失败。");
+            Put("key_x", 1690);
+            if (worker.InspectRouteMotion(frame) is not { Flying: false, Climbing: true })
+                throw new InvalidOperationException("路线攀爬提示识别失败。");
+            foreach (var point in new Point[] { new(1500, 80), new(1508, 39), new(1500, 93), new(1500, 70) })
+                frame.Set(height - point.Y, point.X, new Vec3b(255, 255, 255));
+            if (!worker.InspectRouteMotion(frame).Leaf)
+                throw new InvalidOperationException("四叶印交互提示识别失败。");
+
+            void Put(string name, int x)
+            {
+                var template = worker.GetUiTemplate(name);
+                if (template.Empty())
+                    throw new FileNotFoundException($"路线运动模板缺失：{name}");
+                using var target = new Mat(frame, new Rect(x, height - 50, template.Width, template.Height));
+                Cv2.CvtColor(template, target, ColorConversionCodes.GRAY2BGR);
+            }
+        }
+        using var blank = new Mat(600, 960, MatType.CV_8UC3, Scalar.All(96));
+        if (worker.FindRouteOre(blank).Length != 0)
+            throw new InvalidOperationException("空白画面误识别为矿石。");
+        Console.WriteLine("路线飞行、攀爬、四叶印与矿石模型校验通过。");
+    }
+
+    /// <summary>覆盖菜单中的假血条、战斗画面和编队进度条的正负样本。</summary>
+    public static void CombatSelfTest(string mapAssetDirectory, string uiDirectory)
+    {
+        using var worker = new MapRecognitionStream(mapAssetDirectory, uiDirectory, "Teyvat", "SIFT");
+        using var frame = new Mat(1200, 1920, MatType.CV_8UC3, Scalar.All(96));
+        Cv2.Rectangle(frame, new Rect(918, 355, 80, 5), new Scalar(90, 90, 255), -1);
+        if (worker.InspectCombat(frame) is not { Playable: false, Target: null, PartyLoading: false })
+            throw new InvalidOperationException("非游戏画面中的红色条形误触发战斗。");
+        var icon = worker.GetUiTemplate("paimon_menu");
+        using var hud = new Mat(frame, new Rect(16, 20, icon.Width, icon.Height));
+        Cv2.CvtColor(icon, hud, ColorConversionCodes.GRAY2BGR);
+        if (worker.InspectCombat(frame) is not { Playable: true, Target: { } target } ||
+            Math.Abs(target.X - 0.5) > 0.01)
+            throw new InvalidOperationException("战斗画面中的血条坐标错误。");
+        frame.Set(1145, 1819, new Vec3b(41, 227, 249));
+        if (!worker.InspectCombat(frame).Swimming)
+            throw new InvalidOperationException("16:10 战斗画面中的游泳鼠标图标识别失败。");
+        var experience = worker.GetUiTemplate("experience_57");
+        using var number = new Mat(frame, new Rect(282, 730, experience.Width, experience.Height));
+        Cv2.CvtColor(experience, number, ColorConversionCodes.GRAY2BGR);
+        if (worker.InspectCombat(frame).EliteExperience)
+            throw new InvalidOperationException("只有数字模板时误识别为精英经验。");
+        using var label = new Mat(frame, new Rect(134, 729, 3, 3));
+        label.SetTo(new Scalar(229, 232, 178));
+        if (!worker.InspectCombat(frame).EliteExperience)
+            throw new InvalidOperationException("16:10 精英经验的模板或特征色识别失败。");
+        using var reduced = new Mat();
+        Cv2.Resize(frame, reduced, new Size(1440, 900), interpolation: InterpolationFlags.Area);
+        if (!worker.InspectCombat(reduced).EliteExperience)
+            throw new InvalidOperationException("缩放后的精英经验特征色位置错误。");
+        Cv2.PutText(frame, "40295", new Point(820, 465), HersheyFonts.HersheySimplex, 1.1, new Scalar(0, 155, 255), 3);
+        if (FindCombatDamage(frame) is not { } damage || damage.X is < 0.4 or > 0.55)
+            throw new InvalidOperationException("元素伤害数字色块坐标错误。");
+        frame.SetTo(Scalar.All(96));
+        frame.Set(50, 768, new Vec3b(250, 250, 250));
+        if (worker.InspectCombat(frame).PartyLoading)
+            throw new InvalidOperationException("缺少黄色进度条仍报告编队加载。");
+        frame.Set(50, 790, new Vec3b(44, 235, 255));
+        if (worker.InspectCombat(frame) is not { Playable: false, PartyLoading: true })
+            throw new InvalidOperationException("未识别到有效的编队加载进度条。");
+        Console.WriteLine("战斗 HUD、敌方血条和编队进度条校验通过。");
+        CombatConditionSession.SelfTest();
+        CombatComboCatalog.SelfTest();
+        CombatElementalSkillVision.SelfTest(ElementalSkillModelPath());
+        CombatBurstVision.SelfTest(BurstModelPath());
+        using var aimFrame = new Mat(1080, 1920, MatType.CV_8UC3, Scalar.All(0));
+        if (InspectSandroneOverheat(aimFrame) || InspectSandroneOverheat(frame))
+            throw new InvalidOperationException("均匀暗场被误识别为桑多涅红温。");
+        Cv2.Rectangle(aimFrame, new Rect(1094, 516, 3, 5), new Scalar(255, 0, 255), -1);
+        Cv2.Rectangle(aimFrame, new Rect(1104, 562, 7, 14), new Scalar(43, 0, 255), -1);
+        using var tallFrame = new Mat(1200, 1920, MatType.CV_8UC3, Scalar.All(0));
+        using var content = new Mat(tallFrame, new Rect(0, 60, 1920, 1080));
+        aimFrame.CopyTo(content);
+        if (!InspectSandroneOverheat(aimFrame) || !InspectSandroneOverheat(tallFrame))
+            throw new InvalidOperationException("桑多涅红温合成样本的 16:9 或 16:10 参考坐标错误。");
+        using var blank = new Mat(800, 1280, MatType.CV_8UC3, Scalar.All(114));
+        _ = worker.FindCombatWorld(blank);
+        Console.WriteLine("原版世界 ONNX 模型前向推理通过。");
     }
 
     /// <summary>用原版蒙德底图回放不同角度和比例的小地图，验证绘制坐标及开关门控。</summary>
@@ -939,6 +1483,9 @@ internal sealed class MapRecognitionStream : IDisposable
             using var header = new Mat(game, new Rect(15, 21, icon.Width, icon.Height));
             icon.CopyTo(header);
             using var color = frame.CvtColor(ColorConversionCodes.GRAY2BGR);
+            using var topCrop = new Mat(color, new Rect(0, 0, width, 400));
+            if (LocateMiniMapRect(topCrop, frame.Height).Y != GetMiniMapRect(game).Y + title)
+                throw new InvalidOperationException("原生路线裁图未按完整窗口尺寸扣除标题栏。");
             var result = FindMapMask(color, showMiniMap: true);
             var mini = result.Mini
                 ?? throw new InvalidOperationException("带标题栏的窗口未定位小地图。");
@@ -981,6 +1528,18 @@ internal sealed class MapRecognitionStream : IDisposable
             || Math.Abs(mini.Area.Width * width - area.Width) > 6
             || double.Hypot(mini.Center.X + 782, mini.Center.Y - 2276.5) > 3)
             throw new InvalidOperationException($"小地图识别范围与绘制范围不一致：{mini}");
+        using var routeWorker = new MapRecognitionStream(Path.GetDirectoryName(_root)!, _uiDirectory, _scene, "SIFT");
+        routeWorker._lastPosition = _lastPosition;
+        var route = routeWorker.Locate(color, reset: false)
+            ?? throw new InvalidOperationException("路线定位未能识别偏移并缩放的小地图。");
+        if (double.Hypot(route.X + 782, route.Y - 2276.5) > 3)
+            throw new InvalidOperationException($"路线定位没有按实际小地图圆心计算坐标：{route}");
+        if (routeWorker.Locate(color, reset: false, localOnly: true) is not { } tracked
+            || double.Hypot(tracked.X - route.X, tracked.Y - route.Y) > 3)
+            throw new InvalidOperationException("行进时的局部定位未能复核上一个坐标。");
+        routeWorker._lastPosition = new Point2f(90_000, 90_000);
+        if (routeWorker.Locate(color, reset: false, localOnly: true) is not null)
+            throw new InvalidOperationException("行进时的局部定位不应回退到全图搜索。");
         Console.WriteLine("小地图真实圆边、缩放和偏移校验通过。");
     }
 
@@ -1071,14 +1630,22 @@ internal sealed class MapRecognitionStream : IDisposable
         _bigFeatures?.Dispose();
         _templateMatcher?.Dispose();
         _skillCooldown?.Dispose();
+        _elementalSkillVision?.Dispose();
+        _burstVision?.Dispose();
         _preprocessor.Dispose();
         _fish?.Dispose();
+        _combatWorld?.Dispose();
+        _routeOre?.Dispose();
         foreach (var template in _uiTemplates.Values)
             template.Dispose();
     }
 
+    /// <summary>当前小地图圆心对应的路线坐标及镜头朝向。</summary>
+    private sealed record RoutePosition(float X, float Y, float Heading, float Confidence);
+
     /// <summary>一帧内识别到的传送界面控件。</summary>
-    private sealed record MapUi(UiPoint? MapControl, UiPoint? Close, UiPoint? Teleport, UiPoint? Choose, UiPoint? Waypoint, UiPoint? Ground);
+    private sealed record MapUi(UiPoint? MapControl, UiPoint? Close, UiPoint? Teleport, UiPoint? Choose, UiPoint? Waypoint,
+        UiPoint? Ground, UiPoint? AreaSelector = null);
 
     /// <summary>快速传送的一帧识别结果，候选区域仍需确认名称。</summary>
     private sealed record QuickTeleportUi(bool InMap, UiPoint? Teleport, IReadOnlyList<UiRegion> Labels);

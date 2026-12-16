@@ -32,6 +32,13 @@
     <Compile Include="../../BetterGenshinImpact/Core/Recognition/OCR/Paddle/Rec.cs;../../BetterGenshinImpact/Core/Recognition/OCR/Paddle/IOcrBackend.cs;../../BetterGenshinImpact/Core/Recognition/OCR/Paddle/IOcrInferenceSession.cs" Link="Shared/Ocr/Paddle/%(Filename)%(Extension)" />
     <Compile Include="../../BetterGenshinImpact/GameTask/AutoSkip/Audio/SileroVadDetector.cs" Link="Shared/SileroVadDetector.cs" />
     <Compile Include="../../BetterGenshinImpact/GameTask/AutoPick/TextRectExtractor.cs" Link="Shared/TextRectExtractor.cs" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoFight/Script/CombatConditionProgram.cs" Link="Shared/CombatConditionProgram.cs" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoFight/Model/ImageFeatureScorer.cs" Link="Shared/ImageFeatureScorer.cs" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoFight/Model/SandroneOverheat.cs" Link="Shared/SandroneOverheat.cs" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoFight/Model/MultiGameStatus.cs" Link="Shared/MultiGameStatus.cs" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoCombo/ComboBuild/AvatarProfiles.cs" Link="Shared/AvatarProfiles.cs" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoCombo/ComboBuild/FishRelief/FishReliefEnvelope.cs" Link="Shared/FishReliefEnvelope.cs" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoCombo/ComboBuild/FishRelief/FishReliefGateway.cs" Link="Shared/FishReliefGateway.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(PkgBetterGI_Assets_Other)' != ''">
     <None Include="$(PkgBetterGI_Assets_Other)/contentFiles/any/any/Assets/Config/Skip/*.json"
@@ -46,10 +53,18 @@
   <ItemGroup Condition="'$(PkgBetterGI_Assets_Model)' != ''">
     <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Common/avatar_side_classify_sim.onnx"
           TargetPath="SkillCooldown/avatar_side_classify_sim.onnx" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Common/e_classify_sim.onnx"
+          TargetPath="SkillCooldown/e_classify_sim.onnx" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Common/q_classify_sim.onnx"
+          TargetPath="SkillCooldown/q_classify_sim.onnx" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Vad/silero_vad.onnx"
           TargetPath="StoryVoice/silero_vad.onnx" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Fish/bgi_fish.onnx"
           TargetPath="MapModels/bgi_fish.onnx" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/World/bgi_world.onnx"
+          TargetPath="MapModels/bgi_world.onnx" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Mine/bgi_mine.onnx"
+          TargetPath="MapModels/bgi_mine.onnx" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/PaddleOCR/Rec/V6/PP-OCRv6_small_rec_infer/slim.onnx;$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/PaddleOCR/Rec/V6/PP-OCRv6_small_rec_infer/inference.yml"
           TargetPath="PickOcr/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Yap/model_training.onnx;$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Yap/index_2_word.json;$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Yap/all_list.json"

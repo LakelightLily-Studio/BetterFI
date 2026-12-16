@@ -40,6 +40,13 @@ struct BetterFI: App {
                      height: CGFloat(Double(mainWindow?["Height"] ?? "") ?? 700))
         .commands {
             CommandMenu("任务") {
+                if model.maps.onRecorded != nil {
+                    Button(model.maps.isRecording ? "结束路径录制" : "开始路径录制") {
+                        if model.maps.isRecording { model.stopRouteRecording() }
+                        else { model.beginRouteRecording() }
+                    }.disabled(model.isSoloTaskRunning)
+                    Divider()
+                }
                 Button("停止当前任务", action: model.cancel)
                     .keyboardShortcut(.cancelAction)
                     .disabled(!model.canStopTask)
@@ -99,7 +106,9 @@ struct BetterFI: App {
             Text(model.status)
             Button("检查权限", action: model.refreshPermissions)
             Button("测试地图键 M", action: model.testMapKey).disabled(model.isBusy)
-            Button("识别 \(model.autoPickKey) 提示", action: model.inspectPrompt).disabled(model.isBusy)
+            if model.gameControlScheme == .betterGI {
+                Button("识别 \(model.autoPickKey) 提示", action: model.inspectPrompt).disabled(model.isBusy)
+            }
             Button("尝试拾取一次", action: model.pickOnce).disabled(model.isBusy)
             Divider()
             Button("停止当前任务", action: model.cancel)

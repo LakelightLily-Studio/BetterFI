@@ -84,6 +84,35 @@ struct MapScriptWorker {
             };
             for (const key of Object.keys(game)) game[key[0].toUpperCase() + key.slice(1)] = game[key];
             globalThis.genshin = Object.freeze(game);
+            globalThis.AutoFightParam = class AutoFightParam {
+                constructor(strategyName) {
+                    if (strategyName) this.CombatStrategyPath = String(strategyName);
+                }
+                setCombatStrategyPath(strategyName) { this.CombatStrategyPath = String(strategyName || ""); }
+                SetCombatStrategyPath(strategyName) { this.setCombatStrategyPath(strategyName); }
+            };
+            globalThis.SoloTask = class SoloTask {
+                constructor(name, config = {}) { this.Name = name; this.Config = config; }
+            };
+            const dispatch = {
+                runAutoFightTask: async param => mapCall("autoFight", { fight: param || {} }),
+                runCombatScript: async (script, avatarName = null) => mapCall("combatScript", { script, avatarName }),
+                runTask: async task => {
+                    const name = typeof task === "string" ? task : task?.Name ?? task?.name;
+                    if (name !== "AutoFight") throw new Error("此独立任务尚未接入 macOS：" + name);
+                    return mapCall("autoFight", { fight: task?.Config ?? task?.config ?? {} });
+                }
+            };
+            for (const key of Object.keys(dispatch)) dispatch[key[0].toUpperCase() + key.slice(1)] = dispatch[key];
+            globalThis.dispatcher = Object.freeze(dispatch);
+            const strategyFiles = {
+                isExists: path => invoke("strategyExists", path) === "true",
+                isFile: path => invoke("strategyFile", path) === "true",
+                isFolder: path => invoke("strategyFolder", path) === "true",
+                readPathSync: (path = "./") => JSON.parse(invoke("strategyList", path))
+            };
+            for (const key of Object.keys(strategyFiles)) strategyFiles[key[0].toUpperCase() + key.slice(1)] = strategyFiles[key];
+            globalThis.strategyFile = Object.freeze(strategyFiles);
             globalThis.file = Object.freeze({
                 readTextSync: path => invoke("read", path),
                 readText: async path => invoke("read", path),

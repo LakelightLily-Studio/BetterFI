@@ -24,10 +24,12 @@ struct PickNameFilter: Sendable {
     private let fuzzyExcludedNames: [String]
     private let excludedNames: Set<String>
     private let allowedNames: Set<String>
+    let routeNames: Set<String>?
 
     init(enabled: Bool, mode: Mode = .blacklist, rules: PickNameRules?, skipNonPickIcons: Bool = true,
          ignoredKeywords: String = "", excludedNames: String = "", fuzzyExcludedNames: String = "",
-         allowedNames: String = "") {
+         allowedNames: String = "", routeNames: Set<String>? = nil) {
+        self.routeNames = routeNames.map { Set($0.map(Self.normalize).filter { !$0.isEmpty && !Self.denied($0) }) }
         self.enabled = enabled
         self.mode = mode
         self.rules = rules
@@ -40,6 +42,7 @@ struct PickNameFilter: Sendable {
 
     /// 不需要 OCR 的结果直接返回；黑名单模式的精确允许项可覆盖图标排除。
     func decisionWithoutName(isExcludedIcon: Bool) -> PickDecision? {
+        if routeNames != nil { return isExcludedIcon ? .skip("路线跳过非拾取图标") : nil }
         if skipNonPickIcons && isExcludedIcon && (!enabled || mode == .whitelist || allowedNames.isEmpty) {
             return .skip("检测到对话或设置类图标，已跳过")
         }
@@ -50,13 +53,26 @@ struct PickNameFilter: Sendable {
 
     func decide(_ rawText: String?, isExcludedIcon: Bool = false) -> PickDecision {
         if let decision = decisionWithoutName(isExcludedIcon: isExcludedIcon) { return decision }
-        guard let rules else { return .skip("无法加载内置拾取名单，已跳过") }
         guard let text = rawText.map(Self.cleanOCR), !text.isEmpty else {
             return .skip("未识别到物品名称，已跳过")
         }
         if text.count <= 1 && text != "盐" && text != "糖" {
             return .skip("物品名称过短，已跳过：\(text)")
         }
+        return decideName(text, isExcludedIcon: isExcludedIcon, fromOCR: true)
+    }
+
+    func decideNative(_ name: String) -> PickDecision {
+        let text = Self.normalize(name)
+        guard !text.isEmpty, name.utf16.count <= 256 else { return .skip("游戏内名称无效") }
+        return decideName(text, isExcludedIcon: false, fromOCR: false)
+    }
+
+    private func decideName(_ text: String, isExcludedIcon: Bool, fromOCR: Bool) -> PickDecision {
+        if let routeNames {
+            return routeNames.contains(text) ? .pick("拾取：\(text)") : .skip("不在当前路线拾取名单：\(text)")
+        }
+        guard let rules else { return .skip("无法加载内置拾取名单，已跳过") }
         if Self.denied(text) {
             return .skip("命中内置排除规则：\(text)")
         }
@@ -64,7 +80,7 @@ struct PickNameFilter: Sendable {
         if mode == .whitelist {
             if excludedNames.contains(text) { return .skip("命中自定义不拾取名单：\(text)") }
             if allowedNames.contains(text) || rules.whitelist.contains(text) { return .pick("拾取：\(text)") }
-            if let name = rules.fuzzyName(for: text, added: allowedNames, excluded: excludedNames) {
+            if fromOCR, let name = rules.fuzzyName(for: text, added: allowedNames, excluded: excludedNames) {
                 return .pick("拾取：\(name)（模糊匹配「\(text)」）")
             }
             return .skip("不在拾取白名单：\(text)")
@@ -79,7 +95,7 @@ struct PickNameFilter: Sendable {
         if let keyword = ignoredKeywords.first(where: { text.range(of: $0, options: .literal) != nil }) {
             return .skip("命中忽略关键词「\(keyword)」：\(text)")
         }
-        if let keyword = ignoredKeywords.first(where: { Self.matchesMissingFirstCharacter(text, keyword: $0) }) {
+        if fromOCR, let keyword = ignoredKeywords.first(where: { Self.matchesMissingFirstCharacter(text, keyword: $0) }) {
             return .skip("识别为「\(text)」，可能漏读了「\(keyword)」的首字，已跳过")
         }
         return .pick("拾取：\(text)")
@@ -122,12 +138,10 @@ struct PickNameFilter: Sendable {
             .filter { !$0.isWhitespace })
     }
 
+    private static let blockedGroups = ["长时间", "聚所", "叮铃", "眶螂", "西风成垒", "望崖营壁", "魔女的花园", "月谕圣牌"].map { [$0] }
+        + ["声望", "回声", "悬木人", "流泉"].map { ["我在", $0] } + [["霜月", "坊"], ["蛋卷", "坊"]]
+
     private static func denied(_ text: String) -> Bool {
-        if text.contains("长时间") { return true }
-        if text.contains("我在") && ["声望", "回声", "悬木人", "流泉"].contains(where: text.contains) { return true }
-        if ["聚所", "叮铃", "眶螂", "西风成垒", "望崖营壁", "魔女的花园", "月谕圣牌"].contains(where: text.contains) { return true }
-        if text.contains("霜月") && text.contains("坊") { return true }
-        if text.contains("蛋卷") && text.contains("坊") { return true }
-        return false
+        blockedGroups.contains { $0.allSatisfy(text.contains) }
     }
 }

@@ -15,6 +15,7 @@ struct FluentTitleBar: View {
     let source: XamlElement?
     let bridge: FluentWindowBridge
     var displayTitle: String? = nil
+    var closeOnly = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -36,9 +37,11 @@ struct FluentTitleBar: View {
                 redeemCodeButton(gift)
             }
 
+            if !closeOnly {
             captionButton(.minimize, "最小化") { bridge.minimize() }
             captionButton(bridge.isZoomed ? .restore : .maximize, bridge.isZoomed ? "还原" : "最大化",
                           action: bridge.toggleZoom)
+            }
             captionButton(.close, "关闭") { bridge.close() }
         }
         .frame(height: CGFloat(Double(source?["Height"] ?? "") ?? 48))

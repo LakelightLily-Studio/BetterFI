@@ -77,6 +77,18 @@ struct RecognitionBenchmark {
         let resources = URL(fileURLWithPath: CommandLine.arguments[1])
         try await AutoEatChecks.run(resources: resources)
         let rules = try PickNameRules(resources: resources)
+        for mode in [PickNameFilter.Mode.blacklist, .whitelist] {
+            let native = PickNameFilter(enabled: false, mode: mode, rules: rules, ignoredKeywords: "矿石",
+                                        excludedNames: "甜甜花", fuzzyExcludedNames: "蘑菇", allowedNames: "铁 块")
+            guard native.decideNative("铁块").shouldPick, !native.decideNative("甜甜花").shouldPick,
+                  !native.decideNative("我在此处的声望").shouldPick, !native.decideNative(" ").shouldPick,
+                  !native.decideNative("虚构的蘑菇矿石").shouldPick else {
+                fatalError("Faritone 原生名称判断与所选名单不符")
+            }
+        }
+        guard !PickNameFilter(enabled: false, rules: nil).decideNative("铁块").shouldPick else {
+            fatalError("内置名单缺失时不应执行 Faritone 拾取")
+        }
         let filter = PickNameFilter(enabled: true, rules: rules, ignoredKeywords: "矿石, 蘑菇")
         guard filter.decide("日落果").shouldPick else { fatalError("普通物品被名称过滤拦截") }
         guard !filter.decide("铁矿石").shouldPick else { fatalError("忽略关键词未生效") }

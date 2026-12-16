@@ -37,6 +37,21 @@ struct XamlPresentation {
             if let key = setter["Property"], let value = setter["Value"] { state[key] = value }
         }
         state.merge(node.attributes, uniquingKeysWith: { _, direct in direct })
+        if (page == "AutoPickWhitelistConfigWindow" || page == "AutoPickBlacklistConfigWindow"),
+           session.model.gameControlScheme == .faritone {
+            if let placeholder = XamlElement.display(state["PlaceholderText"]), placeholder.contains("OCR 文本") {
+                state["PlaceholderText"] = placeholder.replacingOccurrences(of: "OCR 文本", with: "物品名称")
+            }
+            if let text = XamlElement.display(state["Text"]) {
+                if text.hasPrefix("最终拾取列表为") {
+                    state["Text"] = "Faritone 只拾取默认名单或用户名单中的物品。不拾取规则和内置硬排除规则优先。"
+                } else if text.hasPrefix("“拾取”规则优先级最高") {
+                    state["Text"] = "每行填写一个游戏内的完整物品名称。精确放行可以覆盖黑名单和关键词排除，内置硬排除规则始终生效。"
+                } else if text.hasPrefix("精确命中后直接拾取") {
+                    state["Text"] = "精确命中时，优先于黑名单和关键词排除。"
+                }
+            }
+        }
         if page == "TriggerSettingsPage", node.name == "Grid", node.content.contains(where: { child in
             [child["IsChecked"], child["SelectedValue"]].compactMap(XamlElement.binding)
                 .contains(where: AutoStorySettings.deferredBindings.contains)

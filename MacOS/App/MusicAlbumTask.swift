@@ -14,7 +14,15 @@ enum MusicAlbumTask {
 
     static func run(_ mode: Mode, in app: NSRunningApplication, windowID: CGWindowID?,
                     difficulty: MusicAlbumSettings.Difficulty, mustCanorus: Bool,
+                    controlScheme: GameControlScheme,
+                    background: @MainActor () -> Bool,
                     report: @escaping @MainActor (String) -> Void) async throws {
+        if controlScheme == .faritone {
+            let album = mode == .album ? FaritoneRouteTelemetry.AlbumRequest(
+                difficulty: difficulty.scoreIndex ?? 4, canorus: mustCanorus) : nil
+            try await AutoMusicGameTask.runNative(in: app, album: album, background: background, report: report)
+            return
+        }
         report("等待原神窗口可截图…")
         let (window, game, image) = try await prepareWindow(in: app, preferredID: windowID)
         let ratio = Double(image.width) / Double(image.height)

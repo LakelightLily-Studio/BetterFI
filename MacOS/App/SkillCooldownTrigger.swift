@@ -359,7 +359,8 @@ final class SkillCooldownTrigger {
         guard let layout, lastHUD != nil,
               let bounds = PlayCoverGame.windowBounds(windowID, processID: app.processIdentifier) else { return }
         let remaining = cooldowns.map { max(0, $0.map { secondsValue($0.deadline - now) } ?? 0) }
-        overlay.render(remaining: remaining, offsetY: layout.offsetY, imageSize: layout.imageSize, window: bounds)
+        let estimated = Set(cooldowns.indices.filter { cooldowns[$0]?.estimatedFrom != nil && remaining[$0] > 0 })
+        overlay.render(remaining: remaining, estimated: estimated, offsetY: layout.offsetY, imageSize: layout.imageSize, window: bounds)
     }
 
     /// 编号键与画面一致可确认切换。没有按键线索时，允许两次有效观测之间漏识。
@@ -482,12 +483,7 @@ final class SkillCooldownTrigger {
     }
 
     private func numberFrame(in image: CGImage, at time: ContinuousClock.Instant) -> NumberFrame? {
-        let size = MapRecognitionWorker.skillFrameSize(image)
-        let scale = min(size.width / 1920, 1)
-        let transform = CGAffineTransform(scaleX: Double(image.width) / size.width, y: Double(image.height) / size.height)
-        let rect = CGRect(x: size.width - 241 * scale, y: size.height - 97 * scale,
-                          width: 41 * scale, height: 18 * scale).applying(transform).integral
-        guard let crop = image.cropping(to: rect) else { return nil }
+        guard let crop = MapRecognitionWorker.skillNumberImage(image) else { return nil }
         return NumberFrame(image: crop, time: time)
     }
 

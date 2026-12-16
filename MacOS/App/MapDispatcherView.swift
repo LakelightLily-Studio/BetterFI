@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 /// 管理可持久化的路线配置组，按指定顺序运行路线和 JS 项目。
 struct MapDispatcherView: View {
     let model: GameProbeModel
+    var initialGroupID: UUID?
     @State private var groupID: UUID?
 
     var body: some View {
@@ -30,7 +31,7 @@ struct MapDispatcherView: View {
                                        description: Text("新建配置组后，可以把路线 JSON 和调用路线的 JS 脚本放在同一组运行。"))
             }
         }
-        .onAppear { if groupID == nil { groupID = maps.groups.first?.id } }
+        .onAppear { if groupID == nil { groupID = initialGroupID ?? maps.groups.first?.id } }
         .onChange(of: maps.groups) { _, _ in
             do { try maps.saveGroups() } catch { model.showMapError(error) }
         }

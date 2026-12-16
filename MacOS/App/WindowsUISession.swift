@@ -7,7 +7,7 @@ import SwiftUI
 @Observable
 final class WindowsUISession {
     enum Dialog: String, Identifiable {
-        case routes, routeSettings, scripts, dispatcher
+        case scripts, dispatcher
         var id: String { rawValue }
     }
 
@@ -39,13 +39,14 @@ final class WindowsUISession {
     private let openSkillCooldownRules: (() -> Void)?
     var closePickRules: (() -> Void)?
     var selectedPage = "HomePage"
+    let routeWindows = MapRouteWindows()
     var dialog: Dialog?
     var banner: URL?
     var selectedGroupID: UUID?
     var selectedEntryID: UUID?
-    var selectedRouteFile: URL?
+    var routeDetail: (node: MapRouteLibrary.Node, markdown: Bool, text: String)?
     var selectedRecordID: UUID?
-    private(set) var routeFiles: [URL] = []
+    private(set) var routeTree: [MapRouteLibrary.Node] = []
     var groupPrompt: GroupPrompt?
     private(set) var nextGroupID: UUID?
 
@@ -69,7 +70,7 @@ final class WindowsUISession {
     /// 当前乐器筛选值。
     var musicInstrumentFilter = "全部乐器"
     /// 输入方式与播放模式只驱动界面状态，曲库和播放后端尚未接入。
-    var musicUsesBackgroundInput = true
+    var musicUsesBackgroundInput: Bool { model.backgroundRunningEnabled }
     private var musicPlaybackModeIndex = 0
 
     private var musicPlaybackMode: (symbol: String, name: String) {
@@ -101,6 +102,16 @@ final class WindowsUISession {
 
     func value(_ binding: String?, page: String) -> String? {
         guard let binding else { return nil }
+        if let key = AutoComboSettings.Field(binding: binding), key != .apiKey { return model.autoComboSettings[key] }
+        if let key = AutoFightConfiguration.Toggle(binding: binding) {
+            return String(model.autoFightSettings[key])
+        }
+        if let key = AutoFightConfiguration.Text(binding: binding) {
+            return model.autoFightSettings[key]
+        }
+        if let key = AutoFightConfiguration.Number(binding: binding) {
+            return String(model.autoFightSettings[key])
+        }
         if page == "MusicPage", let value = musicValue(binding) {
             return value
         }
@@ -112,9 +123,18 @@ final class WindowsUISession {
             if let value = storyDiagnosticValue(binding) { return value }
         }
         switch binding {
+        case "IsAutoComboFishRelief":
+            return String(model.autoComboSettings[.provider] == AutoComboPlanner.Provider.fishRelief.rawValue)
+        case "SwitchAutoComboRunButtonText": return model.autoComboRunning ? "停止运行" : "运行连招"
         case "IsTriggerButtonChecked", "TaskDispatcherEnabled": return String(model.captureStarted)
         case "CanManuallyAttachCapture": return String(model.canStartCapture)
         case "Config.AutoPickConfig.Enabled": return String(model.autoPickEnabled)
+        case "ShowVisualPickSettings": return String(model.gameControlScheme == .betterGI)
+        case "AutoPickDescription":
+            return model.gameControlScheme == .faritone
+                ? "BetterFI 同步名单，Faritone 在游戏内筛选物品并按 F 拾取"
+                : "根据选择的名单模式，自动按下 \(model.autoPickKey) 拾取/交互"
+        case "Config.MaskWindowConfig.MaskEnabled": return String(model.gameLogOverlayEnabled)
         case "Config.QuickTeleportConfig.Enabled": return String(model.quickTeleportSettings.enabled)
         case "Config.QuickTeleportConfig.HotkeyTpEnabled": return String(model.quickTeleportSettings.requiresHeldShortcut)
         case "QuickTeleportHoldShortcutText":
@@ -136,6 +156,7 @@ final class WindowsUISession {
         case "Config.AutoMusicGameConfig.MustCanorusLevel": return String(model.musicAlbumSettings.mustCanorus)
         case "Config.AutoMusicGameConfig.MusicLevel": return model.musicAlbumSettings.difficulty.rawValue
         case "GameAvailabilityText": return model.gameAvailabilityText
+        case "BackgroundRunningEnabled": return String(model.backgroundRunningEnabled)
         case "Config.TriggerInterval": return String(model.triggerInterval)
         case "Config.GenshinStartConfig.LinkedStartEnabled": return String(model.linkedStartEnabled)
         case "GenshinInstallStatusText": return model.genshinInstallStatusText
@@ -172,6 +193,12 @@ final class WindowsUISession {
     }
 
     func textBinding(_ path: String?) -> Binding<String>? {
+        if let key = AutoComboSettings.Field(binding: path), key != .apiKey {
+            return Binding(get: { self.model.autoComboSettings[key] }, set: { self.model.autoComboSettings[key] = $0 })
+        }
+        if let key = AutoFightConfiguration.Text(binding: path) {
+            return Binding(get: { self.model.autoFightSettings[key] }, set: { self.model.autoFightSettings[key] = $0 })
+        }
         if let key = AutoStorySettings.Key(binding: path), key == .priorities {
             return Binding(get: { self.model.storySettings[key] },
                            set: { self.model.setStorySetting(key, value: $0) })
@@ -179,6 +206,8 @@ final class WindowsUISession {
         switch path {
         case "ViewModel.SearchText":
             return Binding(get: { self.musicSearchText }, set: { self.musicSearchText = $0 })
+        case "Config.AutoFightConfig.TeamNames":
+            return Binding(get: { self.model.autoFightSettings.teamNames }, set: { self.model.autoFightSettings.teamNames = $0 })
         case "PickText": return Binding(get: { self.pickDraft.pick }, set: { self.pickDraft.pick = $0 })
         case "DoNotPickText": return Binding(get: { self.pickDraft.exclude }, set: { self.pickDraft.exclude = $0 })
         case "FuzzyDoNotPickText": return Binding(get: { self.pickDraft.fuzzy }, set: { self.pickDraft.fuzzy = $0 })
@@ -187,17 +216,26 @@ final class WindowsUISession {
     }
 
     func toggleBinding(_ path: String?) -> Binding<Bool>? {
+        if let key = AutoFightConfiguration.Toggle(binding: path) {
+            return Binding(get: { self.model.autoFightSettings[key] }, set: { self.model.autoFightSettings[key] = $0 })
+        }
         if let key = AutoStorySettings.Key(binding: path) {
             return Binding(get: { self.model.storySettings.enabled(key) },
                            set: { self.model.setStorySetting(key, value: String($0)) })
         }
         switch path {
-        case "ViewModel.UseBackgroundInput":
-            return Binding(get: { self.musicUsesBackgroundInput }, set: { self.musicUsesBackgroundInput = $0 })
+        case "Config.AutoFightConfig.FightFinishDetectEnabled":
+            return Binding(get: { self.model.autoFightSettings.detectFinish }, set: { self.model.autoFightSettings.detectFinish = $0 })
+        case "Config.AutoFightConfig.EnableCombatTargeting":
+            return Binding(get: { self.model.autoFightSettings.targetEnemies }, set: { self.model.autoFightSettings.targetEnemies = $0 })
+        case "BackgroundRunningEnabled", "ViewModel.UseBackgroundInput":
+            return Binding(get: { self.model.backgroundRunningEnabled }, set: { self.model.backgroundRunningEnabled = $0 })
         case "Config.GenshinStartConfig.LinkedStartEnabled":
             return Binding(get: { self.model.linkedStartEnabled }, set: { self.model.linkedStartEnabled = $0 })
         case "Config.AutoPickConfig.Enabled":
             return Binding(get: { self.model.autoPickEnabled }, set: { self.model.setAutoPickEnabled($0) })
+        case "Config.MaskWindowConfig.MaskEnabled":
+            return Binding(get: { self.model.gameLogOverlayEnabled }, set: { self.model.gameLogOverlayEnabled = $0 })
         case "Config.QuickTeleportConfig.Enabled":
             return Binding(get: { self.model.quickTeleportSettings.enabled }, set: { self.model.setQuickTeleportEnabled($0) })
         case "Config.QuickTeleportConfig.HotkeyTpEnabled":
@@ -236,6 +274,12 @@ final class WindowsUISession {
             return action
         }
         switch command {
+        case "SwitchAutoComboRunCommand":
+            if model.autoComboRunning { return model.toggleAutoComboFight }
+            guard model.soloTaskStartBlockReason == nil else { return nil }
+            return model.toggleAutoComboFight
+        case "FetchAutoComboModelListCommand":
+            return model.fetchAutoComboModels
         case "StartTriggerCommand" where model.canStartCapture:
             return model.startCapture
         case "StopTriggerCommand":
@@ -265,11 +309,13 @@ final class WindowsUISession {
         case "CancelCommand" where page.hasPrefix("AutoPick"):
             return { self.closePickRules?() }
         case "OpenDevToolsCommand" where page == "MapPathingPage":
-            return { self.dialog = .routes }
+            return { self.routeWindows.show(.tools, in: self) }
         case "OpenSettingsCommand" where page == "MapPathingPage":
-            return { self.dialog = .routeSettings }
+            return { self.routeWindows.show(.settings, in: self) }
         case "OpenScriptsFolderCommand" where page == "MapPathingPage":
             return openRoutesFolder
+        case "OpenLocalScriptRepoCommand" where page == "MapPathingPage":
+            return { self.routeWindows.show(.repository, in: self) }
         case "OpenScriptsFolderCommand" where page == "JsListPage":
             return { self.dialog = .scripts }
         case "AddScriptGroupCommand" where !model.isBusy:
@@ -386,16 +432,11 @@ final class WindowsUISession {
     }
 
     func refreshRoutes() {
-        guard let files = FileManager.default.enumerator(at: MapRouteLibrary.routes,
-                                                        includingPropertiesForKeys: [.isRegularFileKey],
-                                                        options: [.skipsHiddenFiles]) else {
-            routeFiles = []
-            return
+        do {
+            routeTree = FileManager.default.fileExists(atPath: MapRouteLibrary.routes.path) ? try MapRouteLibrary.tree() : []
+        } catch {
+            model.showMapError(error)
         }
-        routeFiles = files.compactMap { $0 as? URL }.filter {
-            $0.pathExtension.lowercased() == "json" &&
-                (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-        }.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 
     /// 自动演奏页的界面状态。曲库扫描和播放后端尚未接入。
@@ -441,9 +482,7 @@ final class WindowsUISession {
         case "ViewModel.IsPaused": return "false"
         case "ViewModel.InputModeDisplayText": return musicUsesBackgroundInput ? "后台" : "前台"
         case "ViewModel.InputModeToolTip":
-            return musicUsesBackgroundInput
-                ? "已选后台输入。曲库播放尚未移植。"
-                : "已选前台输入。曲库播放尚未移植。"
+            return "与启动页的「后台运行」共用开关，影响 Faritone 千音雅集、剧情和邀约。曲库播放尚未移植。"
         case "ViewModel.UseBackgroundInput": return String(musicUsesBackgroundInput)
         default: return nil
         }
@@ -467,14 +506,65 @@ final class WindowsUISession {
     }
 
     func openRoute(_ file: URL) {
+        guard model.soloTaskStartBlockReason == nil else { return }
         do {
             try model.maps.open(file)
-            dialog = .routes
+            routeWindows.show(.editor, in: self)
         } catch { model.showMapError(error) }
     }
 
+    func showRouteDetail(_ node: MapRouteLibrary.Node) {
+        do {
+            if let children = node.children {
+                let readme = node.url.appending(path: "README.md")
+                let attributes = try? readme.resourceValues(forKeys: [.fileSizeKey, .isSymbolicLinkKey])
+                let text = if let size = attributes?.fileSize, size <= 128_000, attributes?.isSymbolicLink != true {
+                    (try? String(contentsOf: readme, encoding: .utf8)) ?? ""
+                } else { "" }
+                routeDetail = (node, !text.isEmpty, text.isEmpty ? "这是一个目录，包含多个地图追踪任务。\n\n包含 \(children.count) 个子项" : text)
+            } else {
+                let route = try MapRouteLibrary.read(node.url)
+                routeDetail = route.description.isEmpty ? nil : (node, false, route.description)
+            }
+        } catch { model.showMapError(error) }
+    }
+
+    func removeRoute(_ node: MapRouteLibrary.Node) {
+        guard model.soloTaskStartBlockReason == nil else { return }
+        do {
+            try MapRouteLibrary.moveToTrash(node)
+            refreshRoutes()
+            model.presentMessage("已将「\(node.name)」移到废纸篓。")
+        } catch { model.showMapError(error) }
+    }
+
+    func importRoutes(_ files: [URL]) {
+        guard model.soloTaskStartBlockReason == nil else { return }
+        var imported = 0
+        var firstError: (any Error)?
+        for file in files {
+            do {
+                _ = try MapRouteLibrary.importRoute(MapRouteLibrary.read(file), named: file.lastPathComponent)
+                imported += 1
+            } catch {
+                if firstError == nil { firstError = error }
+            }
+        }
+        refreshRoutes()
+        if let firstError {
+            model.presentMessage("已导入 \(imported) 条路线，\(files.count - imported) 条失败。\(firstError.localizedDescription)")
+        } else {
+            model.presentMessage("已导入 \(imported) 条路线。")
+        }
+    }
+
     func runRoute(_ file: URL) {
-        do { model.startRoute(try MapRouteLibrary.read(file)) } catch { model.showMapError(error) }
+        guard model.soloTaskStartBlockReason == nil else { return }
+        do {
+            let route = try MapRouteLibrary.read(file)
+            dialog = nil
+            model.startRoute(route)
+        } catch { model.showMapError(error) }
     }
 
     func entryEnabled(_ id: UUID) -> Binding<Bool> {
@@ -551,6 +641,7 @@ final class WindowsUISession {
     private static let documentation = [
         "GoToWikiUrlCommand": "doc.html",
         "GoToAutoMusicGameUrlCommand": "feats/task/music.html",
+        "GoToAutoFightUrlCommand": "feats/task/domain.html",
         "GoToPathingUrlCommand": "feats/autos/pathing.html",
         "GoToJsScriptUrlCommand": "feats/autos/jsscript.html",
         "GoToScriptGroupUrlCommand": "feats/autos/dispatcher.html"

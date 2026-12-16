@@ -123,7 +123,7 @@ struct MapRoutePlot: View {
     }
 
     /// 在低分辨率资源上绘制预览，避免解码一整张高分辨率导航贴图。
-    private struct Backdrop: Sendable {
+    struct Backdrop: Sendable {
         let image: CGImage
         let left: Double
         let right: Double
@@ -139,7 +139,7 @@ struct MapRoutePlot: View {
             case .chasm, .enkanomiya, .sacredMountain, .templeOfSpace:
                 (file, origin, scale) = (scene.rawValue + "_0_1024", CGPoint(x: 2048, y: 2048), 1)
             case .bygoneEras: (file, origin, scale) = ("SeaOfBygoneEras_0_1024", CGPoint(x: 6144, y: 3072), 1)
-            case .moonCanon: return nil
+            case .moonCanon: (file, origin, scale) = ("MoonCanon_0_1024_SIFT.mat", CGPoint(x: 11264, y: 4096), 1)
             }
             guard let root = Bundle.main.resourceURL,
                   let source = CGImageSourceCreateWithURL(root.appending(path: "Recognition/MapAssets/\(scene.rawValue)/\(file).png") as CFURL, nil),

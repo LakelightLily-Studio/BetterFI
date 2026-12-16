@@ -6,6 +6,7 @@ import Observation
 @Observable
 final class MapWorkspace {
     var route = MapRoute()
+    var runningRoute: MapRoute?
     var options: MapRouteOptions
     var groups: [MapDispatchGroup]
     var records: [MapRouteRunRecord]
@@ -13,6 +14,7 @@ final class MapWorkspace {
     private(set) var editingFile: URL?
     private(set) var mapPosition: MapPlayerPosition?
     private(set) var isRecording = false
+    var onRecorded: ((MapPlayerPosition) -> Void)?
     @ObservationIgnored private var recordingMonitor: Any?
 
     init() {
@@ -46,6 +48,7 @@ final class MapWorkspace {
     func record(_ position: MapPlayerPosition, append: Bool) {
         mapPosition = position
         guard append else { return }
+        if let onRecorded { onRecorded(position); return }
         addPoint(x: position.x, y: position.y, type: route.points.isEmpty ? "teleport" : "path")
     }
 
@@ -84,8 +87,9 @@ final class MapWorkspace {
     func appendRun(_ route: MapRoute, account: String, succeeded: Bool, detail: String) throws {
         let record = MapRouteRunRecord(fingerprint: try MapRouteLibrary.key(for: route), route: route.name,
                                        account: account, endedAt: .now, succeeded: succeeded, detail: detail)
-        records.insert(record, at: 0)
-        try Self.write(records, file: "MapRouteRuns.json")
+        let updated = [record] + records
+        try Self.write(updated, file: "MapRouteRuns.json")
+        records = updated
     }
 
     func saveOptions() throws { try Self.write(options, file: "MapRouteOptions.json") }

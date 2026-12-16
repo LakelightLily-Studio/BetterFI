@@ -52,23 +52,7 @@ extension XamlControl {
                 }
             }
         case "TreeList" where page == "MapPathingPage":
-            ForEach(session.routeFiles, id: \.self) { file in
-                collectionRow(selected: session.selectedRouteFile == file, action: {
-                    session.selectedRouteFile = file
-                    session.openRoute(file)
-                }) {
-                    HStack(spacing: 8) {
-                        FluentIcon(symbol: "Document24", size: 16)
-                        Text(file.deletingPathExtension().lastPathComponent)
-                            .lineLimit(1)
-                    }
-                }
-                .contextMenu {
-                    Button("执行任务") { session.runRoute(file) }
-                        .disabled(session.model.isBusy)
-                    Button("刷新", action: session.refreshRoutes)
-                }
-            }
+            MapRouteLibraryRows(session: session, theme: theme)
         case "Runs":
             ForEach(session.model.maps.records) { record in
                 collectionRow(selected: session.selectedRecordID == record.id, action: { session.selectedRecordID = record.id }) {

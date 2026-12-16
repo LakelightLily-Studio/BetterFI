@@ -4,6 +4,29 @@ import CoreGraphics
 enum MapMaskProjection {
     static let fullArea = CGRect(x: 0, y: 0, width: 1, height: 1)
 
+    enum NativeView: Sendable {
+        case hidden
+        case big(MapScreenBounds)
+        case mini(MiniViewport)
+
+        static func validated(page: String?, map: MapScreenBounds?, mini: MiniViewport?,
+                              timestamp: UInt64?, now: UInt64) -> Self {
+            guard let timestamp, now >= timestamp, now - timestamp < 200 else { return .hidden }
+            if page == "map", let map, mini == nil,
+               [map.left, map.right, map.top, map.bottom].allSatisfy({ $0.isFinite && abs($0) <= 200_000 }),
+               map.left > map.right, map.top > map.bottom { return .big(map) }
+            if page == "hud", map == nil, let mini {
+                let area = mini.area
+                let radius = hypot(mini.halfWidth.x, mini.halfWidth.y)
+                guard area.x >= 0, area.y >= 0, area.width > 0, area.height > 0,
+                      area.x + area.width <= 1, area.y + area.height <= 1,
+                      radius > 1, radius < 500, mini.center.x.isFinite, mini.center.y.isFinite else { return .hidden }
+                return .mini(mini)
+            }
+            return .hidden
+        }
+    }
+
     /// 把识别在取帧缓冲区中的区域映射到实际窗口，缓冲区留边不占屏幕空间。
     static func windowArea(of area: CGRect, capturedContent: CGRect) -> CGRect {
         CGRect(x: (area.minX - capturedContent.minX) / capturedContent.width,

@@ -3,6 +3,7 @@ using BetterFI.Mac.Recognition;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using BetterGenshinImpact.Core.Recognition.OpenCv.TemplateMatch;
+using Microsoft.ML.OnnxRuntime;
 using OpenCvSharp;
 
 try
@@ -34,6 +35,18 @@ try
     if (args is ["--map-self-test", var selfTestAssetDirectory])
     {
         MapRecognitionStream.SelfTest(selfTestAssetDirectory);
+        return 0;
+    }
+
+    if (args is ["--combat-self-test", var combatMapAssets, var combatUiAssets])
+    {
+        MapRecognitionStream.CombatSelfTest(combatMapAssets, combatUiAssets);
+        return 0;
+    }
+
+    if (args is ["--route-self-test", var routeMapAssets, var routeUiAssets])
+    {
+        MapRecognitionStream.RouteSelfTest(routeMapAssets, routeUiAssets);
         return 0;
     }
 
@@ -268,6 +281,12 @@ catch (Exception exception)
 {
     Console.Error.WriteLine(exception.Message);
     return 1;
+}
+finally
+{
+    // 各模式先释放会话。本地环境由进程统一释放，避免 dylib 退出析构的顺序问题。
+    if (OrtEnv.IsCreated)
+        OrtEnv.Instance().Dispose();
 }
 
 /// <summary>以 Windows 拾取任务的 1080P 搜索区域和默认阈值检查 F 键提示。</summary>

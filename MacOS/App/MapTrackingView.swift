@@ -19,7 +19,7 @@ struct MapTrackingView: View {
                 Spacer()
                 Button("运行设置", systemImage: "gearshape") { showsSettings = true }
             }
-            .disabled(model.isBusy || maps.isRecording)
+            .disabled(model.soloTaskStartBlockReason != nil)
             HStack(spacing: 12) {
                 TextField("路线名称", text: $maps.route.name)
                     .modifier(FluentFieldStyle())
@@ -35,10 +35,10 @@ struct MapTrackingView: View {
                     Text("SIFT").tag("SIFT")
                 }
             }
-            .disabled(model.isBusy || maps.isRecording)
+            .disabled(model.soloTaskStartBlockReason != nil)
 
             MapRoutePlot(workspace: maps)
-                .disabled(model.isBusy)
+                .disabled(model.isSoloTaskRunning)
 
             HStack {
                 Button("读取当前位置", systemImage: "location.viewfinder") { model.locateRoutePoint(append: false) }
@@ -54,14 +54,14 @@ struct MapTrackingView: View {
                 Spacer()
                 Button("运行路线", systemImage: "play.fill") { model.startRoute(maps.route) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(model.isBusy || maps.isRecording || maps.route.points.isEmpty)
+                    .disabled(model.soloTaskStartBlockReason != nil || maps.route.points.isEmpty)
             }
             if maps.isRecording {
                 Text("在原神内按 Control–Option–R 添加路径点。").foregroundStyle(.secondary)
             }
 
             MapRoutePointList(workspace: maps)
-                .disabled(model.isBusy)
+                .disabled(model.isSoloTaskRunning)
         }
         .sheet(isPresented: $showsSettings) {
             MapRouteSettingsView(options: $maps.options) {

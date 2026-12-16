@@ -1,4 +1,6 @@
+#if !MACOS_RECOGNITION
 using BetterGenshinImpact.GameTask.AutoFight.Config;
+#endif
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -201,6 +203,7 @@ internal static class AvatarProfiles
     static AvatarProfiles()
     {
         // Name 必须是标准角色名，写错直接抛异常，防止上线后才发现描述匹配不上
+#if !MACOS_RECOGNITION
         var knownNames = DefaultAutoFightConfig.CombatAvatarNames;
         var invalidNames = Profiles.Where(p => !knownNames.Contains(p.Name)).Select(p => p.Name).ToList();
         if (invalidNames.Count > 0)
@@ -208,6 +211,7 @@ internal static class AvatarProfiles
             throw new Exception($"AvatarProfiles 中存在非法角色名（不在 combat_avatar.json 名单内）：{string.Join("、", invalidNames)}");
         }
 
+#endif
         // 标签必须合法，且每条有且仅有一个元素标签（AutoComboBuildPrompts 的队伍段落依赖它还原"X元素角色"前缀）
         var invalidTags = Profiles.SelectMany(p => p.Tags).Where(t => !ValidTags.Contains(t)).Distinct().ToList();
         if (invalidTags.Count > 0)

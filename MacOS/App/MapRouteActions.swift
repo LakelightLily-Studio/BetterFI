@@ -22,6 +22,7 @@ enum MapRouteActions {
 
     @MainActor static func validate(_ route: MapRoute, options: MapRouteOptions) throws {
         guard !route.points.isEmpty else { throw MapRouteError("路线没有路径点。") }
+        try route.validateCoordinates()
         let types = ["path", "target", "teleport", "orientation"]
         let modes = ["walk", "run", "dash", "climb", "fly", "jump", "swim"]
         for (index, point) in route.points.enumerated() {
@@ -40,12 +41,12 @@ enum MapRouteActions {
             if point.action == "set_time" { _ = try MapGameActions.parseClock(point.actionParameters) }
             if point.action == "combat_script" || point.action == "fight" {
                 let script = point.action == "fight" && point.actionParameters.isEmpty ? options.fightStrategy : point.actionParameters
-                _ = try MapCombatCommands.parse(script)
+                if point.action == "combat_script" || !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    _ = try CombatStrategyLibrary.normalized(MapCombatCommands.parse(script))
+                }
             }
-            if options.actionSlot(for: point.action) == 0,
-               ["nahida_collect", "linnea_mining", "hydro_collect", "electro_collect", "anemo_collect",
-                "pyro_collect", "mining", "pick_up_collect"].contains(point.action) {
-                throw MapRouteError("\(prefix)使用「\(title(point.action))」。请先在运行设置中指定对应角色槽位。")
+            if !(0...MapRouteOptions.slotKeys.count).contains(options.actionSlot(for: point.action)) {
+                throw MapRouteError("\(prefix)的「\(title(point.action))」角色槽位须为 1～4，或设为自动识别。")
             }
         }
     }

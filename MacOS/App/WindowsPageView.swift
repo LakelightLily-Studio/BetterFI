@@ -26,6 +26,29 @@ struct WindowsPageView: View {
                     XamlControl(node: document, presentation: presentation)
                 }
             }
+            .overlay(alignment: .trailing) {
+                if name == "MapPathingPage", let detail = session.routeDetail {
+                    Color.black.opacity(0.2).onTapGesture { session.routeDetail = nil }
+                    VStack(alignment: .leading, spacing: 20) {
+                        Text(detail.node.name).font(fluentFont(20, .bold)).lineLimit(2)
+                        FluentScrollView {
+                            if detail.markdown, let text = try? AttributedString(markdown: detail.text,
+                                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+                                Text(text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                            } else {
+                                Text(detail.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    .padding(20).frame(width: detail.markdown ? 450 : 350)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                    .background(theme.mica).shadow(color: .black.opacity(0.18), radius: 12)
+                    .transition(.move(edge: .trailing))
+                    .onExitCommand { session.routeDetail = nil }
+                }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: session.routeDetail?.node.id)
+            .onDisappear { if name == "MapPathingPage" { session.routeDetail = nil } }
             .environment(\.openURL, OpenURLAction { url in
                 guard url.scheme == "betterfi-ui" else { return .systemAction }
                 guard let command = session.action(url.lastPathComponent, page: name) else { return .discarded }

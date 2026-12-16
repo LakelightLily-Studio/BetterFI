@@ -26,6 +26,14 @@ struct MapRoutePointEditor: View {
                     ForEach(moveModes, id: \.0) { code, title in Text(title).tag(code) }
                 }
             }
+            if point.isGroundTravel && ["path","target"].contains(point.type) && point.action.isEmpty {
+                GridRow {
+                    Text("单种物品采集数量")
+                    TextField("留空则按坐标停稳", text: Binding(get: { point.pickupCountText },
+                                                           set: { point.pickupCountText = $0 }))
+                        .modifier(FluentFieldStyle())
+                }
+            }
             GridRow {
                 Picker("动作", selection: $point.action) {
                     if !MapRouteActions.supported.contains(where: { $0.code == point.action }) { Text(point.action).tag(point.action) }

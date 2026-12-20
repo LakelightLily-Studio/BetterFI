@@ -151,7 +151,24 @@ enum FaritoneIPCChecks {
         } catch let error as MapRouteError { precondition(error.message.contains("禁止启动")) }
         let api = MapScriptGameAPI(game: game, controlScheme: .faritone, fightReference: "", fightOptions: .init(),
                                    combo: nil, status: { _ in }, pick: { _ in fatalError("脚本不能调用图像拾取") })
-        for command in ["game.autoFight", "game.combatScript", "game.setTime", "game.switchParty"] {
+        var detector = FaritoneCombat.FinishDetector()
+        let start = ContinuousClock.now
+        for (seq, ms, engaged, expected) in [(1, 0, false, false), (2, 10, true, false), (3, 20, false, false),
+                                             (3, 600, false, false), (4, 610, nil, false), (5, 620, false, false),
+                                             (6, 1100, false, true)] as [(UInt64, Int, Bool?, Bool)] {
+            let finished = try detector.observe(.init(sequence: seq, timestamp: seq, engaged: engaged, targetYawError: nil),
+                                                at: start + .milliseconds(ms), enabled: true, delay: .milliseconds(400))
+            precondition(finished == expected)
+        }
+        let held = try FaritoneCombat.compile(MapCombatCommands.parse("keydown(e),wait(0.3),keyup(e)"))
+        precondition(held.count == 1 && held[0].action == .nativeHold("E", .milliseconds(300)))
+        for script in ["keydown(e),attack,keyup(e)", "moveby(1,2)", "charge(4)", "walk(wa,1)"] {
+            do {
+                _ = try FaritoneCombat.compile(MapCombatCommands.parse(script))
+                fatalError("不应执行不能精确表达的动作")
+            } catch is MapRouteError {}
+        }
+        for command in ["game.setTime", "game.switchParty"] {
             do {
                 _ = try await api.execute(command, json: "{}")
                 fatalError("不应执行依赖识图的脚本动作")
@@ -170,6 +187,19 @@ enum FaritoneIPCChecks {
               let pid = Int32(arguments[3]) else { fatalError("请使用 FaritoneIPCChecks.py 启动隔离测试") }
         let client = FaritoneRouteTelemetry(socketPath: arguments[2], token: nil)
         switch arguments[1] {
+        case "native-combat":
+            let ready = try await client.connectControl(expectedPID: pid, requiring: ["combat.action", "combat.state"])
+            precondition(ready)
+            let unknown = try await client.combatState()
+            precondition(unknown.engaged == nil && unknown.targetYawError == nil)
+            let observed = try await client.combatState()
+            precondition(observed.engaged == true && observed.targetYawError == 30)
+            try await client.combatInput("MouseLeft", milliseconds: 65) {}
+            do {
+                try await client.combatInput("Q", milliseconds: 90) {}
+                fatalError("过期快照不能出招")
+            } catch is FaritoneRouteTelemetry.Failure {}
+            await client.close()
         case "guide":
             guard try await client.connectControl(expectedPID: pid, requiring: ["instrument.guide"]) else { fatalError("缺少琴键引导") }
             for chord in ["ZAQ", "Q", ""] { try await client.instrumentGuide(chord, check: {}) }

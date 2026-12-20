@@ -167,7 +167,7 @@ final class MapRouteExecutor {
                 status("Faritone 暂不能确认营养袋，已跳过路线自动吃药。")
                 Self.logger.notice("Faritone 路线跳过自动吃药，不使用截图确认道具。")
             }
-            let actions = ["", "force_tp", "stop_flying", "pick_around", "use_gadget", "log_output"]
+            let actions = ["", "force_tp", "stop_flying", "pick_around", "use_gadget", "log_output", "combat_script", "fight"]
             if let index = route.points.firstIndex(where: { !actions.contains($0.action) }) {
                 throw MapRouteError("第 \(index + 1) 点的「\(MapRouteActions.title(route.points[index].action))」仍需识图，请使用原版方案。")
             }
@@ -331,7 +331,14 @@ final class MapRouteExecutor {
             }
         }
         if !leavesByGlider && (!replaying || ["combat_script", "stop_flying"].contains(point.action)) {
-            try await act(at: point, splitLoot: splitLoot, enablePick: allowPickup)
+            do {
+                try await act(at: point, splitLoot: splitLoot, enablePick: allowPickup)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch where telemetry != nil && ["fight", "combat_script"].contains(point.action) {
+                // 战斗可能已投递部分输入，不能按导航故障重试整段。
+                throw FaritoneRouteTelemetry.Failure(message: error.localizedDescription, permanent: true)
+            }
         }
         // 仅在采集目标、落地或段末补查迟到的提示，普通途径点不再停下轮询。
         if allowPickup && !observedClimb && (point.type == "target" || leavesByGlider ||
@@ -962,6 +969,7 @@ final class MapRouteExecutor {
         case "pick_around":
             try await pickAround(turns: min(max(Int(point.actionParameters) ?? 1, 1), 6))
         case "combat_script":
+            defer { lastWalkSlot = nil }
             try await AutoFightTask(game: game, worker: worker, status: status).runOnce(
                 MapCombatCommands.parse(point.actionParameters), teamOverride: fightOptions.teamOverride)
             lastWalkSlot = nil
@@ -974,8 +982,9 @@ final class MapRouteExecutor {
                 runOptions.loot.gather = false
             }
             func fight() async throws {
-                let task = AutoFightTask(game: game, worker: worker, status: status) { image in
-                    if let telemetry = self.telemetry { return try await self.nativePick(telemetry, false) }
+                let task = AutoFightTask(game: game, worker: worker, status: status, nativePick: {
+                    try await self.nativePick($0, false)
+                }) { image in
                     return try await self.pick(image)
                 }
                 defer { lastWalkSlot = nil }

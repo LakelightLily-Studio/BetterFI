@@ -440,6 +440,17 @@ if __name__ == '__main__':
     args = parser.parse_args()
     subprocess.run([args.executable, 'native-only'], check=True, timeout=8)
     print('native-only OK')
+    def native_combat(exchange):
+        unknown = dict(version=1, seq=42, ts=100, observed=False, in_world=True, engaged=False)
+        exchange('combat.state', dict(version=1), unknown)
+        observed = dict(unknown, observed=True, engaged=True, observed_ms=99, expires_ms=349,
+                        actor_id='1', epoch='2', target_present=True, target=dict(id='3', yaw_error_deg=30))
+        exchange('combat.state', dict(version=1), observed)
+        exchange('combat.state', dict(version=1), unknown)
+        exchange('combat.action', dict(version=1, key='MouseLeft', confirm='input', duration_ms=65, timeout_ms=1065),
+                 dict(version=1, confirm='input', submitted=True, key_up=True, baseline_seq=42, submitted_ms=101))
+        exchange('combat.state', dict(version=1), dict(observed, expires_ms=100))
+    run_mock(args.executable, 'native-combat', {'combat.state': True, 'combat.action': True}, native_combat)
     def guide(exchange):
         for keys in ('ZAQ', 'Q', ''):
             exchange('instrument.guide', dict(keys=keys), dict(submitted=True, keys=keys))

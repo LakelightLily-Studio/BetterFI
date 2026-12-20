@@ -26,16 +26,18 @@ final class MapScriptGameAPI {
     private let fightOptions: AutoFightTask.Options
     private let combo: AutoComboPlan?
     private let status: (String) -> Void
+    private let nativePick: FaritoneCombat.Pick?
     private let pick: (CGImage) async throws -> Bool
 
     init(game: MapGameSession, controlScheme: GameControlScheme, fightReference: String, fightOptions: AutoFightTask.Options, combo: AutoComboPlan?,
-         status: @escaping (String) -> Void, pick: @escaping (CGImage) async throws -> Bool) {
+         nativePick: FaritoneCombat.Pick? = nil, status: @escaping (String) -> Void, pick: @escaping (CGImage) async throws -> Bool) {
         self.game = game
         self.controlScheme = controlScheme
         self.fightReference = fightReference
         self.fightOptions = fightOptions
         self.combo = combo
         self.status = status
+        self.nativePick = nativePick
         self.pick = pick
     }
 
@@ -71,8 +73,8 @@ final class MapScriptGameAPI {
             let position = try await FaritoneRouteTelemetry().readPosition(expectedPID: game.processIdentifier, scene: scene)
             return command == "game.heading" ? String(position.heading) : try coordinates((position.x, position.y))
         }
-        // 其它原版命令会启用战斗识别或先打开菜单再识图，必须在任何输入之前拒绝。
-        if controlScheme == .faritone, command != "game.tp" {
+        // 其它原版命令会先打开菜单再识图，必须在任何输入之前拒绝。
+        if controlScheme == .faritone, !["game.tp", "game.autoFight", "game.combatScript"].contains(command) {
             throw MapRouteError("Faritone 暂不支持无识图脚本命令「\(command)」。")
         }
         let worker = await recognizer(scene, method: method)
@@ -84,7 +86,7 @@ final class MapScriptGameAPI {
                 throw MapRouteError("脚本传入的战斗策略必须引用本机策略库。")
             }
             let options = arguments.fight?.applying(to: fightOptions) ?? fightOptions
-            let task = AutoFightTask(game: game, worker: worker, status: status, pick: pick)
+            let task = AutoFightTask(game: game, worker: worker, status: status, nativePick: nativePick, pick: pick)
             do {
                 try await task.run(CombatStrategyLibrary.candidates(for: reference, combo: combo),
                                    autoMatch: CombatStrategyLibrary.isAutomatic(reference), options: options)

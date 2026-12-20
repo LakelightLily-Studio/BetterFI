@@ -235,7 +235,7 @@ final class GameProbeModel {
     }
 
     var canUseAutoFightShortcut: Bool {
-        guard gameControlScheme == .betterGI, autoFightRunning || soloTaskStartBlockReason == nil,
+        guard autoFightRunning || soloTaskStartBlockReason == nil,
               captureConnection?.window.isGame != false, let app = gameApplication else { return false }
         return PlayCoverGame.isForeground(app)
     }
@@ -782,10 +782,7 @@ final class GameProbeModel {
             showToast("请先启动原神，再开始自动战斗。")
             return
         }
-        guard gameControlScheme == .betterGI else {
-            showToast("Faritone 暂不支持无识图自动战斗和连招。")
-            return
-        }
+        let scheme = gameControlScheme
         let combo = comboPlan
         var options = autoFightSettings.options
         options.pickDuringCombat = autoPickEnabled
@@ -793,13 +790,20 @@ final class GameProbeModel {
         dismissToast()
         run(in: app, allowWhilePicking: true, autoFight: true, autoCombo: reference == CombatStrategyLibrary.autoCombo) { app in
             let candidates = try CombatStrategyLibrary.candidates(for: reference, combo: combo)
-            try self.requireScreenAccess()
-            try self.requireInputAccess()
-            try await self.prepareInput(in: app)
-            let game = try await MapGameSession(app: app, windowID: windowID)
-            let worker = MapRecognitionWorker(scene: .teyvat, method: "SIFT")
+            let game: MapGameSession
+            if scheme == .faritone {
+                game = try await self.prepareMapGame(app)
+            } else {
+                try self.requireScreenAccess()
+                try self.requireInputAccess()
+                try await self.prepareInput(in: app)
+                game = try await MapGameSession(app: app, windowID: windowID)
+            }
+            let worker = MapRecognitionWorker(scene: .teyvat, method: "SIFT", scheme: scheme)
             do {
-                let task = AutoFightTask(game: game, worker: worker, status: { self.status = $0 }) { image in
+                let task = AutoFightTask(game: game, worker: worker, status: { self.status = $0 }, nativePick: {
+                    try await self.pickUsingFaritone($0, waitForChange: false)
+                }) { image in
                     try await self.pickDuringTask(image, game: game)
                 }
                 do {
@@ -826,18 +830,20 @@ final class GameProbeModel {
             return
         }
         let windowID = captureConnection?.window.id
-        guard gameControlScheme == .betterGI else {
-            showToast("Faritone 暂不支持无识图建树。")
-            return
-        }
+        let scheme = gameControlScheme
         let settings = autoComboSettings.snapshot
         let manualTeam = autoFightSettings.teamNames
         dismissToast()
         run(in: app, allowWhilePicking: true, comboBuild: true) { app in
-            try self.requireScreenAccess()
-            try await self.prepareInput(in: app)
-            let game = try await MapGameSession(app: app, windowID: windowID)
-            let worker = MapRecognitionWorker(scene: .teyvat, method: "SIFT")
+            let game: MapGameSession
+            if scheme == .faritone {
+                game = try await self.prepareMapGame(app)
+            } else {
+                try self.requireScreenAccess()
+                try await self.prepareInput(in: app)
+                game = try await MapGameSession(app: app, windowID: windowID)
+            }
+            let worker = MapRecognitionWorker(scene: .teyvat, method: "SIFT", scheme: scheme)
             let party: [String]
             let profiles: AutoComboPlanner.Profiles
             do {
@@ -866,7 +872,7 @@ final class GameProbeModel {
             do {
                 let gateway: String?
                 if configuration.provider == .fishRelief {
-                    let worker = MapRecognitionWorker(scene: .teyvat, method: "SIFT")
+                    let worker = MapRecognitionWorker(scene: .teyvat, method: "SIFT", scheme: gameControlScheme)
                     do {
                         gateway = try await worker.comboProfiles(for: ["香菱"]).endpoint
                         await worker.close()
@@ -1997,7 +2003,9 @@ final class GameProbeModel {
         var fight = combatConfiguration(combat)
         fight.options.pickDuringCombat = options.autoPick || autoPickEnabled
         let gameAPI = MapScriptGameAPI(game: game, controlScheme: gameControlScheme, fightReference: fight.reference,
-                                       fightOptions: fight.options, combo: comboPlan) {
+                                       fightOptions: fight.options, combo: comboPlan, nativePick: {
+            try await self.pickUsingFaritone($0, waitForChange: false)
+        }) {
             self.status = $0
         } pick: { image in
             try await self.pickDuringTask(image, game: game)

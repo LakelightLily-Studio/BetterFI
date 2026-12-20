@@ -60,14 +60,15 @@ final class AutoFightTask {
     private enum SearchResult { case foundEnemy, missed, unavailable }
     private struct SearchLimit: Error {}
 
+    private let native: FaritoneCombat?
     private let game: MapGameSession
     private let worker: MapRecognitionWorker
     private let status: (String) -> Void
     private let pick: ((CGImage) async throws -> Bool)?
     private let overlay = CombatDetectionOverlay()
     private let skillOverlay = CombatDetectionOverlay()
-    private let damageReader = CombatDamageReader()
-    private let textReader = MapTextReader()
+    private lazy var damageReader = CombatDamageReader()
+    private lazy var textReader = MapTextReader()
     private var selectedSlot: Int?
     private var team: [CombatStrategyLibrary.Avatar?] = []
     private var skillReadyAt: [Int: ContinuousClock.Instant] = [:]
@@ -91,7 +92,8 @@ final class AutoFightTask {
     private var triedIdentifyActiveAvatar = false
 
     init(game: MapGameSession, worker: MapRecognitionWorker, status: @escaping (String) -> Void,
-         pick: ((CGImage) async throws -> Bool)? = nil) {
+         nativePick: FaritoneCombat.Pick? = nil, pick: ((CGImage) async throws -> Bool)? = nil) {
+        native = game.nativeAvatars ? FaritoneCombat(game: game, pick: nativePick) : nil
         self.game = game
         self.worker = worker
         self.status = status
@@ -105,8 +107,35 @@ final class AutoFightTask {
 
     func run(_ strategies: [CombatStrategyLibrary.Strategy], autoMatch: Bool, options: Options,
              requireConfirmedFinish: Bool = false) async throws {
+        try await withSession(team: options.teamOverride, options: options) {
+            try await runBattle(strategies, autoMatch: autoMatch, options: options, requireConfirmedFinish: requireConfirmedFinish)
+        }
+    }
+
+    /// 每次运行重新协商原生能力。取消或异常时断开连接以归还输入。
+    private func withSession<T>(team: String, options: Options?, readOnly: Bool = false,
+                                body: @MainActor () async throws -> T) async throws -> T {
+        guard let native else { return try await body() }
+        do {
+            try await native.open(team: team, options: options, readOnly: readOnly)
+            self.team = native.names.map(Self.knownAvatar)
+            selectedSlot = try await native.sample().active_slot
+            let value = try await body()
+            await native.client.close()
+            return value
+        } catch {
+            await native.client.close()
+            throw error
+        }
+    }
+
+    private func runBattle(_ strategies: [CombatStrategyLibrary.Strategy], autoMatch: Bool, options: Options,
+                           requireConfirmedFinish: Bool) async throws {
         defer { overlay.hide() }
         let strategy = try await prepareFight(strategies, autoMatch: autoMatch, options: options)
+        if native != nil, options.guardianSlot != nil && options.guardianBurst {
+            throw MapRouteError("Faritone 暂无爆发就绪读数，请关闭盾奶位爆发。")
+        }
         battleStarted = .now
         lastCheck = battleStarted
         sawEliteExperience = false
@@ -115,6 +144,8 @@ final class AutoFightTask {
             group.addTask {
                 do {
                     try await self.fight(strategy, options: options)
+                    return .confirmed
+                } catch is FaritoneCombat.Finished {
                     return .confirmed
                 } catch is SearchLimit {
                     return .searchLimit
@@ -132,7 +163,14 @@ final class AutoFightTask {
             let reason = exit == .timeLimit ? "已到达自动战斗时限" : "旋转寻敌次数达到上限"
             throw MapRouteError("\(reason)，清场未确认。")
         }
-        try await collectAfterBattle(options, allowPartySwitch: exit == .confirmed)
+        if let native {
+            if exit == .confirmed {
+                try await native.collect(turns: battleTurns)
+                status("Faritone 已确认脱战。")
+            } else if requireConfirmedFinish {
+                throw MapRouteError("Faritone 未确认清场，停止路线。")
+            }
+        } else { try await collectAfterBattle(options, allowPartySwitch: exit == .confirmed) }
         switch exit {
         case .confirmed: break
         case .timeLimit: status("已到达自动战斗时限，出招已停止，清场未确认。")
@@ -144,6 +182,11 @@ final class AutoFightTask {
     func runOnce(_ commands: [MapCombatCommands.Command], teamOverride: String = "") async throws {
         defer { overlay.hide() }
         let commands = try CombatStrategyLibrary.normalized(commands)
+        if native != nil {
+            return try await withSession(team: teamOverride, options: nil) {
+                _ = try await execute(commands, round: 1, options: nil)
+            }
+        }
         try await waitForPlayableFrame()
         if !teamOverride.isEmpty || commands.contains(where: { if case .avatar = $0.target { true } else { false } }) {
             try await loadParty(override: teamOverride)
@@ -153,10 +196,12 @@ final class AutoFightTask {
 
     private func prepareFight(_ strategies: [CombatStrategyLibrary.Strategy], autoMatch: Bool,
                               options: Options) async throws -> CombatStrategyLibrary.Strategy {
-        status("自动战斗 · 等待游戏画面")
-        try await waitForPlayableFrame()
+        if native == nil {
+            status("自动战斗 · 等待游戏画面")
+            try await waitForPlayableFrame()
+        }
         guard let first = strategies.first else { throw MapRouteError("没有可运行的战斗策略。") }
-        if autoMatch || !first.names.isEmpty || first.conditional != nil || first.combo != nil || !options.teamOverride.isEmpty
+        if native == nil, autoMatch || !first.names.isEmpty || first.conditional != nil || first.combo != nil || !options.teamOverride.isEmpty
             || options.guardianSlot != nil || !options.cooldownRules.isEmpty {
             status("自动战斗 · 识别队伍")
             try await loadParty(override: options.teamOverride)
@@ -177,7 +222,7 @@ final class AutoFightTask {
             try await executeCombo(combo, options: options)
             return
         }
-        if options.finish.turnToFindEnemy && options.finish.initialSearch && !strategy.recording {
+        if native == nil && options.finish.turnToFindEnemy && options.finish.initialSearch && !strategy.recording {
             _ = try await searchForEnemy(options, startingWith: inspect())
         }
         if let conditional = strategy.conditional {
@@ -190,6 +235,7 @@ final class AutoFightTask {
         var options = options
         // 键鼠录制控制镜头和动作时序，只在整轮结束后做脱战检查。
         if strategy.recording {
+            native?.prepareRecording()
             options.targetEnemies = false
             options.finish.turnToFindEnemy = false
             options.guardianSlot = nil
@@ -198,13 +244,10 @@ final class AutoFightTask {
         if strategy.recording { commandOptions.pickDuringCombat = false }
         var round = 0
         while true {
-            let frame = try await inspect()
-            try await checkSwimming(frame, enabled: options.detectSwimming)
-            guard frame.playable else {
+            guard try await prepareTurn(options) else {
                 try await Task.sleep(for: .milliseconds(200))
                 continue
             }
-            try await serviceCombatFrame(frame, options: options)
             round += 1
             let title = strategy.title.isEmpty ? "自动战斗" : strategy.title
             status("\(title) · 第 \(round) 轮")
@@ -215,6 +258,19 @@ final class AutoFightTask {
                 return
             }
         }
+    }
+
+    /// 两套控制方案共用策略循环，仅原版消费画面。
+    private func prepareTurn(_ options: Options) async throws -> Bool {
+        if let native {
+            try await native.refresh()
+            return true
+        }
+        let frame = try await inspect()
+        try await checkSwimming(frame, enabled: options.detectSwimming)
+        guard frame.playable else { return false }
+        try await serviceCombatFrame(frame, options: options)
+        return true
     }
 
     private func loadParty(override: String) async throws {
@@ -269,17 +325,7 @@ final class AutoFightTask {
     }
 
     private func partyHUD(identify: Bool = false) async throws -> TeamHUD? {
-        if identify && game.nativeAvatars,
-           let state = try await game.withFaritone(["avatar.state"], action: { try await $0.avatarState() }) ?? nil,
-           let active = state.active, let layout = try await partyHUD(), !layout.coOp,
-           layout.slotCount == state.members.count, layout.activeSlot == active.slot - 1 {
-            let names = state.members.map { member in
-                Self.knownAvatar(member.identity)?.name ?? Self.knownAvatar(member.name)?.name
-            }
-            if names.allSatisfy({ $0 != nil }) {
-                return TeamHUD(coOp: layout.coOp, activeSlot: layout.activeSlot, team: names, slotCount: names.count, nameRegions: nil)
-            }
-        }
+        guard native == nil else { throw MapRouteError("原生战斗不能读取队伍截图。") }
         let image = try await game.capture()
         let result = try await worker.recognize(TeamHUD?.self,
                                                 command: identify ? .combatTeam : .combatParty, image: image)
@@ -308,6 +354,12 @@ final class AutoFightTask {
 
     /// 建树只读取队伍，不从此入口发送任何战斗输入。
     func recognizedParty(override: String) async throws -> [String] {
+        if let native {
+            return try await withSession(team: override, options: nil, readOnly: true) {
+                guard team.allSatisfy({ $0 != nil }) else { throw MapRouteError("原生角色名不完整，请手动指定队伍。") }
+                return native.names
+            }
+        }
         try await waitForPlayableFrame()
         try await loadParty(override: override)
         guard team.allSatisfy({ $0 != nil && $0?.nameEn != "Unknown" }) else {
@@ -346,18 +398,15 @@ final class AutoFightTask {
             usesComboSkills = false
             skillOverlay.hide()
         }
-        if options.finish.turnToFindEnemy && options.finish.initialSearch {
+        if native == nil && options.finish.turnToFindEnemy && options.finish.initialSearch {
             _ = try await searchForEnemy(options, startingWith: inspect())
         }
         var round = 0
         while true {
-            let frame = try await inspect()
-            try await checkSwimming(frame, enabled: options.detectSwimming)
-            guard frame.playable else {
+            guard try await prepareTurn(options) else {
                 try await Task.sleep(for: .milliseconds(160))
                 continue
             }
-            try await serviceCombatFrame(frame, options: options)
             round += 1
             status("自动连招 · 第 \(round) 轮")
             let executed = try await tick(plan.main, round: round, options: options)
@@ -391,7 +440,7 @@ final class AutoFightTask {
             comboFinished = try await execute(commands, round: round, options: options)
             return true
         case .cast(let skill, let name, let hold, let requireReady, let children, let repetition):
-            if requireReady || skill == .burst {
+            if requireReady || (native == nil && skill == .burst) {
                 let ready = try await comboSkillReady(skill, name: name, allowVariant: leadAvatar == name, options: options)
                 if !ready { return !requireReady }
             }
@@ -422,6 +471,11 @@ final class AutoFightTask {
                                  options: Options) async throws -> Bool {
         guard let index = team.firstIndex(where: { $0?.name == name }), let avatar = team[index] else { return false }
         let slot = index + 1
+        if let native {
+            if skill == .burst { throw MapRouteError("Faritone 暂无爆发就绪读数，无法判断该连招节点。") }
+            guard let cd = try await native.sample().members[index].game_skill_seconds else { throw MapRouteError("缺少战技冷却。") }
+            return cd == 0
+        }
         if skill == .burst {
             return try await burstReady(in: slot)
         }
@@ -496,6 +550,11 @@ final class AutoFightTask {
 
     /// 按 Windows 设置应用检测阻断、可见跳过、寻敌和前后延时。
     private func findEndOfFight(_ options: Options, afterSwitch: Bool = false) async throws -> Bool {
+        if let native {
+            lastCheck = .now
+            try await native.refresh()
+            return false
+        }
         overlay.hide()
         skillOverlay.hide()
         let finish = options.finish
@@ -681,6 +740,7 @@ final class AutoFightTask {
     }
 
     private func waitForPlayableFrame() async throws {
+        guard native == nil else { throw MapRouteError("原生战斗不能等待截图。") }
         for _ in 0..<8 {
             if try await inspect().playable { return }
             try await Task.sleep(for: .milliseconds(200))
@@ -715,6 +775,7 @@ final class AutoFightTask {
 
     /// 没有路线战斗点时，沿用原版独立任务的道成林神像恢复点。
     func recoverWithoutWaypoint(from interruption: any Error, scene: MapRouteScene) async throws {
+        guard native == nil else { throw interruption }
         let defeated = interruption is Defeated
         guard scene == .teyvat, defeated || interruption is Swimming else { throw interruption }
         status("自动战斗 · 前往七天神像恢复")
@@ -822,6 +883,15 @@ final class AutoFightTask {
                                     options: Options) async throws {
         let choices = strategy.choices.filter { $0.character.map(party.contains) ?? true }
         guard !choices.isEmpty else { throw MapRouteError("当前队伍没有可执行此 JSON 策略的角色。") }
+        let expressions = choices.map(\.expression).joined(separator: " ").lowercased()
+        if native != nil {
+            guard !expressions.contains("q-ready"), !strategy.actions.contains(where: \.ensureCast) else {
+                throw MapRouteError("Faritone 没有爆发就绪或动作成功回执，无法执行该条件策略。")
+            }
+            for commands in strategy.preActions + strategy.actions.map(\.commands) {
+                _ = try FaritoneCombat.compile(commands)
+            }
+        }
         let start = ContinuousClock.now
         lastCheck = start
         for commands in strategy.preActions {
@@ -832,15 +902,27 @@ final class AutoFightTask {
         var completed: ConditionalCombatStrategy.Evaluation.Completed?
         var round = 0
         while true {
-            let frame = try await inspect()
-            try await checkSwimming(frame, enabled: options.detectSwimming)
-            guard frame.playable else {
+            guard try await prepareTurn(options) else {
                 try await Task.sleep(for: .milliseconds(200))
                 continue
             }
-            try await serviceCombatFrame(frame, options: options)
-            let image = try await game.capture()
-            let skills = try await worker.recognize(Skills.self, command: .combatSkills, image: image)
+            let skills: Skills
+            if let native {
+                let state = try await native.sample()
+                if expressions.contains("low-hp"), state.active?.health.ratio == nil {
+                    throw MapRouteError("缺少原生生命值。")
+                }
+                if expressions.contains("e-ready") || expressions.contains("e-cd") {
+                    for member in state.members {
+                        guard let cd = member.game_skill_seconds else { throw MapRouteError("缺少原生战技冷却。") }
+                        skillReadyAt[member.slot] = .now + .seconds(cd)
+                    }
+                }
+                skills = Skills(activeSlot: state.active_slot.map { $0 - 1 }, burstReady: [], lowHealth: state.canRecover)
+            } else {
+                let image = try await game.capture()
+                skills = try await worker.recognize(Skills.self, command: .combatSkills, image: image)
+            }
             if let active = skills.activeSlot { selectedSlot = active + 1 }
             let now = ContinuousClock.now
             func name(at slot: Int) -> String? { team.indices.contains(slot - 1) ? team[slot - 1]?.name : nil }
@@ -938,8 +1020,12 @@ final class AutoFightTask {
     }
 
     /// 等待角色切换反馈，避免在技能动画未结束时把下一条指令发给旧角色。
-    private func switchSlot(_ slot: Int, allowNative: Bool = true) async throws {
-        guard slot != selectedSlot || (game.nativeAvatars && allowNative) else { return }
+    private func switchSlot(_ slot: Int) async throws {
+        if let native {
+            selectedSlot = try await native.sample(slot: slot).active_slot
+            return
+        }
+        guard slot != selectedSlot else { return }
         skillOverlay.hide()
         guard team.isEmpty || team.indices.contains(slot - 1) else {
             throw MapRouteError("游戏队伍没有第 \(slot) 个槽位。")
@@ -951,22 +1037,6 @@ final class AutoFightTask {
                 selectedSlot = slot
                 return
             }
-        }
-        if allowNative, initialHUD?.coOp == false,
-           let switched = try await game.withFaritone(["avatar.state", "avatar.switch"], action: { client in
-               guard let state = try await client.avatarState(), state.members.count == initialHUD?.slotCount,
-                     state.members.indices.contains(slot - 1) else { throw MapRouteError("Faritone 队伍槽位与画面不符。") }
-               let member = state.members[slot - 1]
-               if team.indices.contains(slot - 1), let expected = team[slot - 1],
-                  (Self.knownAvatar(member.identity) ?? Self.knownAvatar(member.name))?.name != expected.name {
-                   throw MapRouteError("Faritone 第 \(slot) 槽角色与策略不符。")
-               }
-               try self.game.checkCombatInput()
-               try await client.switchAvatar(slot, in: state)
-               return slot
-           }) {
-            selectedSlot = switched
-            return
         }
         for _ in 0..<4 {
             try game.checkCombatInput()
@@ -1025,13 +1095,6 @@ final class AutoFightTask {
             try await game.holdSkillAndSweep()
         case .holdThreeSeconds, nil:
             let duration: Duration = special == .holdThreeSeconds ? .seconds(3) : hold
-            if game.nativeAvatars, duration >= .milliseconds(1), duration <= .seconds(3) {
-                let milliseconds = Int((duration / .milliseconds(1)).rounded())
-                let sent: Void? = try await game.withFaritone(["combat.state", "combat.action"]) { client in
-                    try await client.pressSkill(milliseconds: milliseconds) { [game] in try game.checkCombatInput() }
-                }
-                if sent != nil { return }
-            }
             let release = try game.beginCombatInput(.key(kVK_ANSI_E))
             defer { game.release(release) }
             try await pause(duration)
@@ -1094,9 +1157,96 @@ final class AutoFightTask {
         }
     }
 
+    /// 原生命令按角色和回合筛选。所有输入经插件确认松键，绝不回退系统事件。
+    private func executeNative(_ native: FaritoneCombat, commands: [MapCombatCommands.Command],
+                               round: Int, options: Options?) async throws {
+        let available = commands.filter {
+            if case .avatar(let name) = $0.target { return native.names.contains(name) }
+            if case .slot(let slot) = $0.target { return native.names.indices.contains(slot - 1) }
+            return true
+        }
+        guard !available.isEmpty else { throw MapRouteError("当前原生队伍没有可执行的策略角色。") }
+        if options == nil, available.count != commands.count {
+            throw MapRouteError("单次战斗脚本包含不在队伍中的目标。")
+        }
+        let steps = try FaritoneCombat.compile(available.filter { $0.runs(in: round) })
+        let started = ContinuousClock.now
+        var previous: Int?
+        var skipped: Int?
+        if steps.isEmpty { try await pause(.milliseconds(100)) }
+        for step in steps {
+            try await native.refresh()
+            let requested: Int? = switch step.target {
+            case .current: nil
+            case .slot(let n): n
+            case .avatar(let name): native.names.firstIndex(of: name).map { $0 + 1 }
+            }
+            if let options, let requested, previous != requested {
+                battleTurns += 1
+                skipped = nil
+                let state = try await native.sample()
+                if let guardSlot = options.guardianSlot, state.members.indices.contains(guardSlot - 1) {
+                    guard let cd = state.members[guardSlot - 1].game_skill_seconds else { throw MapRouteError("盾奶位战技冷却未知。") }
+                    if cd == 0 {
+                        try await switchSlot(guardSlot)
+                        try await native.press("E", .milliseconds(options.guardianHold ? 800 : 90), slot: guardSlot)
+                        try await pause(.milliseconds(330))
+                    }
+                    if requested == guardSlot && (options.guardianSkip || options.guardianBurst) { skipped = requested }
+                }
+                if cooldownRules[native.names[requested - 1]] != nil {
+                    guard let cd = state.members[requested - 1].game_skill_seconds else { throw MapRouteError("战技冷却未知。") }
+                    if cd > 0 { skipped = requested }
+                }
+            }
+            previous = requested
+            if let skipped, skipped == requested { continue }
+            if requested == nil { skipped = nil }
+            let state = try await native.sample(slot: requested)
+            guard let active = state.active else { throw MapRouteError("出战角色失效。") }
+            let slot = active.slot
+            selectedSlot = slot
+            switch step.action {
+            case .skill(let hold, let rule, let longPress):
+                if rule != .none {
+                    guard let cd = active.game_skill_seconds else { throw MapRouteError("无法读取战技冷却。") }
+                    if cd > 0 {
+                        if rule == .skip { continue }
+                        try await pause(.seconds(cd))
+                        try await native.refresh()
+                        guard try await native.sample().active?.game_skill_seconds == 0 else { throw MapRouteError("战技仍未就绪。") }
+                    }
+                }
+                let special = longPress ? CombatAvatarAction.skill(for: activeAvatar) : nil
+                try await native.press("E", special == .holdThreeSeconds ? .seconds(3) : hold, slot: slot)
+                try await pause(.milliseconds(100))
+            case .burst(let hold): try await native.press("Q", hold, slot: slot)
+            case .charge(let hold): try await native.press("MouseLeft", hold, slot: slot)
+            case .attack(let length):
+                let end = ContinuousClock.now + length
+                repeat {
+                    try await native.refresh()
+                    try await native.press("MouseLeft", .milliseconds(65), slot: slot)
+                    try await pause(.milliseconds(135))
+                } while .now < end
+            case .jump(let d): try await native.press("Space", d, slot: slot)
+            case .dash(let d): try await native.press("ShiftLeft", d, slot: slot)
+            case .nativeHold(let key, let d): try await native.press(key, d, slot: slot)
+            case .wait(let d): try await pause(d)
+            case .atTime(let instant): try await pause(started + instant - .now)
+            case .ready, .check: try await native.refresh()
+            default: throw MapRouteError("未支持的原生战斗动作。")
+            }
+        }
+    }
+
     /// 策略宏可以跨多个命令保留输入。正常结束、取消、超时和失焦都走同一条释放路径。
     private func execute(_ commands: [MapCombatCommands.Command], round: Int, options: Options?) async throws -> Bool {
         let started = ContinuousClock.now
+        if let native {
+            try await executeNative(native, commands: commands, round: round, options: options)
+            return false
+        }
         var held: [(input: CombatInput, release: CGEvent)] = []
         var recordedCursor: CGPoint?
         var lastCommandSlot: Int?
@@ -1141,7 +1291,7 @@ final class AutoFightTask {
             lastCommandSlot = slot
             if let slot {
                 if skippedSlot == slot { continue }
-                try await switchSlot(slot, allowNative: held.isEmpty)
+                try await switchSlot(slot)
             }
             if options != nil && lastBattleTurn != (selectedSlot ?? 0) {
                 battleTurns += 1
@@ -1211,6 +1361,7 @@ final class AutoFightTask {
                 if let options, options.detectFinish, held.isEmpty, try await findEndOfFight(options) {
                     return true
                 }
+            case .nativeHold: throw MapRouteError("原生按键不能用于原版方案。")
             case .press(let input): try await press(input, for: .milliseconds(65))
             case .down(let input):
                 if !held.contains(where: { $0.input == input }) {
@@ -1254,7 +1405,7 @@ final class AutoFightTask {
         while .now < deadline {
             try game.checkCombatInput()
             let now = ContinuousClock.now
-            if let options, deadline - now >= .milliseconds(100), combatFrameDue(options, at: now) {
+            if native == nil, let options, deadline - now >= .milliseconds(100), combatFrameDue(options, at: now) {
                 let frame = try await inspect()
                 if .now < deadline { try await serviceCombatFrame(frame, options: options) }
             }

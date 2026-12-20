@@ -20,6 +20,7 @@ enum MapCombatCommands {
         case ready
         case check
         case press(CombatInput)
+        case nativeHold(String, Duration)
         case down(CombatInput)
         case up(CombatInput)
         case moveBy(x: Int32, y: Int32)

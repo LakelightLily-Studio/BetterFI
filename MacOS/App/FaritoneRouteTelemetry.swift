@@ -20,6 +20,14 @@ actor FaritoneRouteTelemetry {
         let sequence: UInt64
     }
 
+    /// Faritone 战斗 v1 的同帧原生快照。未知字段保持为 nil，不能把未知当作脱战。
+    struct CombatState: Sendable {
+        let sequence: UInt64
+        let timestamp: UInt64
+        let engaged: Bool?
+        let targetYawError: Double?
+    }
+
     /// 仅接受已知的角色运动。过场、载具和缺失读数都不能当作落地。
     enum Motion: Sendable {
         case ground, airborne, gliding, climbing, swimming, jumpAvailable
@@ -131,6 +139,15 @@ actor FaritoneRouteTelemetry {
             let confirmed, issued: Bool?
             let confirm: String?
             let key_up, observed, defeated, interrupted: Bool?
+            let engaged, target_present: Bool?
+            struct Target: Decodable {
+                let id: String
+                let yaw_error_deg: Double?
+            }
+            let target: Target?
+            let motion: String?
+            let observed_ms: UInt64?
+            let epoch, actor_id: String?
             let baseline_seq, submitted_ms: UInt64?
             let v: Int?
             let pages: [String]?
@@ -515,6 +532,59 @@ actor FaritoneRouteTelemetry {
 
     func pressSkill(milliseconds: Int, check: @escaping @MainActor @Sendable () throws -> Void) async throws {
         try await press("E", milliseconds: milliseconds, check: check)
+    }
+
+    /// 读取一次 Faritone 战斗快照，不捕获游戏画面。
+    func combatState() async throws -> CombatState {
+        let start = ContinuousClock.now
+        guard capabilities["combat.state"]?.available == true,
+              let reply = try await operation("combat.state", params: ["version": 1]),
+              reply.version == 1, let sequence = reply.seq, sequence > 0,
+              let timestamp = reply.ts, reply.in_world == true, let observed = reply.observed,
+              reply.defeated != true, reply.interrupted != true, .now - start < .milliseconds(250) else {
+            throw Failure(message: "Faritone 战斗状态失效、角色倒下或操作受阻。")
+        }
+        if observed {
+            guard reply.reason == nil, let begin = reply.observed_ms, let end = reply.expires_ms,
+                  begin <= timestamp, timestamp < end, end - begin <= 250,
+                  .now - start < .milliseconds(end - timestamp),
+                  let actor = reply.actor_id, let epoch = reply.epoch,
+                  (UInt64(actor) ?? 0) > 0, (UInt64(epoch) ?? 0) > 0 else {
+                throw Failure(message: "Faritone 战斗观测过期或身份无效。")
+            }
+        }
+        let yaw = observed && reply.target_present == true ? reply.target?.yaw_error_deg : nil
+        return CombatState(sequence: sequence, timestamp: timestamp, engaged: observed ? reply.engaged : nil,
+                           targetYawError: yaw.flatMap { (-180...180).contains($0) ? $0 : nil })
+    }
+
+    /// 原生运动和镜头来自玩家数据，目标偏角来自战斗快照。
+    func combatMotion(turn: Double?, check: @escaping @MainActor @Sendable () throws -> Void) async throws -> Motion? {
+        guard let player = try await operation("get_player_state", params: [:], check: check),
+              player.in_world == true else { throw Failure(message: "已离开可操作场景。") }
+        let motion = Motion(player.motion)
+        if motion != .swimming, let turn, abs(turn) > 5, let heading = player.camera?.heading_deg,
+           capabilities["nav.turn"]?.available == true {
+            let goal = (heading + turn + 360).truncatingRemainder(dividingBy: 360)
+            let params: [String: Any] = ["nav_version": 1, "scene": "Level", "max_age_ms": 200,
+                                         "heading_deg": goal, "tolerance_deg": 2, "timeout_ms": 2500]
+            guard let result = try await operation("nav.turn", params: params, timeout: .seconds(4), check: check),
+                  result.nav_version == 1, result.confirmed == true, let actual = result.heading_deg,
+                  abs(MapRouteCalibration.angleDifference(goal, actual)) <= 2 else {
+                throw Failure(message: "Faritone 未确认战斗转向。")
+            }
+        }
+        return motion
+    }
+
+    /// 普攻和下落攻击的前提不同，路线专用的滑翔检查仍保留在 press 中。
+    func combatInput(_ key: String, milliseconds: Int,
+                     check: @escaping @MainActor @Sendable () throws -> Void) async throws {
+        guard capabilities["combat.action"]?.available == true, (1...3000).contains(milliseconds),
+              ["E", "Q", "MouseLeft", "Space", "ShiftLeft", "W", "A", "S", "D", "Z"].contains(key)
+        else { throw Failure(message: "Faritone 不支持该战斗输入或按住时长。") }
+        let state = try await combatState()
+        try await submitKey(key, milliseconds: milliseconds, sequence: state.sequence, timestamp: state.timestamp, check: check)
     }
 
     /// 路线使用与战技相同的前台输入租约和抬键回执。

@@ -135,28 +135,65 @@ final class FaritoneCombat {
 
     nonisolated static func key(_ input: CombatInput) throws -> String {
         if input == .mouse(0) { return "MouseLeft" }
-        if input == .mouse(1) || input == CombatInput(named: "shift") { return "ShiftLeft" }
+        if input == .mouse(1) { return "MouseRight" }
+        if input == .mouse(2) { return "MouseMiddle" }
+        if input == CombatInput(named: "shift") { return "ShiftLeft" }
         for key in ["W","A","S","D","E","Q","Z","Space"] where CombatInput(named: key) == input { return key }
         throw MapRouteError("Faritone 不支持该战斗键位。")
     }
 
-    /// 将不重叠的 down / 等待 / up 折叠成一个租约。预检整轮后才允许输入。
+    /// 单键按住使用一次战斗输入。重叠时将同一角色的一段短按放在同一个输入租约中。
+    func chord(_ key: String, pulses: [MapCombatCommands.Pulse], slot: Int) async throws {
+        guard try await sample().active_slot == slot else { throw MapRouteError("组合输入前出战角色已变化。") }
+        try await client.combatChord(key, pulses: pulses) { [game] in try game.checkCombatInput() }
+    }
+
+    /// 预检本轮后才允许输入。保留按住期间的普攻节奏和中键回正。
     nonisolated static func compile(_ commands: [MapCombatCommands.Command]) throws -> [MapCombatCommands.Command] {
         var result = [MapCombatCommands.Command]()
         var time = Duration.zero
         var pending: (CombatInput, Duration, MapCombatCommands.Target)?
-        let unsupported = MapRouteError("Faritone 暂不支持重叠按键、鼠标定位、滚轮或超过 3 秒的持续按键。")
+        var pulses = [MapCombatCommands.Pulse]()
+        let unsupported = MapRouteError("Faritone 无法执行该组合、鼠标位移、滚轮或超过 3 秒的按住动作。")
         for command in commands {
             var action = command.action
             if let (key, began, target) = pending {
                 guard target == command.target else { throw unsupported }
                 switch action {
-                case .wait(let d): time += d; continue
-                case .atTime(let t): time = t; continue
+                case .wait(let d):
+                    if d > .zero { pulses.append(.wait(d)) }
+                    time += d
+                    continue
+                case .atTime(let t):
+                    guard t >= time else { throw unsupported }
+                    if t > time { pulses.append(.wait(t - time)) }
+                    time = t
+                    continue
+                case .press(let input):
+                    let button = try self.key(input)
+                    guard input != key, button != "Q" else { throw unsupported }
+                    pulses.append(.press(button, .milliseconds(65)))
+                    time += .milliseconds(65)
+                    continue
+                case .attack(let length):
+                    guard length <= .seconds(3), key != .mouse(0) else { throw unsupported }
+                    let end = time + length
+                    repeat {
+                        pulses.append(.press("MouseLeft", .milliseconds(65)))
+                        pulses.append(.wait(.milliseconds(135)))
+                        time += .milliseconds(200)
+                    } while time < end
+                    continue
                 case .up(let input) where input == key:
                     let hold = time - began
                     guard hold >= .zero && hold <= .seconds(3) else { throw unsupported }
-                    action = .nativeHold(try self.key(key), hold)
+                    let button = try self.key(key)
+                    if pulses.contains(where: { if case .press = $0 { true } else { false } }) {
+                        guard ["W","A","S","D","E","Space","ShiftLeft"].contains(button),
+                              pulses.count <= 22, hold <= .seconds(2) else { throw unsupported }
+                        action = .nativeChord(button, pulses)
+                    } else { action = .nativeHold(button, hold) }
+                    pulses.removeAll()
                     pending = nil
                 default: throw unsupported
                 }

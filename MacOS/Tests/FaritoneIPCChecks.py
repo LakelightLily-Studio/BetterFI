@@ -464,9 +464,15 @@ if __name__ == '__main__':
         exchange('combat.state', dict(version=1), unknown)
         exchange('combat.action', dict(version=1, key='MouseLeft', confirm='input', duration_ms=65, timeout_ms=1065),
                  dict(version=1, confirm='input', submitted=True, key_up=True, baseline_seq=42, submitted_ms=101))
+        exchange('combat.state', dict(version=1), unknown)
+        exchange('input.combo', dict(steps=[
+            dict(method='input.key', key='E', action='down', duration_ms=3000),
+            dict(method='wait', duration_ms=220),
+            dict(method='input.key', key='MouseMiddle', action='press', duration_ms=65),
+            dict(method='input.key', key='E', action='up')]), dict(completed=True))
         exchange('combat.state', dict(version=1), dict(observed, expires_ms=100))
-    run_mock(args.executable, 'native-combat', {'combat.state': True, 'combat.action': True}, native_combat)
-    run_mock(args.executable, 'native-combat', {'combat.state': True, 'combat.action': True}, native_combat, cold_start=True)
+    run_mock(args.executable, 'native-combat', {'combat.state': True, 'combat.action': True, 'input.keyboard': True}, native_combat)
+    run_mock(args.executable, 'native-combat', {'combat.state': True, 'combat.action': True, 'input.keyboard': True}, native_combat, cold_start=True)
     def guide(exchange):
         for keys in ('ZAQ', 'Q', ''):
             exchange('instrument.guide', dict(keys=keys), dict(submitted=True, keys=keys))

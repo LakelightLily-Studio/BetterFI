@@ -171,7 +171,19 @@ enum FaritoneIPCChecks {
         }
         let held = try FaritoneCombat.compile(MapCombatCommands.parse("keydown(e),wait(0.3),keyup(e)"))
         precondition(held.count == 1 && held[0].action == .nativeHold("E", .milliseconds(300)))
-        for script in ["keydown(e),attack,keyup(e)", "moveby(1,2)", "charge(4)", "walk(wa,1)"] {
+        let builtin = URL(filePath: "../BetterGenshinImpact/User/AutoFight/群友分享/万能战斗策略（萌新推荐）.txt")
+        let party = ["丝柯克", "芙宁娜", "爱可菲", "莫娜"]
+        let lines = try String(contentsOf: builtin, encoding: .utf8).components(separatedBy: .newlines)
+            .filter { party.contains(String($0.prefix(while: { !$0.isWhitespace }))) }
+        let rotation = try FaritoneCombat.compile(MapCombatCommands.parse(lines.joined(separator: "\n")))
+        precondition(rotation.contains { $0.action == .nativeHold("MouseMiddle", .milliseconds(65)) })
+        precondition(rotation.contains { $0.action == .nativeChord("E", [
+            .wait(.milliseconds(220)), .press("MouseLeft", .milliseconds(65)), .wait(.milliseconds(135)),
+            .press("MouseMiddle", .milliseconds(65))]) })
+        precondition(rotation.contains { $0.action == .nativeChord("S", [
+            .press("E", .milliseconds(65)), .press("MouseLeft", .milliseconds(65)), .wait(.milliseconds(135)),
+            .press("MouseLeft", .milliseconds(65)), .wait(.milliseconds(135))]) })
+        for script in ["keydown(e),keydown(w),keyup(e)", "moveby(1,2)", "charge(4)", "walk(wa,1)"] {
             do {
                 _ = try FaritoneCombat.compile(MapCombatCommands.parse(script))
                 fatalError("不应执行不能精确表达的动作")
@@ -204,6 +216,7 @@ enum FaritoneIPCChecks {
             let observed = try await client.combatState()
             precondition(observed.engaged == true && observed.targetYawError == 30)
             try await client.combatInput("MouseLeft", milliseconds: 65) {}
+            try await client.combatChord("E", pulses: [.wait(.milliseconds(220)), .press("MouseMiddle", .milliseconds(65))]) {}
             do {
                 try await client.combatInput("Q", milliseconds: 90) {}
                 fatalError("过期快照不能出招")

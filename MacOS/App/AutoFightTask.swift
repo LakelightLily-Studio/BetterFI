@@ -1231,6 +1231,7 @@ final class AutoFightTask {
                 } while .now < end
             case .jump(let d): try await native.press("Space", d, slot: slot)
             case .dash(let d): try await native.press("ShiftLeft", d, slot: slot)
+            case .nativeChord(let key, let pulses): try await native.chord(key, pulses: pulses, slot: slot)
             case .nativeHold(let key, let d): try await native.press(key, d, slot: slot)
             case .wait(let d): try await pause(d)
             case .atTime(let instant): try await pause(started + instant - .now)
@@ -1361,7 +1362,7 @@ final class AutoFightTask {
                 if let options, options.detectFinish, held.isEmpty, try await findEndOfFight(options) {
                     return true
                 }
-            case .nativeHold: throw MapRouteError("原生按键不能用于原版方案。")
+            case .nativeHold, .nativeChord: throw MapRouteError("原生按键不能用于原版方案。")
             case .press(let input): try await press(input, for: .milliseconds(65))
             case .down(let input):
                 if !held.contains(where: { $0.input == input }) {

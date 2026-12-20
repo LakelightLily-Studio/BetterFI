@@ -8,6 +8,12 @@ enum MapCombatCommands {
         case avatar(String)
     }
 
+    /// 单个按住区间内的原生短按和等待，不含角色或策略信息。
+    enum Pulse: Equatable, Sendable {
+        case wait(Duration)
+        case press(String, Duration)
+    }
+
     enum Action: Equatable, Sendable {
         case skill(hold: Duration, cooldown: SkillCooldown, longPress: Bool = false)
         case burst(Duration)
@@ -21,6 +27,7 @@ enum MapCombatCommands {
         case check
         case press(CombatInput)
         case nativeHold(String, Duration)
+        case nativeChord(String, [Pulse])
         case down(CombatInput)
         case up(CombatInput)
         case moveBy(x: Int32, y: Int32)

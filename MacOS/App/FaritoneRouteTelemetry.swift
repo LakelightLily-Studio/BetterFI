@@ -581,10 +581,32 @@ actor FaritoneRouteTelemetry {
     func combatInput(_ key: String, milliseconds: Int,
                      check: @escaping @MainActor @Sendable () throws -> Void) async throws {
         guard capabilities["combat.action"]?.available == true, (1...3000).contains(milliseconds),
-              ["E", "Q", "MouseLeft", "Space", "ShiftLeft", "W", "A", "S", "D", "Z"].contains(key)
+              ["E", "Q", "MouseLeft", "MouseMiddle", "MouseRight", "Space", "ShiftLeft", "W", "A", "S", "D", "Z"].contains(key)
         else { throw Failure(message: "Faritone 不支持该战斗输入或按住时长。") }
         let state = try await combatState()
         try await submitKey(key, milliseconds: milliseconds, sequence: state.sequence, timestamp: state.timestamp, check: check)
+    }
+
+    /// 一个组合只跨越一对 down/up。连接异常或取消时由插件归还整个租约。
+    func combatChord(_ key: String, pulses: [MapCombatCommands.Pulse],
+                     check: @escaping @MainActor @Sendable () throws -> Void) async throws {
+        guard capabilities["input.keyboard"]?.available == true else {
+            throw Failure(message: "Faritone 组合按键暂不可用。")
+        }
+        _ = try await combatState()
+        var steps: [[String: Any]] = [["method": "input.key", "key": key, "action": "down", "duration_ms": 3000]]
+        for pulse in pulses {
+            switch pulse {
+            case .wait(let duration):
+                steps.append(["method": "wait", "duration_ms": max(1, Int((duration / .milliseconds(1)).rounded()))])
+            case .press(let button, let duration):
+                steps.append(["method": "input.key", "key": button, "action": "press",
+                              "duration_ms": max(1, Int((duration / .milliseconds(1)).rounded()))])
+            }
+        }
+        steps.append(["method": "input.key", "key": key, "action": "up"])
+        let reply = try await operation("input.combo", params: ["steps": steps], check: check)
+        guard reply?.completed == true else { throw Failure(message: "Faritone 组合按键未完成。") }
     }
 
     /// 路线使用与战技相同的前台输入租约和抬键回执。

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 @main
 enum FaritoneIPCChecks {
@@ -43,12 +43,186 @@ enum FaritoneIPCChecks {
         return team
     }
 
+    /// 本进程作为占位目标，所有检查都应在取帧、启动 helper 或发送输入之前失败。
+    @MainActor static func checkNativeOnly() async throws {
+        // 跳到最后一个长音中间，验证按下、续期、释放和取消。
+        // 从临时曲库递归导入一整首短谱，检查连击、变速、收尾、无效文件与符号链接。
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let nested = folder.appendingPathComponent("子目录")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = nested.appendingPathComponent("回放.json")
+        try Data(#"{"name":"短曲","bpm":120,"notes":"Z[4]Z[4]@[4](ADG)[4]Q[4]"}"#.utf8).write(to: file)
+        try Data("{}".utf8).write(to: folder.appendingPathComponent("无效.json"))
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("link.json"), withDestinationURL: file)
+        let (tracks, failures) = InstrumentPlayer.scan(folder, output: "风物之诗琴")
+        precondition(tracks.count == 2 && failures == 1 && tracks.contains { $0.name == "短曲" && $0.duration == 2500 })
+        let score = try InstrumentScore.read(file)
+        // 跟弹需要真实按下沿。提前按不跳拍，同一键要松开重按，错键只重置当前段。
+        var guide = InstrumentGuide(InstrumentPlayer.demo, from: 0)
+        let now = ContinuousClock.now
+        guide.update(["A"], now: now)
+        precondition(guide.early && guide.prompt == "Z" && guide.mistakes == 0)
+        for key in "ZAQ" { guide.update([key], now: now) }
+        guide.update(["Q"], now: now)
+        precondition(guide.index == 3 && guide.lights.isEmpty)
+        guide.update([], now: now)
+        precondition(guide.lights == "Q")
+        guide.update(["Q"], now: now)
+        precondition(guide.prompt == "ZCB")
+        guide.update(["B"], now: now)
+        precondition(guide.prompt == "ZC" && guide.lights == "ZCB" && !guide.restartChord)
+        guide.update([], now: now)
+        precondition(guide.index == 4 && guide.lights == "ZCB" && guide.restartChord)
+        guide.update([], now: now)
+        precondition(!guide.restartChord)
+        guide.update(Set("ZC"), now: now)
+        precondition(guide.lights == "ZCB" && guide.prompt == "B")
+        guide.update(["C"], now: now)
+        precondition(guide.index == 4 && guide.restartChord && guide.lights == "ZCB")
+        guide.update([], now: now)
+        precondition(guide.prompt == "ZCB" && guide.mistakes == 0)
+        guide.update(Set("ZCB"), now: now)
+        precondition(guide.index == 5)
+        guide.update(Set("ADG"), now: now)
+        guide.update(["X"], now: now)
+        precondition(guide.index == 5 && guide.mistakes == 1)
+        for keys in ["ADG", "QET", "", "ZAQ"] { guide.update(Set(keys), now: now + .seconds(1)) }
+        precondition(guide.finished)
+        let closeNotes = InstrumentScore(id: file, name: "测试", author: "", instrument: "通用", format: "测试",
+            frames: [.init(ms: 0, keys: "Z"), .init(ms: 25, keys: "ZA"), .init(ms: 26, keys: "ZAQ"),
+                     .init(ms: 50, keys: "AQ"), .init(ms: 55, keys: "ZAQ")], duration: 100)
+        let grouped = InstrumentGuide(closeNotes, from: 26)
+        precondition(grouped.presses.count == 3 && grouped.index == 1 && grouped.prompt == "Q")
+        // 未设置输出时使用谱面乐器，已保存的曲目选择优先。
+        let player = InstrumentPlayer()
+        let guitar = nested.appendingPathComponent("吉他.json")
+        try Data(#"{"instrument":{"name":"「余音」"},"notes":"Z[4]"}"#.utf8).write(to: guitar)
+        let guitarScore = try InstrumentScore.read(guitar)
+        precondition(guitarScore.instrument == "余音" && InstrumentScore.defaultOutput(for: guitarScore.instrument) == "余音")
+        let named = nested.appendingPathComponent("乐器.json")
+        try Data(#"{"instrument":"悠可琴","notes":"Z[4]"}"#.utf8).write(to: named)
+        player.tracks = InstrumentPlayer.scan(folder, output: nil).0
+        // 与曲库点击使用相同的条目标识，避免 /var 与 /private/var 两种路径表示。
+        guard let track = player.tracks.first(where: { $0.id.lastPathComponent == named.lastPathComponent }) else {
+            fatalError("未扫描到指定乐器的曲谱")
+        }
+        player.select(track)
+        precondition(player.preference.output == "悠可琴")
+        precondition(InstrumentScore.defaultOutput(for: "未收录乐器") == "风物之诗琴")
+        let remap = InstrumentScore.Mapping(notes: Array(InstrumentScore.Mapping.standard.reversed()), exact: true)
+        let options = InstrumentScore.Options(profiles: ["镜花之琴": remap])
+        let original = try InstrumentScore.read(track.id, options: options)
+        let override = try InstrumentScore.read(track.id, output: "镜花之琴", options: options)
+        precondition(original.frames.first?.keys == "Z" && override.frames.first?.keys == "U")
+        var sequence = [String]()
+        try await InstrumentPlayer.perform(score, from: 0, speed: 1.25, check: {}, progress: { _ in }) { keys in
+            if sequence.last != keys { sequence.append(keys) }
+        }
+        precondition(sequence == ["Z", "", "Z", "", "ADG", "", "Q", ""] || sequence == ["Z", "", "Z", "", "ADG", "Q", ""])
+        var events = [String]()
+        try await InstrumentPlayer.perform(InstrumentPlayer.demo, from: 5400, check: {}, progress: { _ in }) {
+            events.append($0)
+        }
+        precondition(events.first == "ZAQ" && events.filter { $0 == "ZAQ" }.count >= 2 && events.last == "")
+        var count = 0
+        do {
+            try await InstrumentPlayer.perform(InstrumentPlayer.demo, from: 0, check: {
+                if count > 0 { throw CancellationError() }
+            }, progress: { _ in }) { _ in count += 1 }
+            fatalError("取消没有停止按键")
+        } catch is CancellationError { precondition(count == 1) }
+
+        let game = MapGameSession(app: .current, nativeWindow: 0)
+        do {
+            _ = try await game.capture()
+            fatalError("原生会话不应取得游戏截图")
+        } catch let error as FaritoneRouteTelemetry.Failure {
+            precondition(error.message.contains("识图"))
+        }
+        do {
+            try await game.withRouteCapture { fatalError("原生会话不应启动窗口流") }
+            fatalError("原生会话必须拒绝窗口流")
+        } catch let error as MapRouteError { precondition(error.message.contains("识图")) }
+        let worker = MapRecognitionWorker(scene: .teyvat, method: "SIFT", scheme: .faritone)
+        do {
+            try await worker.prepareMiniMapMask()
+            fatalError("原生方案不应预热地图模型")
+        } catch let error as MapRouteError { precondition(error.message.contains("禁止启动")) }
+        let api = MapScriptGameAPI(game: game, controlScheme: .faritone, fightReference: "", fightOptions: .init(),
+                                   combo: nil, status: { _ in }, pick: { _ in fatalError("脚本不能调用图像拾取") })
+        for command in ["game.autoFight", "game.combatScript", "game.setTime", "game.switchParty"] {
+            do {
+                _ = try await api.execute(command, json: "{}")
+                fatalError("不应执行依赖识图的脚本动作")
+            } catch let error as MapRouteError { precondition(error.message.contains(command)) }
+        }
+        await api.close()
+    }
+
     @MainActor static func main() async throws {
         let arguments = CommandLine.arguments
+        if arguments.dropFirst() == ["native-only"] {
+            try await checkNativeOnly()
+            return
+        }
         guard arguments.count == 4, arguments[2].hasPrefix("/tmp/bfi-ipc-"),
               let pid = Int32(arguments[3]) else { fatalError("请使用 FaritoneIPCChecks.py 启动隔离测试") }
         let client = FaritoneRouteTelemetry(socketPath: arguments[2], token: nil)
         switch arguments[1] {
+        case "guide":
+            guard try await client.connectControl(expectedPID: pid, requiring: ["instrument.guide"]) else { fatalError("缺少琴键引导") }
+            for chord in ["ZAQ", "Q", ""] { try await client.instrumentGuide(chord, check: {}) }
+            await client.close()
+        case let scenario where scenario.hasPrefix("instrument-profile-"):
+            let name = String(scenario.dropFirst("instrument-profile-".count))
+            precondition(InstrumentScore.instruments.contains(name))
+            guard try await client.connectControl(expectedPID: pid, requiring: ["instrument.keys", "instrument.bag"]) else { fatalError("未连接背包接口") }
+            try await client.equipInstrument(name, check: {})
+            await client.close()
+        case "instrument-z-busy", "instrument-z-cooldown", "instrument-z-changed", "instrument-z-transition", "instrument-z-timeout",
+             "instrument-equip", "instrument-already", "instrument-bag-changed", "instrument-switch", "instrument-leave-invalid",
+             "instrument-generic", "instrument-missing", "instrument-auto-close", "instrument-close-race", "instrument-wrong-page":
+            guard try await client.connectControl(expectedPID: pid, requiring: ["instrument.keys", "instrument.bag"]) else { fatalError("未连接背包接口") }
+            do {
+                try await client.equipInstrument("风物之诗琴", check: {})
+                precondition(["instrument-z-busy", "instrument-z-cooldown", "instrument-z-transition",
+                              "instrument-equip", "instrument-already", "instrument-switch", "instrument-auto-close", "instrument-close-race"].contains(arguments[1]))
+            } catch let error as MapRouteError {
+                precondition(arguments[1] == "instrument-z-changed" && error.message.contains("未再次按 Z") ||
+                             arguments[1] == "instrument-z-timeout" && error.message.contains("3 次") ||
+                             arguments[1] == "instrument-bag-changed" && error.message.contains("场景已变化") ||
+                             arguments[1] == "instrument-leave-invalid" && error.message.contains("回执无效") ||
+                             arguments[1] == "instrument-wrong-page" && error.message.contains("页面已改变") ||
+                             arguments[1] == "instrument-missing" && error.message.contains("风物之诗琴") && error.message.contains("改选") ||
+                             arguments[1] == "instrument-generic" && error.message.contains("通用切换图标"))
+            }
+            await client.close()
+        case "instrument-bg", "instrument-old", "instrument-wrong-mode":
+            guard try await client.connectControl(expectedPID: pid, requiring: ["instrument.keys"]) else { fatalError("未连接乐器接口") }
+            do {
+                try await client.instrumentKeys("AF", background: true, check: {})
+                precondition(arguments[1] == "instrument-bg")
+                try await client.instrumentKeys("", background: true, check: {})
+                try await client.instrumentKeys("Q", check: {})
+                try await client.instrumentKeys("", check: {})
+            } catch let error as MapRouteError {
+                precondition(arguments[1] == "instrument-old" && error.message.contains("不支持后台") ||
+                             arguments[1] == "instrument-wrong-mode" && error.message.contains("回执"))
+            }
+            await client.close()
+        case "instrument", "instrument-rejected":
+            guard try await client.connectControl(expectedPID: pid, requiring: ["instrument.keys"]) else { fatalError("未连接乐器接口") }
+            do {
+                try await client.instrumentKeys("", check: {})
+                precondition(arguments[1] == "instrument")
+                try await client.instrumentKeys("AZ", check: {})
+                try await client.instrumentKeys("A", check: {})
+                try await client.instrumentKeys("", check: {})
+            } catch {
+                precondition(arguments[1] == "instrument-rejected")
+            }
+            await client.close()
         case "integrated":
             let hud = FaritoneRouteTelemetry(socketPath: arguments[2], token: nil)
             try await hud.connectAvatar(expectedPID: pid, stream: true)
@@ -114,6 +288,46 @@ enum FaritoneIPCChecks {
                 let sent = try await client.take(option, expectedPID: pid)
                 precondition(sent == selected)
             }
+        case "fishing-panel", "fish-hud", "fish-hud-aim", "fish-hud-mismatch", "fish-hud-exit", "fish-transition", "fish-scene-change", "fish-prepare-bait":
+            // 用单调时钟回放长时间没有上钩的情况，超时不能触发收竿或重抛。
+            // 实机弹窗没有选中标记时，确认后仍按准备页装备的材料 ID 决定是否继续。
+            var manual = FaritoneFishingProgress(bait: .fly, biteTimeout: .seconds(15))
+            manual.accepted("select_bait")
+            for (phase, item) in [(FaritoneFishing.Phase.bait, nil as Int?), (.prepare, 111023), (.prepare, 111026)] {
+                let step = try manual.next(.init(phase: phase, selected_bait: item, controls: []))
+                if item == 111026 { precondition(step == .press("start")) }
+                else if case .wait = step {} else { fatalError("未核对装备就继续操作") }
+            }
+            var replay = FaritoneFishingProgress(bait: .current, biteTimeout: .seconds(15))
+            let time = ContinuousClock.now
+            replay.accepted("start", now: time)
+            _ = try replay.mainHUD(.waiting, now: time)
+            do {
+                _ = try replay.mainHUD(.waiting, now: time + .seconds(15))
+                fatalError("等待上钩没有超时")
+            } catch let error as MapRouteError { precondition(error.message.contains("等待上钩超时")) }
+            var settings = AutoFishingSettings()
+            settings[.whole] = 15
+            do {
+                let result = try await client.runFishing(expectedPID: pid,
+                    bait: ["fishing-panel", "fish-prepare-bait"].contains(arguments[1]) ? .fly : .current, settings: settings,
+                    check: {}, report: { _ in })
+                precondition(!arguments[1].hasPrefix("fish-hud") && arguments[1] != "fish-scene-change" && result.contains("已提交提竿") && result.contains("尚未确认渔获"))
+            } catch let error as MapRouteError {
+                switch arguments[1] {
+                case "fish-hud-mismatch": precondition(error.message.contains("前方未找到"))
+                case "fish-hud", "fish-hud-aim": precondition(error.message.contains("已恢复抛竿状态"))
+                case "fish-hud-exit": precondition(error.message.contains("钓鱼动作栏已消失"))
+                default: precondition(arguments[1] == "fish-scene-change" && error.message.contains("场景已改变"))
+                }
+            }
+        case "fish-entry", "fish-changed", "fish-unknown", "fish-missing":
+            do {
+                let entered = try await client.enterFishing(expectedPID: pid) {}
+                precondition(arguments[1] != "fish-missing" && entered == (arguments[1] == "fish-entry"))
+            } catch let error as FaritoneRouteTelemetry.Failure {
+                precondition(arguments[1] == "fish-missing" && error.message.contains("缺少钓鱼交互接口"))
+            }
         case "gathering", "ambiguous":
             let ready = try await client.connectControl(expectedPID: pid, requiring: ["gathering.get_state", "gathering.execute"])
             precondition(ready)
@@ -128,8 +342,8 @@ enum FaritoneIPCChecks {
             precondition(ready)
             try await client.pressSkill(milliseconds: 35) {}
         case "map":
-            let fallback = try await client.mapView(expectedPID: pid)
-            guard case nil = fallback else { fatalError("缺少投影时未回到识图") }
+            let missing = try await client.mapView(expectedPID: pid)
+            guard case nil = missing else { fatalError("缺少原生投影时应返回空值") }
             let blocked = try await client.mapView(expectedPID: pid)
             guard case .hidden = blocked else { fatalError("阻塞页不应回退") }
             await client.close()

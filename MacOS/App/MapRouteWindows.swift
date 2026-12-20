@@ -97,7 +97,7 @@ private struct MapWindowContent: View {
                         Button("查看实时追踪地图") { session.routeWindows.show(.viewer, in: session) }
                         Button("录制编辑器") { session.routeWindows.show(.editor, in: session) }
                     }.padding(17)
-                case .settings: PathingSettingsPanel(workspace: session.model.maps, theme: theme, popup: popup)
+                case .settings: PathingSettingsPanel(workspace: session.model.maps, theme: theme, popup: popup, scheme: session.model.gameControlScheme)
                 case .repository: ScriptRepositoryPanel(session: session, theme: theme, popup: popup, bridge: bridge)
                 case .viewer: MapLiveViewer(model: session.model, scene: MapRouteScene(rawValue: scene) ?? .teyvat)
                 case .editor, .library: RouteWebPage(session: session, editor: page == .editor, scene: $scene)
@@ -151,7 +151,7 @@ private struct MapLiveViewer: View {
             if backdrop == nil { Text("当前地图缺少预览资源") }
             else if position == nil { Text("等待定位…").padding(8).background(.regularMaterial, in: Capsule()) }
         }
-        .task(id: scene) {
+        .task(id: scene.rawValue + model.gameControlScheme.rawValue) {
             position = nil
             backdrop = await Task.detached { MapRoutePlot.Backdrop.load(scene) }.value
             while !Task.isCancelled {
@@ -165,12 +165,15 @@ private struct MapLiveViewer: View {
                         }
                     } catch { position = nil }
                     await stream.close()
-                } else if let app = PlayCoverGame.running, PlayCoverGame.isForeground(app), CGPreflightScreenCaptureAccess() {
+                } else if model.gameControlScheme == .betterGI, let app = PlayCoverGame.running,
+                          PlayCoverGame.isForeground(app), CGPreflightScreenCaptureAccess() {
                     let worker = MapRecognitionWorker(scene: scene, method: model.maps.route.matchingMethod)
                     do {
                         let game = try await MapGameSession(app: app)
-                        while !Task.isCancelled && game.isFocused {
-                            position = try await worker.recognize(MapPlayerPosition?.self, command: .locate, image: game.capture())
+                        while !Task.isCancelled && game.isFocused && model.gameControlScheme == .betterGI {
+                            let image = try await game.capture()
+                            guard !Task.isCancelled, model.gameControlScheme == .betterGI else { break }
+                            position = try await worker.recognize(MapPlayerPosition?.self, command: .locate, image: image)
                             try await Task.sleep(for: .milliseconds(300))
                         }
                     } catch { position = nil }

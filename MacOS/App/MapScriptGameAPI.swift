@@ -71,6 +71,10 @@ final class MapScriptGameAPI {
             let position = try await FaritoneRouteTelemetry().readPosition(expectedPID: game.processIdentifier, scene: scene)
             return command == "game.heading" ? String(position.heading) : try coordinates((position.x, position.y))
         }
+        // 其它原版命令会启用战斗识别或先打开菜单再识图，必须在任何输入之前拒绝。
+        if controlScheme == .faritone, command != "game.tp" {
+            throw MapRouteError("Faritone 暂不支持无识图脚本命令「\(command)」。")
+        }
         let worker = await recognizer(scene, method: method)
         switch command {
         case "game.autoFight":
@@ -149,7 +153,7 @@ final class MapScriptGameAPI {
     private func recognizer(_ scene: MapRouteScene, method: String) async -> MapRecognitionWorker {
         if let worker, settings?.0 == scene, settings?.1 == method { return worker }
         await close()
-        let next = MapRecognitionWorker(scene: scene, method: method)
+        let next = MapRecognitionWorker(scene: scene, method: method, scheme: controlScheme)
         worker = next
         settings = (scene, method)
         return next

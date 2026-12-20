@@ -1,5 +1,18 @@
 # BetterFI macOS 更新日志
 
+## 未发布 · 2026-12-20
+
+### Faritone 通信与使用流程
+
+- Faritone 安装脚本现在会同时安装独立的 `FaritoneRelay`。BetterFI 选择 `Faritone[实验性]` 时自动启动并管理 `FaritoneRelay --watch`，日常使用不再需要手动运行「启动中继.command」。
+- 增加 Faritone 自动启动、插件安装位置、版本匹配和故障排查教程，见根目录 [README](../README.md) 与[地图追踪使用说明](PathingGuide.md)。
+- 通过 PlayCover 实机验证 BetterFI 启动、原神启动、Faritone 文件诊断回退、世界状态就绪、乐器页面读取和原生功能通信。日志中的 Unix socket `Operation not permitted` 是 PlayCover 沙盒限制，随后 `file diagnostics ready` 表示预期的文件诊断通道已建立。
+
+### 构建与验证
+
+- Swift 主程序包含 Faritone 中继生命周期管理，签名校验通过。
+- 当前本机缺少 .NET SDK，完整发布构建未执行识别资源重打包。主程序使用现有 App 资源完成实机验证。
+
 ## v0.2.0-beta.1 · 2026-12-17
 
 本次预览版适用于 Apple Silicon 和 macOS 14 及以上系统。BetterFI 和可选的 Faritone 分开下载。安装、配置与卸载步骤见[地图追踪使用说明](PathingGuide.md)。

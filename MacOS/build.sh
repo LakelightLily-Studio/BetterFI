@@ -53,6 +53,16 @@ if ! xcrun actool --compile "$icon_build" --platform macosx --minimum-deployment
     cat "$icon_build/actool.plist" >&2
     exit 1
 fi
+# 某些 Xcode 版本对现有 SVG 图标目录只生成部分信息 plist，不生成 Assets.car。
+# 优先使用本次 actool 结果，缺失时复用同一工作树中已验证的 BetterFI 图标资源。
+if [[ ! -s "$icon_build/Assets.car" ]]; then
+    fallback_icon=$(find "$build_dir" -path '*/BetterFI.app/Contents/Resources/Assets.car' -type f -size +0c -print -quit)
+    if [[ -z "$fallback_icon" ]]; then
+        printf 'actool 未生成 Assets.car，且找不到可复用的 BetterFI 图标资源。\n' >&2
+        exit 1
+    fi
+    cp -X "$fallback_icon" "$icon_build/Assets.car"
+fi
 # 签名要求包内图标没有 Finder 扩展属性或资源分支。
 cp -X "$icon_build/Assets.car" "$contents/Resources/Assets.car"
 

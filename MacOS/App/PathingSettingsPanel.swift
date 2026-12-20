@@ -4,6 +4,8 @@ struct PathingSettingsPanel: View {
     @Bindable var workspace: MapWorkspace
     let theme: FluentTheme
     let popup: FluentPopupCenter
+    /// 禁用仅能通过识图确认的路线动作，保留用户原版配置。
+    let scheme: GameControlScheme
     private let roles = ["循环短E", "循环长E", "作为主要行走角色"]
     private let timings = ["任何路径点", "只在传送点", "不回复"]
     private let actions = ["纳西妲采集", "水元素采集", "雷元素采集", "风元素采集", "火元素采集"]
@@ -56,9 +58,10 @@ struct PathingSettingsPanel: View {
                     TextField("0", value: $workspace.options.gadgetIntervalMs, format: .number.grouping(.never))
                         .modifier(FluentFieldStyle()).frame(width: 110)
                 }
-                setting("Food24", "开启自动吃药", "检测到红血状态时自动使用便携营养袋") {
-                    Toggle("", isOn: Binding(get: { workspace.options.routeAutoEat ?? false },
+                setting("Food24", "开启自动吃药", scheme == .faritone ? "Faritone 暂不能确认营养袋，路线会跳过自动吃药" : "检测到红血状态时自动使用便携营养袋") {
+                    Toggle("", isOn: Binding(get: { scheme == .betterGI && workspace.options.routeAutoEat == true },
                                               set: { workspace.options.routeAutoEat = $0 })).labelsHidden().accessibilityLabel("开启自动吃药")
+                        .disabled(scheme == .faritone)
                 }
                 setting("HeartPulse24", "低血量回复时机", "选择低血量时的回复策略：任何路径点/只在传送点/不回复") {
                     select("低血量回复时机", timings, timings[!workspace.options.recoverAtStatue ? 2 : workspace.options.healOnlyAtTeleport ? 1 : 0], 144) {

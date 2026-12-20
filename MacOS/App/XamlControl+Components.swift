@@ -10,7 +10,12 @@ extension XamlControl {
         let content = inline
             ? inlineText(children)
             : Text(verbatim: presentation.raw(options["Text"] ?? options["Content"]) ?? node.literal)
-        content
+        let fishingHelp = children.contains { XamlElement.binding($0["Command"]) == "GoToAutoFishingUrlCommand" }
+        let message = fishingHelp ? session.model.fishingStatus : ""
+        let nativeEntry = fishingHelp && session.model.gameControlScheme == .faritone
+        let description = nativeEntry ? Text("请先面向鱼群。按鱼饵匹配前方的鱼，尝试水平转向并短按抛竿一次。请手动提竿和控条。") : content
+        let detail = message.isEmpty ? description : description + Text(verbatim: "\n" + message)
+        detail
             .font(font)
             .multilineTextAlignment(justification)
             .lineLimit(options["TextTrimming"] != nil ? 1 : nil)
@@ -218,6 +223,16 @@ extension XamlControl {
                 }
                 return ("启动建树", "{ui:SymbolIcon Play24}", false, { model.toggleAutoComboBuild() }, nil)
             }
+            if binding == "SoloTaskStates[auto_fishing]" {
+                let title = model.gameControlScheme == .faritone ? "启动辅助" : "启动"
+                if model.fishingRunning {
+                    return ("停止", "{ui:SymbolIcon Dismiss24}", false, model.toggleFishing, nil)
+                }
+                if let reason = model.soloTaskStartBlockReason {
+                    return (title, "{ui:SymbolIcon Play24}", false, nil, reason)
+                }
+                return (title, "{ui:SymbolIcon Play24}", false, model.toggleFishing, nil)
+            }
             if binding == "SoloTaskStates[auto_fight]" {
                 if model.autoFightRunning {
                     return ("停止", "{ui:SymbolIcon Dismiss24}", false, model.toggleAutoFight, nil)
@@ -265,7 +280,7 @@ extension XamlControl {
                                            insets: resources.insets(options["Padding"])))
             .accessibilityAddTraits(checked ? .isSelected : [])
         } else {
-            let mapped = session.toggleBinding(binding)
+            let mapped = instrumentTrackBinding(binding) ?? session.toggleBinding(binding)
             let style: FluentToggleStyle.Shape = node.name == "ToggleSwitch" ? .track : node.name == "CheckBox" ? .check : .radio
             Toggle(isOn: mapped ?? .constant(checked)) {
                 if let label { Text(label) }
@@ -288,10 +303,11 @@ extension XamlControl {
         let cooldownNumber = SkillCooldownSettings.NumberField(binding: binding)
         let cooldownColor = SkillCooldownSettings.ColorField(binding: binding)
         let eatInterval = AutoEatSettings.Interval(binding: binding)
+        let fishingTimeout = binding.flatMap(AutoFishingSettings.Timeout.init(rawValue:))
         let fightNumber = AutoFightConfiguration.Number(binding: binding)
         let canEdit = input != nil || numeric != nil || teleportDelay != nil
             || cooldownNumber != nil || cooldownColor != nil || eatInterval != nil || binding == "Config.TriggerInterval"
-            || fightNumber != nil || comboField != nil || binding == "Config.AutoFightConfig.Timeout"
+            || fishingTimeout != nil || fightNumber != nil || comboField != nil || binding == "Config.AutoFightConfig.Timeout"
         let value = input ?? .constant(presentation.raw(options[key]) ?? "")
         let placeholder = presentation.raw(options["PlaceholderText"]) ?? ""
         let multiline = options["AcceptsReturn"] == "True" || node.name == "RichTextBox"
@@ -311,6 +327,13 @@ extension XamlControl {
                 @Bindable var fight = session.model.autoFightSettings
                 TextField("自动战斗超时（秒）", value: $fight.timeout, format: .number.grouping(.never))
                     .modifier(FluentFieldStyle())
+            } else if let fishingTimeout {
+                @Bindable var model = session.model
+                TextField(fishingTimeout == .bite ? "等待上钩（秒）" : "整个任务超时（秒）",
+                          value: $model.fishingSettings[fishingTimeout], format: .number.grouping(.never))
+                    .multilineTextAlignment(.center)
+                    .modifier(FluentFieldStyle())
+                    .disabled(model.gameControlScheme == .faritone && model.fishingRunning)
             } else if let fightNumber {
                 @Bindable var fight = session.model.autoFightSettings
                 TextField(fightNumber.details.title, value: $fight[fightNumber], format: .number.grouping(.never))
@@ -380,7 +403,9 @@ extension XamlControl {
         let selection = presentation.raw(options["SelectedItem"] ?? options["SelectedValue"] ?? options["Text"])
         let index = Int(presentation.raw(options["SelectedIndex"]) ?? "") ?? 0
         let label = selection ?? (list.indices.contains(index) ? presentation.text(list[index]) : "")
-        if page == "MusicPage" {
+        if page == "MusicSettingsWindow" {
+            instrumentSettingsCombo(options, style: buttonStyle(options))
+        } else if page == "MusicPage" {
             musicCombo(options, list: list)
         } else if selectedBinding == "GameControlScheme" {
             let schemes = GameControlScheme.allCases
@@ -434,6 +459,19 @@ extension XamlControl {
             FluentKeyPicker(keys: GameProbeModel.autoPickKeys, selection: session.model.autoPickKey) { key in
                 session.model.setAutoPickKey(key)
             }
+        } else if selectedBinding == AutoFishingSettings.policyKey, session.model.gameControlScheme == .faritone {
+            let model = session.model
+            FluentComboBox(title: "目标鱼饵", options: FaritoneBait.allCases.map(\.title),
+                           selection: model.faritoneBait.title, style: buttonStyle(options)) { label in
+                if let bait = FaritoneBait.allCases.first(where: { $0.title == label }) { model.faritoneBait = bait }
+            }
+            .disabled(model.fishingRunning)
+        } else if selectedBinding == AutoFishingSettings.policyKey {
+            let model = session.model
+            FluentComboBox(title: "昼夜策略", options: AutoFishingSettings.Policy.allCases.map(\.rawValue),
+                           selection: model.fishingSettings.policy.rawValue, style: buttonStyle(options)) {
+                if let policy = AutoFishingSettings.Policy(rawValue: $0) { model.fishingSettings.policy = policy }
+            }
         } else if selectedBinding == "Config.AutoMusicGameConfig.MusicLevel" {
             let settings = session.model.musicAlbumSettings
             FluentComboBox(title: "专辑目标难度", options: MusicAlbumSettings.Difficulty.allCases.map(\.rawValue),
@@ -469,39 +507,35 @@ extension XamlControl {
         }
     }
 
-    /// 自动演奏页沿用原版下拉框宽度和浮层，只接入当前可见的选择状态。
+    /// 复用 MusicPage.xaml 的选项与宽度，动态筛选值来自实际曲库。
     @ViewBuilder private func musicCombo(_ options: [String: String], list: [XamlElement]) -> some View {
+        let player = session.model.instrument
         let style = buttonStyle(options)
         let source = XamlElement.binding(options["ItemsSource"])
-        let help = presentation.raw(options["ToolTip"]) ?? ""
-        if source == "ViewModel.FormatFilters" {
-            FluentComboBox(title: "格式筛选", options: ["全部格式"],
-                           selection: session.musicFormatFilter, placeholder: "全部格式", style: style) {
-                session.musicFormatFilter = $0
-            }
-            .help(help)
-        } else if source == "ViewModel.InstrumentFilters" {
-            FluentComboBox(title: "乐器筛选", options: ["全部乐器"],
-                           selection: session.musicInstrumentFilter, placeholder: "全部乐器", style: style) {
-                session.musicInstrumentFilter = $0
-            }
-            .help(help)
-        } else if source == "ViewModel.MusicFolderHistory" {
-            FluentComboBox(title: "历史目录", options: [], selection: "",
-                           emptyText: "暂无历史目录", style: style) { _ in }
-                .help(help)
-        } else {
-            let labels = list.map(presentation.text)
-            let selectedIndex = session.musicGuidedPlayMode ? 1 : 0
-            let selected = labels.indices.contains(selectedIndex) ? labels[selectedIndex] : "自动演奏"
-            FluentComboBox(title: "演奏方式", options: labels, selection: selected,
-                           placeholder: "自动演奏", style: style) { label in
-                if let index = labels.firstIndex(of: label) {
-                    session.musicGuidedPlayMode = index == 1
+        Group {
+            switch source {
+            case "ViewModel.FormatFilters":
+                FluentComboBox(title: "格式筛选", options: ["全部格式"] + Set(player.tracks.map(\.format)).sorted(),
+                               selection: player.filter, style: style) { player.filter = $0 }
+            case "ViewModel.InstrumentFilters":
+                FluentComboBox(title: "乐器筛选", options: ["全部乐器"] + Set(player.tracks.map(\.instrument)).sorted(),
+                               selection: player.instrumentFilter, style: style) { player.instrumentFilter = $0 }
+            case "ViewModel.MusicFolderHistory":
+                FluentComboBox(title: "历史目录", options: player.historyTitles, selection: player.folderName, style: style) { title in
+                    guard let index = player.historyTitles.firstIndex(of: title) else { return }
+                    player.switchFolder(index == player.history.count ? nil : URL(fileURLWithPath: player.history[index]))
+                }
+            default:
+                let labels = list.map(presentation.text)
+                FluentComboBox(title: "演奏方式", options: labels, selection: player.guided ? "引导式跟弹" : "自动演奏", style: style) {
+                    if $0 != labels.first && session.model.gameControlScheme != .faritone {
+                        session.model.presentMessage("引导式跟弹需要 Faritone 的游戏内琴键提示。")
+                        return
+                    }
+                    player.guided = $0 != labels.first
                 }
             }
-            .help(help)
-        }
+        }.disabled(player.running || player.scanning)
     }
 
     @ViewBuilder func flyout(_ options: [String: String]) -> some View {
@@ -526,7 +560,9 @@ extension XamlControl {
     }
 
     @ViewBuilder func slider(_ options: [String: String]) -> some View {
-        if let key = AutoFightConfiguration.Number(binding: XamlElement.binding(options["Value"])) {
+        if page == "MusicPage", XamlElement.binding(options["Value"]) == "ViewModel.CurrentPositionMilliseconds" {
+            InstrumentSeekBar(player: session.model.instrument, theme: theme)
+        } else if let key = AutoFightConfiguration.Number(binding: XamlElement.binding(options["Value"])) {
             @Bindable var settings = session.model.autoFightSettings
             Slider(value: $settings[key], in: key.details.range, step: key == .speed ? 1 : 0.05) {
                 Text(key.details.title)

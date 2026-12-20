@@ -4,6 +4,11 @@ import AppKit
 @MainActor
 final class BetterFIApplicationDelegate: NSObject, NSApplicationDelegate {
     weak var mainWindow: NSWindow?
+    var shutdown: (() -> Void)?
+
+    func applicationWillTerminate(_ notification: Notification) {
+        shutdown?()
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         // 主窗口已关闭时，由 SwiftUI 按场景定义重新创建。

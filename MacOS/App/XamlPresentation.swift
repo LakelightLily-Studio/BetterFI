@@ -37,6 +37,37 @@ struct XamlPresentation {
             if let key = setter["Property"], let value = setter["Value"] { state[key] = value }
         }
         state.merge(node.attributes, uniquingKeysWith: { _, direct in direct })
+        // WPF 的列表模板按名称将触发器投递到子控件，状态由当前行独立提供。
+        if page == "MusicPage", let name = node["x:Name"] {
+            switch name {
+            case "TrackCard":
+                if isTrue(item["IsSelected"]) {
+                    state["Background"] = "{DynamicResource ControlFillColorSecondaryBrush}"
+                    state["BorderBrush"] = "{DynamicResource SystemAccentColorPrimaryBrush}"
+                } else if isTrue(item["IsMouseOver"]) {
+                    state["Background"] = "{DynamicResource ControlFillColorDefaultBrush}"
+                }
+            case "TrackArtwork": state["Visibility"] = "Collapsed"
+            case "TrackIcon": state["Visibility"] = "Visible"
+            case "TrackStatusText" where item["IsValid"] == "false":
+                state["Foreground"] = "{DynamicResource SystemFillColorCautionBrush}"
+                state["Text"] = "解析失败"
+            default: break
+            }
+        }
+        if page == "TaskSettingsPage", session.model.gameControlScheme == .faritone {
+            switch XamlElement.display(state["Text"]) {
+            case "全自动钓鱼（单个鱼塘）": state["Text"] = "钓鱼（Faritone 原生辅助）"
+            case "昼夜策略": state["Text"] = "目标鱼饵"
+            case "钓全天的鱼、还是只钓白天或夜晚的鱼、亦或不调整时间": state["Text"] = "按游戏材料 ID 选饵，沿用当前鱼饵时跳过自动换饵。"
+            case "超过这个时间将自动提竿，并重新识别并选择鱼饵进行抛竿": state["Text"] = "从读到等待上钩状态开始计时，超时停止辅助。"
+            default: break
+            }
+        }
+        if page == "TriggerSettingsPage", session.model.gameControlScheme == .faritone,
+           XamlElement.display(state["Text"]) == "检测角色红血状态，自动使用便携营养袋回复生命值" {
+            state["Text"] = "Faritone 暂不能确认营养袋，已暂停自动吃药。原版设置保留。"
+        }
         if (page == "AutoPickWhitelistConfigWindow" || page == "AutoPickBlacklistConfigWindow"),
            session.model.gameControlScheme == .faritone {
             if let placeholder = XamlElement.display(state["PlaceholderText"]), placeholder.contains("OCR 文本") {

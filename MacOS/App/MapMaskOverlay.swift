@@ -31,6 +31,24 @@ final class MapMaskOverlay {
         }
     }
 
+    /// 直接将插件返回的视口投影到原神窗口，无有效投影时清除上一帧点位。
+    func renderNative(_ view: MapMaskProjection.NativeView?, app: NSRunningApplication, windowID: CGWindowID,
+                      size: CGSize, isCurrent: @escaping @MainActor () -> Bool) {
+        guard isCurrent(), let window = PlayCoverGame.windowBounds(windowID, processID: app.processIdentifier),
+              window.size == size else { hide(); return }
+        switch view {
+        case .big(let bounds):
+            render(area: MapMaskProjection.fullArea, isMiniMap: false, app: app, windowID: windowID,
+                   windowBounds: window, isCurrent: isCurrent, project: bounds.project)
+        case .mini(let mini) where model.miniMapEnabled:
+            render(area: mini.area.inContent(MapMaskProjection.fullArea), isMiniMap: true,
+                   app: app, windowID: windowID, windowBounds: window,
+                   isCurrent: isCurrent, project: mini.project)
+        default:
+            hide()
+        }
+    }
+
     @discardableResult
     func render(area: CGRect, isMiniMap: Bool, app: NSRunningApplication, windowID: CGWindowID, windowBounds: CGRect,
                 stableFrame: Bool = false, isCurrent: @escaping @MainActor () -> Bool,

@@ -86,7 +86,7 @@ final class MapRouteExecutor {
     private var lastPositionAt: ContinuousClock.Instant?
     private var lastWalkSlot: Int?
     private var lastGuardianSkill: ContinuousClock.Instant?
-    private let food = AutoEatTrigger()
+    private lazy var food = AutoEatTrigger()
     private var lastGadgetUse: ContinuousClock.Instant?
     private var lastSprint: ContinuousClock.Instant?
     private var lastJump: ContinuousClock.Instant?
@@ -119,7 +119,7 @@ final class MapRouteExecutor {
         self.nativeCurrent = nativeCurrent
         let telemetry = controlScheme == .faritone ? FaritoneRouteTelemetry() : nil
         self.telemetry = telemetry
-        worker = MapRecognitionWorker(scene: scene, method: method)
+        worker = MapRecognitionWorker(scene: scene, method: method, scheme: controlScheme)
         teleporter = MapRouteTeleporter(game: game, worker: worker, scene: scene, telemetry: telemetry)
         gameActions = MapGameActions(game: game, worker: worker)
     }
@@ -163,6 +163,10 @@ final class MapRouteExecutor {
         let teamName = options.teamName(for: route)
         if telemetry != nil {
             guard teamName.isEmpty else { throw MapRouteError("Faritone 暂不支持切换预设队伍，请先手动选队并清空路线队伍名。") }
+            if options.routeAutoEat == true {
+                status("Faritone 暂不能确认营养袋，已跳过路线自动吃药。")
+                Self.logger.notice("Faritone 路线跳过自动吃药，不使用截图确认道具。")
+            }
             let actions = ["", "force_tp", "stop_flying", "pick_around", "use_gadget", "log_output"]
             if let index = route.points.firstIndex(where: { !actions.contains($0.action) }) {
                 throw MapRouteError("第 \(index + 1) 点的「\(MapRouteActions.title(route.points[index].action))」仍需识图，请使用原版方案。")
@@ -878,23 +882,17 @@ final class MapRouteExecutor {
             try await switchCharacter(to: options.walkingSlot)
             lastGuardianSkill = .now
         }
-        if options.routeAutoEat == true {
-            let avatar = try await telemetry?.avatarState()
-            if telemetry == nil || avatar?.canRecover == true {
-                await beforeAction()
-                let image = try await game.foodFrame()
-                let captured = ContinuousClock.now
-                try await food.processFood(image, displayedAt: captured, maxAge: .milliseconds(200),
-                    checkInterval: .milliseconds(150), eatInterval: .seconds(1), canRecover: avatar?.canRecover,
-                    canRevive: false, isCurrent: { game.isFocused && !Task.isCancelled }) { _ in
-                    try game.checkRouteInput()
-                    if let telemetry, let avatar {
-                        guard let current = try await telemetry.avatarState() else { return false }
-                        return try await telemetry.activateFood(current, checkedAgainst: avatar, revive: false)
-                    }
-                    try await useGadget()
-                    return true
-                }
+        // 原生接口未核实营养袋类型时，不截图补判，也不能把任意 Z 道具当成药品。
+        if telemetry == nil, options.routeAutoEat == true {
+            await beforeAction()
+            let image = try await game.capture()
+            let captured = ContinuousClock.now
+            try await food.processFood(image, displayedAt: captured, maxAge: .milliseconds(200),
+                checkInterval: .milliseconds(150), eatInterval: .seconds(1), canRecover: nil,
+                canRevive: false, isCurrent: { game.isFocused && !Task.isCancelled }) { _ in
+                try game.checkRouteInput()
+                try await useGadget()
+                return true
             }
         }
         let gadgetInterval = Duration.milliseconds(options.gadgetIntervalMs)

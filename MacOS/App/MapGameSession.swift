@@ -35,7 +35,7 @@ final class MapGameSession {
     private(set) var nativeAvatars = false
 
     /// 原生路线只需要窗口身份和尺寸。只枚举当前进程的可见主窗口，不创建捕获过滤器。
-    private static func routeWindow(pid: pid_t, selected: CGWindowID?) -> (id: CGWindowID, size: CGSize)? {
+    static func routeWindow(pid: pid_t, selected: CGWindowID?) -> (id: CGWindowID, size: CGSize)? {
         let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
         return windows.compactMap { info -> (id: CGWindowID, size: CGSize)? in
             guard info[kCGWindowOwnerPID as String] as? pid_t == pid, info[kCGWindowLayer as String] as? Int == 0,
@@ -85,7 +85,44 @@ final class MapGameSession {
         throw MapRouteError("原神已切到前台，但 5 秒内未找到稳定的游戏窗口。请还原原神窗口；若手动选过窗口，请重新选择。")
     }
 
-    private init(app: NSRunningApplication, nativeWindow: CGWindowID) {
+    /// 原版方案钓鱼需要画面。等切换桌面和全屏动画结束后才接受第一帧。
+    static func prepareFishing(app: NSRunningApplication, windowID: CGWindowID?) async throws -> MapGameSession {
+        let deadline = ContinuousClock.now + .seconds(5)
+        let pid = app.processIdentifier
+        var readiness = MapCaptureContent.RouteWindowReadiness()
+        var previousBounds: CGRect?
+        while .now < deadline {
+            try Task.checkCancellation()
+            guard PlayCoverGame.isForeground(app) else { throw FocusLost() }
+            do {
+                if let source = try await PlayCoverGame.findWindow(processID: pid, windowID: windowID),
+                   let bounds = PlayCoverGame.windowBounds(source.windowID, processID: pid) {
+                    let pixels = CGSize(width: source.width, height: source.height)
+                    if readiness.observe(id: source.windowID, size: bounds.size, pixels: pixels),
+                       previousBounds == bounds {
+                        let game = MapGameSession(app: app, source: source)
+                        // 用实际截图复查窗口位置。重试期间没有提交任何输入。
+                        _ = try await game.capture()
+                        if game.lastWindowBounds == bounds { return game }
+                    }
+                    previousBounds = bounds
+                } else {
+                    previousBounds = nil
+                }
+            } catch is WindowMoved {
+                previousBounds = nil
+            } catch is PlayCoverGame.CaptureUnavailable {
+                previousBounds = nil
+            } catch let error as SCStreamError where PlayCoverGame.isTransientCaptureError(error) {
+                previousBounds = nil
+            }
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        throw MapRouteError("5 秒内未取得稳定的原神画面，请等窗口切换完成再启动钓鱼。")
+    }
+
+    /// 仅绑定应用和原生窗口，不持有 ScreenCaptureKit 截图源。
+    init(app: NSRunningApplication, nativeWindow: CGWindowID) {
         self.app = app
         windowID = nativeWindow
         source = nil
@@ -93,12 +130,11 @@ final class MapGameSession {
         nativeAvatars = true
     }
 
-    convenience init(app: NSRunningApplication, windowID: CGWindowID? = nil, nativeAvatars: Bool = false) async throws {
+    convenience init(app: NSRunningApplication, windowID: CGWindowID? = nil) async throws {
         guard let window = try await PlayCoverGame.findWindow(processID: app.processIdentifier, windowID: windowID) else {
             throw PlayCoverGame.CaptureUnavailable()
         }
         self.init(app: app, source: window)
-        self.nativeAvatars = nativeAvatars
     }
 
     func withAvatarClient<Result>(_ action: @MainActor (FaritoneRouteTelemetry) async throws -> Result) async throws -> Result {
@@ -144,7 +180,7 @@ final class MapGameSession {
 
     /// 同一条路线的定位、拾取和传送共用窗口流，结束后等待流停止再恢复实时触发。
     func withRouteCapture(_ operation: @MainActor () async throws -> Void) async throws {
-        guard let source else { throw MapRouteError("Faritone 路线无法启动识图任务，请切换原版方案。") }
+        guard !nativeAvatars, let source else { throw MapRouteError("Faritone 路线无法启动识图任务，请切换原版方案。") }
         try checkForeground()
         let bounds = try windowBounds()
         routeCaptureSize = bounds.size
@@ -177,16 +213,9 @@ final class MapGameSession {
         await stream.value
     }
 
-    /// 原生路线默认不截图，仅在开启营养袋且读到红血时校验道具图标。
-    func foodFrame() async throws -> CGImage {
-        if source != nil { return try await capture() }
-        let reader = try await MapGameSession(app: app, windowID: windowID)
-        return try await reader.capture()
-    }
-
     /// 捕获已选择的窗口。识别和点击共用这次捕获的坐标基准。
     func capture(wholeWindow: Bool = false, native: Bool = false) async throws -> CGImage {
-        guard source != nil else { throw FaritoneRouteTelemetry.Failure(message: "该路线动作尚需识图，请切换原版方案。") }
+        guard !nativeAvatars, source != nil else { throw FaritoneRouteTelemetry.Failure(message: "该路线动作尚需识图，请切换原版方案。") }
         guard routeCaptureSize != nil else {
             return try await captureFrame(wholeWindow: wholeWindow, native: native, inRoute: false)
         }

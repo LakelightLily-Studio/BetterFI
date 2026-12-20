@@ -8,6 +8,8 @@ import UniformTypeIdentifiers
 @MainActor
 @Observable
 final class GameProbeModel {
+    /// 记录换装开关、目标乐器和失败原因，便于弹窗消失后排查。
+    private static let instrumentLogger = Logger(subsystem: "io.bettergi.mac.prototype", category: "Instrument")
     private static let pickLogger = Logger(subsystem: "io.bettergi.mac.prototype", category: "AutoPick")
     private static let routeLogger = Logger(subsystem: "io.bettergi.mac.prototype", category: "MapRoute")
 
@@ -39,7 +41,28 @@ final class GameProbeModel {
     let maps = MapWorkspace()
     let storySettings = AutoStorySettings()
     let storyAudio = AutoStoryAudio()
+    /// 独立钓鱼设置与运行标记，路线钓鱼不占用此按钮。
+    var fishingSettings = AutoFishingSettings() {
+        didSet { fishingSettings.save() }
+    }
+    /// 原生方案的鱼饵偏好与原版昼夜策略独立存放。
+    var faritoneBait = FaritoneBait(rawValue: UserDefaults.standard.integer(forKey: "FaritoneFishingBait")) ?? .current {
+        didSet { UserDefaults.standard.set(faritoneBait.rawValue, forKey: "FaritoneFishingBait") }
+    }
+    private(set) var fishingRunning = false
+    /// 切回 BetterFI 后仍能看到最近一次钓鱼的进度或错误。
+    private(set) var fishingStatus = ""
+
+    /// 同步卡片、游戏浮层和系统日志，不记录画面、令牌或角色信息。
+    private func reportFishing(_ message: String) {
+        fishingStatus = message
+        status = message
+        Logger(subsystem: "io.bettergi.mac.prototype", category: "Fishing").notice("\(message, privacy: .public)")
+    }
+
     let musicAlbumSettings = MusicAlbumSettings()
+    /// 自由演奏曲库跨页面保留播放进度。
+    let instrument = InstrumentPlayer()
     let autoFightSettings = AutoFightSettings()
     let autoComboSettings = AutoComboSettings()
     let storyShortcuts = AutoStoryShortcuts()
@@ -51,6 +74,7 @@ final class GameProbeModel {
     @ObservationIgnored private var skillCooldownTrigger: SkillCooldownTrigger?
     @ObservationIgnored private lazy var mapMaskOverlay = MapMaskOverlay(model: mapMask)
     @ObservationIgnored private let gameLogOverlay = GameLogOverlay()
+    @ObservationIgnored private let faritoneRelay = FaritoneRelayManager()
     @ObservationIgnored private var realtimeTask: Task<Void, Never>?
     @ObservationIgnored private var nativeInteractionTask: Task<Void, Never>?
     @ObservationIgnored private var nativeCooldownTask: Task<Void, Never>?
@@ -82,7 +106,9 @@ final class GameProbeModel {
     private var captureConnection: (window: PlayCoverGame.WindowTarget, app: NSRunningApplication)?
     /// 按用户的选窗偏好缓存拾取源，包括自动回退到主窗口的情况。
     private var gameCaptureSource: (window: PlayCoverGame.WindowSource, preferredID: CGWindowID?)?
-    var captureStarted: Bool { captureConnection != nil }
+    /// Faritone 的启动按钮只恢复原生触发器，不创建截图会话。
+    private var nativeStarted = false
+    var captureStarted: Bool { gameControlScheme == .faritone ? nativeStarted : captureConnection != nil }
     /// 持续取帧不可用时的截图复查间隔，单位为毫秒。
     private(set) var triggerInterval = 50
     private static let triggerIntervalKey = "RealtimeTriggerIntervalMilliseconds"
@@ -209,7 +235,7 @@ final class GameProbeModel {
     }
 
     var canUseAutoFightShortcut: Bool {
-        guard autoFightRunning || soloTaskStartBlockReason == nil,
+        guard gameControlScheme == .betterGI, autoFightRunning || soloTaskStartBlockReason == nil,
               captureConnection?.window.isGame != false, let app = gameApplication else { return false }
         return PlayCoverGame.isForeground(app)
     }
@@ -244,7 +270,7 @@ final class GameProbeModel {
     private var wantsNativeCooldown: Bool { gameControlScheme == .faritone && cooldownRequested }
 
     private var autoEatActive: Bool {
-        autoEatRunRequested && autoEatSettings.enabled && captureConnection?.window.isGame != false
+        gameControlScheme == .betterGI && autoEatRunRequested && autoEatSettings.enabled && captureConnection?.window.isGame != false
     }
 
     private var hasRealtimeTriggers: Bool {
@@ -299,6 +325,10 @@ final class GameProbeModel {
 
     func refreshPermissions() {
         hasGame = gameApplication != nil
+        if gameControlScheme == .faritone {
+            status = "Faritone 不使用截图识别。"
+            return
+        }
         let captureStatus = CGPreflightScreenCaptureAccess() ? "已授权" : "待授权"
         let inputStatus = CGPreflightPostEventAccess() ? "已授权" : "待授权"
         status = "屏幕录制\(captureStatus) · 辅助功能\(inputStatus)"
@@ -326,6 +356,12 @@ final class GameProbeModel {
         maps.stopRecording()
         updateStoryAudio()
         saveFilterSettings()
+    }
+
+    /// 应用退出时释放 BetterFI 自己启动的 Faritone 中继。
+    func shutdown() {
+        cancel()
+        faritoneRelay.stop()
     }
 
     var gameAvailabilityText: String {
@@ -406,6 +442,10 @@ final class GameProbeModel {
 
     /// 自动吃药与其他实时触发共用截图流，关闭后立即停止其按键。
     func setAutoEatEnabled(_ enabled: Bool) {
+        guard gameControlScheme == .betterGI else {
+            showToast("Faritone 暂不能核实便携营养袋，自动吃药未启用。")
+            return
+        }
         autoEatSettings.setEnabled(enabled)
         autoEatRunRequested = enabled
         if !hasRealtimeTriggers { realtimeTask?.cancel() }
@@ -431,6 +471,23 @@ final class GameProbeModel {
 
     func setGameControlScheme(_ scheme: GameControlScheme) {
         guard scheme != gameControlScheme else { return }
+        // 任务持有启动时的会话，切换前必须先结束，避免旧任务继续处理画面。
+        guard operation == nil else {
+            showToast("请先停止当前任务，再切换控制游戏方案。")
+            return
+        }
+        nativeStarted = false
+        if scheme != .faritone { faritoneRelay.stop() }
+        fishingStatus = ""
+        if scheme == .faritone {
+            pickNameBackgroundTask?.cancel()
+            pickNameObservation = nil
+            gameCaptureSource = nil
+            frame = nil
+            captureConnection = nil
+            gameLogOverlay.detach()
+        }
+        mapMaskOverlay.hide()
         gameControlScheme = scheme
         UserDefaults.standard.set(scheme.rawValue, forKey: Self.gameControlSchemeKey)
         nativeInteractionTask?.cancel()
@@ -576,6 +633,41 @@ final class GameProbeModel {
         return nil
     }
 
+    /// 与其他独立任务共用互斥、实时任务暂停和退出恢复逻辑。
+    func playInstrument() {
+        guard let track = instrument.current, !instrument.running else { return }
+        if let reason = soloTaskStartBlockReason { instrument.message = reason; return }
+        let native = gameControlScheme == .faritone
+        guard let app = native ? PlayCoverGame.running : gameApplication else {
+            instrument.message = "请先启动原神并打开乐器。"
+            return
+        }
+        instrument.running = true
+        instrument.message = "正在准备「\(track.name)」…"
+        run(in: app, allowWhilePicking: true) { app in
+            do {
+                if !native { try self.requireInputAccess() }
+                if self.instrument.guided || !self.nativeBackground || self.instrument.autoEquip { try await self.prepareInput(in: app) }
+                try await self.instrument.play(in: app, native: native, background: { self.nativeBackground })
+            } catch is CancellationError {
+                self.instrument.message = self.instrument.position > 0 ? "已暂停" : "已停止"
+            } catch {
+                Self.instrumentLogger.error("换装=\(self.instrument.autoEquip) 输出=\(self.instrument.preference.output, privacy: .public) 失败=\(error.localizedDescription, privacy: .public)")
+                self.instrument.message = error.localizedDescription
+                self.showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    /// 只取消当前的自由演奏任务。
+    func pauseInstrument(reset: Bool = false) {
+        if instrument.running { operation?.cancel() }
+        if reset {
+            instrument.position = 0
+            instrument.message = "已停止"
+        }
+    }
+
     /// 单曲与专辑临时接管实时触发的窗口，演奏结束后恢复实时触发。
     func startMusicGame(_ mode: MusicAlbumTask.Mode) {
         guard soloTaskStartBlockReason == nil else { return }
@@ -614,6 +706,59 @@ final class GameProbeModel {
         operation?.cancel()
     }
 
+    /// 按启动时的方案选择独立入口，原生任务不创建截图会话、识别器或模拟按键。
+    func toggleFishing() {
+        if fishingRunning {
+            operation?.cancel()
+            return
+        }
+        guard soloTaskStartBlockReason == nil else { return }
+        reportFishing("正在检查原神窗口…")
+        guard captureConnection?.window.isGame != false else {
+            reportFishing("请在截图器中选择原神窗口，再启动自动钓鱼。")
+            return
+        }
+        guard let app = gameApplication else {
+            reportFishing("请先启动原神，再开始自动钓鱼。")
+            return
+        }
+        let settings = fishingSettings
+        let bait = faritoneBait
+        let windowID = captureConnection?.window.id
+        let native = gameControlScheme == .faritone
+        dismissToast()
+        run(in: app, allowWhilePicking: true, fishing: true) { app in
+            if native {
+                self.reportFishing("等待原神切到前台…")
+                try await self.prepareInput(in: app)
+                self.reportFishing("正在通过 Faritone 核对钓鱼选项…")
+                let result = try await FaritoneRouteTelemetry().runFishing(expectedPID: app.processIdentifier,
+                    bait: bait, settings: settings, check: {
+                        guard PlayCoverGame.isForeground(app) else { throw MapRouteError("原神已失焦，已停止钓鱼交互。") }
+                    }, report: { self.reportFishing($0) })
+                self.reportFishing(result)
+                return
+            }
+            self.reportFishing("正在检查屏幕录制和输入权限…")
+            try self.requireScreenAccess()
+            try self.requireInputAccess()
+            self.reportFishing("等待原神切到前台…")
+            try await self.prepareInput(in: app)
+            self.reportFishing("正在等待原神窗口位置、尺寸和截图稳定…")
+            let game = try await MapGameSession.prepareFishing(app: app, windowID: windowID)
+            let worker = MapRecognitionWorker(scene: .teyvat, method: "SIFT")
+            do {
+                let task = MapFishingTask(game: game, worker: worker) { self.reportFishing($0) }
+                try await task.runSolo(settings)
+                self.reportFishing("单个鱼塘钓鱼任务结束。")
+            } catch {
+                await worker.close()
+                throw error
+            }
+            await worker.close()
+        }
+    }
+
     /// 由独立任务卡片启停。与路线、演奏、实时触发沿用同一任务槽。
     func toggleAutoFight() {
         toggleAutoFight(using: autoFightSettings.strategy)
@@ -637,6 +782,10 @@ final class GameProbeModel {
             showToast("请先启动原神，再开始自动战斗。")
             return
         }
+        guard gameControlScheme == .betterGI else {
+            showToast("Faritone 暂不支持无识图自动战斗和连招。")
+            return
+        }
         let combo = comboPlan
         var options = autoFightSettings.options
         options.pickDuringCombat = autoPickEnabled
@@ -647,7 +796,7 @@ final class GameProbeModel {
             try self.requireScreenAccess()
             try self.requireInputAccess()
             try await self.prepareInput(in: app)
-            let game = try await MapGameSession(app: app, windowID: windowID, nativeAvatars: self.gameControlScheme == .faritone)
+            let game = try await MapGameSession(app: app, windowID: windowID)
             let worker = MapRecognitionWorker(scene: .teyvat, method: "SIFT")
             do {
                 let task = AutoFightTask(game: game, worker: worker, status: { self.status = $0 }) { image in
@@ -677,13 +826,17 @@ final class GameProbeModel {
             return
         }
         let windowID = captureConnection?.window.id
+        guard gameControlScheme == .betterGI else {
+            showToast("Faritone 暂不支持无识图建树。")
+            return
+        }
         let settings = autoComboSettings.snapshot
         let manualTeam = autoFightSettings.teamNames
         dismissToast()
         run(in: app, allowWhilePicking: true, comboBuild: true) { app in
             try self.requireScreenAccess()
             try await self.prepareInput(in: app)
-            let game = try await MapGameSession(app: app, windowID: windowID, nativeAvatars: self.gameControlScheme == .faritone)
+            let game = try await MapGameSession(app: app, windowID: windowID)
             let worker = MapRecognitionWorker(scene: .teyvat, method: "SIFT")
             let party: [String]
             let profiles: AutoComboPlanner.Profiles
@@ -738,25 +891,25 @@ final class GameProbeModel {
 
     /// 实时触发共用一条窗口流，地图传送和剧情可以独占当前画面。
     private func startRealtime(in app: NSRunningApplication) {
+        guard gameControlScheme == .betterGI else { return }
         let story = AutoStoryTrigger(settings: storySettings, audio: storyAudio)
         let quickTeleport = QuickTeleportTrigger(settings: quickTeleportSettings)
         let mapMaskTrigger = MapMaskTrigger(model: mapMask, overlay: mapMaskOverlay)
         let skillCooldown = SkillCooldownTrigger(settings: skillCooldownSettings, overlay: skillCooldownOverlay)
         let autoEat = AutoEatTrigger()
-        let triggerClient = FaritoneRouteTelemetry()
         skillCooldownTrigger = skillCooldown
         isAutoPicking = wantsVisualPickup
         if isAutoPicking { autoPickRestorePending = false }
         interactionCount = 0
         realtimeTask = Task {
             do {
+                try Task.checkCancellation()
                 try requireScreenAccess()
                 if isAutoPicking || storyActive || quickTeleportActive || (autoEatActive && gameControlScheme == .betterGI) {
                     try requireInputAccess()
                 }
                 try await runRealtime(in: app, story: story, quickTeleport: quickTeleport,
-                                      mapMask: mapMaskTrigger, skillCooldown: skillCooldown, autoEat: autoEat,
-                                      triggerClient: triggerClient)
+                                      mapMask: mapMaskTrigger, skillCooldown: skillCooldown, autoEat: autoEat)
             } catch is CancellationError {
                 // 停止截图或进入独立任务时保留调用方设置的状态。
             } catch {
@@ -775,7 +928,6 @@ final class GameProbeModel {
             await quickTeleport.close()
             await mapMaskTrigger.close()
             await skillCooldown.close()
-            await triggerClient.close()
             skillCooldownTrigger = nil
             await recognizer.close()
             if app.isTerminated, !Task.isCancelled {
@@ -793,8 +945,7 @@ final class GameProbeModel {
 
     private func runRealtime(in app: NSRunningApplication, story: AutoStoryTrigger,
                              quickTeleport: QuickTeleportTrigger, mapMask: MapMaskTrigger,
-                             skillCooldown: SkillCooldownTrigger, autoEat: AutoEatTrigger,
-                             triggerClient: FaritoneRouteTelemetry) async throws {
+                             skillCooldown: SkillCooldownTrigger, autoEat: AutoEatTrigger) async throws {
         let storyLogger = Logger(subsystem: "io.bettergi.mac.prototype", category: "AutoStory")
         pickTransitionSince = nil
         pickNameFallback = .init()
@@ -804,7 +955,6 @@ final class GameProbeModel {
         var lastPickedCapture: ContinuousClock.Instant?
         var storyCaptureIssue: String?
         var teleportIssue: String?
-        var nextAvatarRead = ContinuousClock.now
 
         func showStoryCaptureIssue(_ message: String) {
             if storyCaptureIssue != message {
@@ -814,11 +964,10 @@ final class GameProbeModel {
             if status != message { status = message }
         }
 
-        while !app.isTerminated, !maps.isRecording, hasRealtimeTriggers {
+        while gameControlScheme == .betterGI, !app.isTerminated, !maps.isRecording, hasRealtimeTriggers {
             try Task.checkCancellation()
             if storyActive { await story.prepare() }
             guard PlayCoverGame.isForeground(app) else {
-                await triggerClient.close()
                 story.reset()
                 quickTeleport.reset()
                 mapMask.reset()
@@ -893,8 +1042,6 @@ final class GameProbeModel {
                     status = "快速传送已就绪，等待大地图中的传送点。"
                 } else if runMapMask, !picking {
                     status = "地图遮罩已就绪，等待识别地图。"
-                } else if controlScheme == .faritone, runAutoEat {
-                    status = "正在读取 Faritone 角色状态。"
                 } else if runSkillCooldown, !picking {
                     status = "冷却提示已就绪，等待识别单人四角色队伍。"
                 } else if runAutoEat, !picking {
@@ -924,7 +1071,6 @@ final class GameProbeModel {
                     if runMapMask, let captureWindowSize {
                         mapMask.submit(image, surfaceContent: surfaceContent, at: displayedAt,
                                        repeated: repeated, streamGeneration: streamGeneration,
-                                       native: controlScheme == .faritone,
                                        app: app, windowID: source.windowID, windowSize: captureWindowSize, isCurrent: isValid)
                     }
                 }
@@ -1010,32 +1156,6 @@ final class GameProbeModel {
                             return
                         }
                     }
-                    if controlScheme == .faritone, runAutoEat {
-                        guard ContinuousClock.now >= nextAvatarRead, canConsume(), sourceIsCurrent() else { return }
-                        nextAvatarRead = .now + .milliseconds(min(self.autoEatSettings[.check], 150))
-                        do {
-                            try await triggerClient.connectAvatar(expectedPID: app.processIdentifier, stream: true)
-                            guard isCurrent(), sourceIsCurrent() else { return }
-                            let sample = try await triggerClient.latestAvatar()
-                            guard isCurrent(), sourceIsCurrent() else { return }
-                            guard let sample, sample.gadget?.key_z == true else { return }
-                            let interval = self.autoEatSettings[.eat]
-                            try await autoEat.processFood(image, displayedAt: displayedAt, maxAge: min(maxAge, .milliseconds(150)),
-                                checkInterval: .milliseconds(self.autoEatSettings[.check]), eatInterval: .milliseconds(interval),
-                                canRecover: sample.canRecover, canRevive: sample.canRevive,
-                                isCurrent: { isCurrent() && canConsume() && sourceIsCurrent() }) { revive in
-                                    guard let current = try await triggerClient.avatarState(), isCurrent(), canConsume(),
-                                          sourceIsCurrent(), ContinuousClock.now - displayedAt <= min(maxAge, .milliseconds(150)) else { return false }
-                                    return try await triggerClient.activateFood(current, checkedAgainst: sample, revive: revive)
-                                }
-                        } catch {
-                            try Task.checkCancellation()
-                            await triggerClient.close()
-                            nextAvatarRead = .now + .seconds(1)
-                            if isCurrent() { self.status = "Faritone 角色状态：\(error.localizedDescription)" }
-                        }
-                        return
-                    }
                     if runAutoEat {
                         do {
                             try await autoEat.process(image, displayedAt: displayedAt, maxAge: maxAge,
@@ -1111,7 +1231,6 @@ final class GameProbeModel {
                 status = "正在等待游戏画面。请还原原神窗口。"
                 try await Task.sleep(for: .milliseconds(250))
             }
-            await triggerClient.close()
             story.reset()
             quickTeleport.reset()
             mapMask.reset()
@@ -1296,8 +1415,8 @@ final class GameProbeModel {
         }
         hasGame = true
         updateStoryAudio()
-        if gameControlScheme == .faritone && !CGPreflightScreenCaptureAccess() && !hasRealtimeTriggers {
-            gameAvailability = .windowUnavailable
+        if gameControlScheme == .faritone {
+            gameAvailability = .ready
             gameCaptureSource = nil
         } else if realtimeTask != nil, cachedGameCaptureSource(in: app) != nil {
             gameAvailability = .ready
@@ -1330,6 +1449,10 @@ final class GameProbeModel {
         if gameControlScheme == .faritone, autoPickEnabled, autoPickRestorePending, nativePickupTask == nil {
             startNativePickup(in: app)
         }
+        if gameControlScheme == .faritone {
+            if mapMaskActive, realtimeTask == nil { startNativeMapMask(in: app) }
+            return
+        }
         let wantsTeleport = quickTeleportActive && gameAvailability == .ready
         let wantsMapMask = mapMaskActive && gameAvailability == .ready
         let wantsSkillCooldown = skillCooldownActive && gameAvailability == .ready
@@ -1344,6 +1467,46 @@ final class GameProbeModel {
             return
         }
         startRealtime(in: app)
+    }
+
+    /// 原生地图遮罩只读窗口几何与 map.view，缺少投影时隐藏点位。
+    private func startNativeMapMask(in app: NSRunningApplication) {
+        realtimeTask = Task { [weak self] in
+            guard let self else { return }
+            let client = FaritoneRouteTelemetry()
+            let pid = app.processIdentifier
+            let current: @MainActor () -> Bool = { [weak self] in
+                guard let self else { return false }
+                return self.gameControlScheme == .faritone && self.mapMaskActive && self.operation == nil
+                    && !self.maps.isRecording && !app.isTerminated && self.realtimeApplication?.processIdentifier == pid
+            }
+            var unavailable = false
+            while !Task.isCancelled && current() {
+                guard PlayCoverGame.isForeground(app), !mapMask.points.isEmpty,
+                      let window = MapGameSession.routeWindow(pid: pid, selected: preferredGameWindowID) else {
+                    mapMaskOverlay.hide()
+                    try? await Task.sleep(for: .milliseconds(200))
+                    continue
+                }
+                do {
+                    let view = try await client.mapView(expectedPID: pid)
+                    guard !Task.isCancelled, current() else { break }
+                    if view == nil && !unavailable { status = "Faritone 暂无地图投影，已隐藏地图点位。" }
+                    unavailable = view == nil
+                    mapMaskOverlay.renderNative(view, app: app, windowID: window.id, size: window.size, isCurrent: current)
+                } catch {
+                    guard !Task.isCancelled, current() else { break }
+                    mapMaskOverlay.hide()
+                    if !unavailable { status = "Faritone 地图遮罩：" + error.localizedDescription }
+                    unavailable = true
+                }
+                try? await Task.sleep(for: .milliseconds(unavailable ? 750 : 75))
+            }
+            mapMaskOverlay.hide()
+            await client.close()
+            realtimeTask = nil
+            resumeRealtimeIfReady()
+        }
     }
 
     private func startNativeCooldown(in app: NSRunningApplication) {
@@ -1521,7 +1684,22 @@ final class GameProbeModel {
         launchGenshinAndStartCapture(at: applicationURL)
     }
 
+    /// 保留启动页的启停语义，原生模式下无需屏幕录制权限。
+    private func startNativeTriggers() {
+        let relayWarning = faritoneRelay.start()
+        nativeStarted = true
+        storyRunRequested = storySettings.enabled(.enabled)
+        quickTeleportRunRequested = quickTeleportSettings.enabled
+        mapMaskRunRequested = mapMask.enabled
+        skillCooldownRunRequested = skillCooldownSettings.enabled
+        autoPickRestorePending = autoPickEnabled && nativePickupTask == nil
+        status = relayWarning ?? "已选择 Faritone，仅使用原生接口。"
+        updateStoryAudio()
+        resumeRealtimeIfReady()
+    }
+
     private func connectCapture(in app: NSRunningApplication) {
+        if gameControlScheme == .faritone { startNativeTriggers(); return }
         run(in: app, allowWhilePicking: true) { app in
             try self.requireScreenAccess()
             let source = try await PlayCoverGame.findWindow(processID: app.processIdentifier)
@@ -1545,10 +1723,15 @@ final class GameProbeModel {
                 try await PlayCoverGame.launch(at: applicationURL)
                 let app = try await PlayCoverGame.waitForRunning()
                 self.hasGame = true
-                self.status = "原神已启动，正在等待游戏窗口…"
-                try self.requireScreenAccess()
-                let source = try await self.waitForCaptureWindow(processID: app.processIdentifier)
-                try await self.connectCapture(to: source, app: app)
+                try Task.checkCancellation()
+                if gameControlScheme == .faritone {
+                    startNativeTriggers()
+                } else {
+                    self.status = "原神已启动，正在等待游戏窗口…"
+                    try self.requireScreenAccess()
+                    let source = try await self.waitForCaptureWindow(processID: app.processIdentifier)
+                    try await self.connectCapture(to: source, app: app)
+                }
             } catch is CancellationError {
                 status = "操作已取消。"
             } catch {
@@ -1617,9 +1800,11 @@ final class GameProbeModel {
     private func connectCapture(to source: PlayCoverGame.WindowSource, app: NSRunningApplication,
                                 manual: Bool = false) async throws {
         try Task.checkCancellation()
+        guard gameControlScheme == .betterGI else { throw CancellationError() }
         let image = try await source.screenshot()
         try Task.checkCancellation()
         guard !app.isTerminated else { throw PlayCoverGame.failure("所选窗口的应用已退出。") }
+        guard gameControlScheme == .betterGI else { throw CancellationError() }
         if manual, !canStartCapture {
             throw PlayCoverGame.failure("请先停止当前截图器或任务，再连接所选窗口。")
         }
@@ -1643,6 +1828,7 @@ final class GameProbeModel {
 
     /// 停止当前任务并解除截图器绑定。
     func stopCapture() {
+        nativeStarted = false
         cancel()
         dismissToast()
         captureConnection = nil
@@ -2171,7 +2357,7 @@ final class GameProbeModel {
     private func refreshGameCaptureSource(in app: NSRunningApplication) async throws -> PlayCoverGame.WindowSource? {
         let preferredID = preferredGameWindowID
         let source = try await PlayCoverGame.findWindow(processID: app.processIdentifier, preferredGameWindowID: preferredID)
-        guard !app.isTerminated, preferredID == preferredGameWindowID else { return nil }
+        guard gameControlScheme == .betterGI, !app.isTerminated, preferredID == preferredGameWindowID else { return nil }
         // 手动连接过原神时，用重启后同一服务器版本的新主窗口更新截图器目标。
         if let source, let connection = captureConnection, connection.window.isGame,
            connection.app.isTerminated, connection.app.bundleIdentifier == app.bundleIdentifier {
@@ -2211,7 +2397,7 @@ final class GameProbeModel {
 
     /// 共享已经定位到目标应用的任务生命周期与取消入口。
     private func run(in app: NSRunningApplication, allowWhilePicking: Bool = false, music: MusicAlbumTask.Mode? = nil,
-                     autoFight: Bool = false, autoCombo: Bool = false, comboBuild: Bool = false,
+                     fishing: Bool = false, autoFight: Bool = false, autoCombo: Bool = false, comboBuild: Bool = false,
                      _ action: @escaping @MainActor (NSRunningApplication) async throws -> Void) {
         guard operation == nil, allowWhilePicking || !isAutoPicking else { return }
         let endingRealtime = realtimeTask
@@ -2229,6 +2415,7 @@ final class GameProbeModel {
         hasGame = true
         status = "正在处理…"
         musicMode = music
+        fishingRunning = fishing
         autoFightRunning = autoFight
         autoComboRunning = autoCombo
         comboBuildRunning = comboBuild
@@ -2242,15 +2429,19 @@ final class GameProbeModel {
                 try await action(app)
             } catch is CancellationError {
                 status = "操作已取消。"
+                if fishing { reportFishing("钓鱼已取消。") }
             } catch {
+                if fishing { reportFishing("钓鱼停止 · " + error.localizedDescription) }
                 if music != nil { status = error.localizedDescription }
-                if music != nil || autoFight || comboBuild { showToast(error.localizedDescription) }
+                if music != nil || fishing || autoFight || comboBuild { showToast(error.localizedDescription) }
                 else { status = error.localizedDescription }
             }
             await taskPickupClient?.close()
             taskPickupClient = nil
             await recognizer.close()
             musicMode = nil
+            instrument.running = false
+            fishingRunning = false
             autoFightRunning = false
             autoComboRunning = false
             comboBuildRunning = false
@@ -2261,6 +2452,7 @@ final class GameProbeModel {
     }
 
     private func requireScreenAccess() throws {
+        guard gameControlScheme == .betterGI else { throw MapRouteError("Faritone 模式不使用截图识别。") }
         try PlayCoverGame.requireScreenAccess()
     }
 

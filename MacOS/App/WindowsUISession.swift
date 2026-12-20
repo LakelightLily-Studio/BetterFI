@@ -61,25 +61,9 @@ final class WindowsUISession {
     private var tabChoices: [String: Int] = [:]
     private var pickDraft = PickDraft()
     private var pickRuleMode: PickNameFilter.Mode?
-    /// 自动演奏页当前选择的演奏方式：false 为自动演奏，true 为引导式跟弹。
-    var musicGuidedPlayMode = false
-    /// 当前曲名搜索文本。
-    var musicSearchText = ""
-    /// 当前格式筛选值。
-    var musicFormatFilter = "全部格式"
-    /// 当前乐器筛选值。
-    var musicInstrumentFilter = "全部乐器"
-    /// 输入方式与播放模式只驱动界面状态，曲库和播放后端尚未接入。
-    var musicUsesBackgroundInput: Bool { model.backgroundRunningEnabled }
-    private var musicPlaybackModeIndex = 0
-
-    private var musicPlaybackMode: (symbol: String, name: String) {
-        switch musicPlaybackModeIndex {
-        case 1: return ("ArrowRepeatAll24", "单曲循环")
-        case 2: return ("ArrowShuffle24", "随机播放")
-        default: return ("ArrowWrap20", "顺序播放")
-        }
-    }
+    /// 由自动演奏页所在场景负责打开设置窗口。
+    var openInstrumentSettings: (() -> Void)?
+    let settingsPopup = FluentPopupCenter()
 
     init(model: GameProbeModel, openCapturePicker: @escaping (CaptureWindowPicker.Purpose) -> Void,
          openPickRules: @escaping (PickNameFilter.Mode) -> Void = { _ in },
@@ -109,10 +93,12 @@ final class WindowsUISession {
         if let key = AutoFightConfiguration.Text(binding: binding) {
             return model.autoFightSettings[key]
         }
+        if let key = AutoFishingSettings.Timeout(rawValue: binding) { return String(model.fishingSettings[key]) }
+        if binding == AutoFishingSettings.policyKey { return model.fishingSettings.policy.rawValue }
         if let key = AutoFightConfiguration.Number(binding: binding) {
             return String(model.autoFightSettings[key])
         }
-        if page == "MusicPage", let value = musicValue(binding) {
+        if ["MusicPage", "MusicSettingsWindow"].contains(page), let value = musicValue(binding) {
             return value
         }
         if page == "TriggerSettingsPage" {
@@ -127,7 +113,7 @@ final class WindowsUISession {
             return String(model.autoComboSettings[.provider] == AutoComboPlanner.Provider.fishRelief.rawValue)
         case "SwitchAutoComboRunButtonText": return model.autoComboRunning ? "停止运行" : "运行连招"
         case "IsTriggerButtonChecked", "TaskDispatcherEnabled": return String(model.captureStarted)
-        case "CanManuallyAttachCapture": return String(model.canStartCapture)
+        case "CanManuallyAttachCapture": return String(model.gameControlScheme == .betterGI && model.canStartCapture)
         case "Config.AutoPickConfig.Enabled": return String(model.autoPickEnabled)
         case "ShowVisualPickSettings": return String(model.gameControlScheme == .betterGI)
         case "AutoPickDescription":
@@ -150,8 +136,8 @@ final class WindowsUISession {
             if mask.selected.isEmpty { return "请在「地图点位设置」选择要显示的点位" }
             return "在大地图上显示所选点位（\(mask.selected.count) 类）"
         case "Config.AutoPickConfig.OcrEngine": return model.pickOCREngine.label
-        case "InferenceRuntimeStatusText": return "Apple Vision"
-        case "Config.CaptureMode", "Config.GameCaptureConfig.CaptureMode": return "ScreenCaptureKit"
+        case "InferenceRuntimeStatusText": return model.gameControlScheme == .faritone ? "Faritone · 不使用识图" : "Apple Vision"
+        case "Config.CaptureMode", "Config.GameCaptureConfig.CaptureMode": return model.gameControlScheme == .faritone ? "Faritone" : "ScreenCaptureKit"
         case "Config.AutoPickConfig.PickKey": return model.autoPickKey
         case "Config.AutoMusicGameConfig.MustCanorusLevel": return String(model.musicAlbumSettings.mustCanorus)
         case "Config.AutoMusicGameConfig.MusicLevel": return model.musicAlbumSettings.difficulty.rawValue
@@ -205,7 +191,7 @@ final class WindowsUISession {
         }
         switch path {
         case "ViewModel.SearchText":
-            return Binding(get: { self.musicSearchText }, set: { self.musicSearchText = $0 })
+            return Binding(get: { self.model.instrument.search }, set: { self.model.instrument.search = $0 })
         case "Config.AutoFightConfig.TeamNames":
             return Binding(get: { self.model.autoFightSettings.teamNames }, set: { self.model.autoFightSettings.teamNames = $0 })
         case "PickText": return Binding(get: { self.pickDraft.pick }, set: { self.pickDraft.pick = $0 })
@@ -228,7 +214,15 @@ final class WindowsUISession {
             return Binding(get: { self.model.autoFightSettings.detectFinish }, set: { self.model.autoFightSettings.detectFinish = $0 })
         case "Config.AutoFightConfig.EnableCombatTargeting":
             return Binding(get: { self.model.autoFightSettings.targetEnemies }, set: { self.model.autoFightSettings.targetEnemies = $0 })
-        case "BackgroundRunningEnabled", "ViewModel.UseBackgroundInput":
+        case "Config.MusicConfig.AutoSwitchInstrument":
+            guard model.gameControlScheme == .faritone else { return nil }
+            return Binding(get: { self.model.instrument.autoEquip }, set: { self.model.instrument.autoEquip = $0 })
+        case "Config.MusicConfig.UseCustomBpm":
+            return Binding(get: { self.model.instrument.useBpm }, set: { self.model.instrument.useBpm = $0 })
+        case "ViewModel.UseBackgroundInput":
+            guard model.gameControlScheme == .faritone else { return nil }
+            return Binding(get: { self.model.backgroundRunningEnabled }, set: { self.model.backgroundRunningEnabled = $0 })
+        case "BackgroundRunningEnabled":
             return Binding(get: { self.model.backgroundRunningEnabled }, set: { self.model.backgroundRunningEnabled = $0 })
         case "Config.GenshinStartConfig.LinkedStartEnabled":
             return Binding(get: { self.model.linkedStartEnabled }, set: { self.model.linkedStartEnabled = $0 })
@@ -257,6 +251,7 @@ final class WindowsUISession {
             return Binding(get: { self.model.skillCooldownSettings.hideWhenZero },
                            set: { self.model.skillCooldownSettings.hideWhenZero = $0 })
         case "Config.AutoEatConfig.Enabled":
+            guard model.gameControlScheme == .betterGI else { return nil }
             return Binding(get: { self.model.autoEatSettings.enabled }, set: { self.model.setAutoEatEnabled($0) })
         case "PickEnabled": return Binding(get: { self.pickDraft.pickEnabled }, set: { self.pickDraft.pickEnabled = $0 })
         case "DoNotPickEnabled": return Binding(get: { self.pickDraft.excludeEnabled }, set: { self.pickDraft.excludeEnabled = $0 })
@@ -270,7 +265,7 @@ final class WindowsUISession {
             ? String(name.dropFirst("ViewModel.".count))
             : name
         if let url = Self.documentation[command] { return { NSWorkspace.shared.open(url) } }
-        if page == "MusicPage", let action = musicAction(command) {
+        if ["MusicPage", "MusicSettingsWindow"].contains(page), let action = musicAction(command) {
             return action
         }
         switch command {
@@ -292,9 +287,9 @@ final class WindowsUISession {
             return openSkillCooldownRules
         case "OpenMapMaskSettingsCommand" where page == "TriggerSettingsPage":
             return openMapMaskSettings
-        case "StartCaptureTestCommand":
+        case "StartCaptureTestCommand" where model.gameControlScheme == .betterGI:
             return { self.openCapturePicker(.test) }
-        case "ManualPickWindowCommand":
+        case "ManualPickWindowCommand" where model.gameControlScheme == .betterGI:
             return { self.openCapturePicker(.manual) }
         case "SelectInstallPathCommand":
             return model.selectGenshinInstallPath
@@ -459,49 +454,74 @@ final class WindowsUISession {
         }
     }
 
+    /// 原版 MusicPage 的文本、进度和图标绑定。
     private func musicValue(_ binding: String) -> String? {
+        let player = model.instrument
         switch binding {
-        case "ViewModel.MusicFolderDisplayText": return "尚未选择曲谱目录"
-        case "ViewModel.SelectedFormatFilter": return musicFormatFilter
-        case "ViewModel.SelectedInstrumentFilter": return musicInstrumentFilter
-        case "ViewModel.HasMusicItems": return "false"
-        case "ViewModel.IsRefreshing": return "false"
-        case "ViewModel.LibraryStatusText": return "尚未选择有效的曲谱目录"
-        case "ViewModel.CurrentPositionMilliseconds": return "0"
-        case "ViewModel.TotalDurationMilliseconds": return "1"
-        case "ViewModel.CurrentTimeText": return "00:00"
-        case "ViewModel.TotalTimeText": return "00:00"
-        case "ViewModel.CurrentTrackName": return "未播放"
-        case "ViewModel.PlayPauseSymbol": return "Play24"
-        case "ViewModel.PlaybackModeSymbol": return musicPlaybackMode.symbol
-        case "ViewModel.PlaybackModeToolTip": return "播放模式：\(musicPlaybackMode.name)（点击切换）"
-        case "ViewModel.IsGuidedPlayMode": return String(musicGuidedPlayMode)
-        case "ViewModel.IsGuidedPlaying": return "false"
-        case "ViewModel.GuidedStatusText": return ""
-        case "ViewModel.IsPlaying": return "false"
-        case "ViewModel.IsPaused": return "false"
-        case "ViewModel.InputModeDisplayText": return musicUsesBackgroundInput ? "后台" : "前台"
-        case "ViewModel.InputModeToolTip":
-            return "与启动页的「后台运行」共用开关，影响 Faritone 千音雅集、剧情和邀约。曲库播放尚未移植。"
-        case "ViewModel.UseBackgroundInput": return String(musicUsesBackgroundInput)
+        case "ViewModel.MusicFolderDisplayText": return player.folderName.isEmpty ? "尚未选择曲谱目录" : player.folderName
+        case "ViewModel.Config.MusicConfig.MusicFolder": return player.folder?.path
+        case "ViewModel.HasMusicItems": return String(!player.visible.isEmpty)
+        case "ViewModel.IsRefreshing": return String(player.scanning)
+        case "ViewModel.LibraryStatusText":
+            if player.scanning { return "正在扫描曲谱目录…" }
+            if !player.tracks.isEmpty { return "没有符合当前筛选条件的曲谱" }
+            return player.folder == nil ? "尚未选择有效的曲谱目录" : player.scanStatus
+        case "ViewModel.CurrentPositionMilliseconds": return String(player.position)
+        case "ViewModel.TotalDurationMilliseconds": return String(max(1, player.current?.duration ?? 0))
+        case "ViewModel.CurrentTimeText": return InstrumentPlayer.time(player.position)
+        case "ViewModel.TotalTimeText": return InstrumentPlayer.time(player.current?.duration ?? 0)
+        case "ViewModel.CurrentTrackName": return player.current?.name ?? "未播放"
+        case "ViewModel.CurrentMusicItem.FormatName": return player.current?.format ?? "Waiting for playback"
+        case "ViewModel.CurrentMusicItem.Instrument": return player.current?.instrument ?? "--"
+        case "ViewModel.PlayPauseSymbol": return player.running ? "Pause24" : "Play24"
+        case "ViewModel.PlaybackModeSymbol":
+            return player.mode == "单曲循环" ? "ArrowRepeatAll24" : player.mode == "随机播放" ? "ArrowShuffle24" : "ArrowWrap20"
+        case "ViewModel.PlaybackModeToolTip": return "播放模式：\(player.mode)（点击切换）"
+        case "ViewModel.IsGuidedPlaying": return String(player.guided && player.running)
+        case "ViewModel.IsGuidedPlayMode": return String(player.guided)
+        case "ViewModel.GuidedStatusText": return player.guideStatus
+        case "ViewModel.UseBackgroundInput": return String(model.gameControlScheme == .faritone && model.backgroundRunningEnabled)
+        case "ViewModel.InputModeDisplayText": return model.gameControlScheme == .faritone && model.backgroundRunningEnabled ? "后台" : "前台"
+        case "ViewModel.InputModeToolTip": return model.gameControlScheme == .faritone ? "与启动页的后台运行开关同步，仅在乐器页演奏。" : "原版方案仅支持前台演奏。"
+        case "Config.MusicConfig.UseCustomBpm": return String(player.useBpm)
         default: return nil
         }
     }
 
-    /// 让自动演奏页保持原版可用外观；未接入的入口通过 Toast 说明状态。
+    /// 曲库动作只操作当前选中的目录和曲目。
     private func musicAction(_ name: String) -> (() -> Void)? {
+        let player = model.instrument
+        let idle = !player.running && !player.scanning
         switch name {
         case "CyclePlaybackModeCommand":
+            return { player.mode = player.mode == "顺序播放" ? "单曲循环" : player.mode == "单曲循环" ? "随机播放" : "顺序播放" }
+        case "ChooseFolderCommand":
+            guard idle else { return nil }
+            return { player.chooseFolder() }
+        case "OpenFolderCommand":
+            guard let folder = player.folder else { return nil }
+            return { NSWorkspace.shared.open(folder) }
+        case "DeleteMusicFolderCommand":
+            guard idle, player.folder != nil else { return nil }
+            return { player.removeHistory() }
+        case "OpenSettingsCommand": return idle ? openInstrumentSettings : nil
+        case "RefreshCommand":
+            guard idle, player.folder != nil else { return nil }
+            return { player.refresh() }
+        case "PreviousCommand", "NextCommand":
+            guard idle, !player.visible.isEmpty else { return nil }
+            return { player.move(name == "PreviousCommand" ? -1 : 1) }
+        case "PlaySelectedCommand", "PlayPauseCommand":
+            if player.running { return { self.model.pauseInstrument() } }
+            guard idle, let track = player.current, player.visible.contains(where: { $0.id == track.id }) else { return nil }
             return {
-                self.musicPlaybackModeIndex = (self.musicPlaybackModeIndex + 1) % 3
+                if let error = track.error { self.model.presentMessage(error) }
+                else if let reason = self.model.soloTaskStartBlockReason { self.model.presentMessage(reason) }
+                else { self.model.playInstrument() }
             }
-        case "ChooseFolderCommand", "OpenFolderCommand", "DeleteMusicFolderCommand",
-             "OpenSettingsCommand", "SelectMusicFolderCommand", "RefreshCommand",
-             "PlaySelectedCommand", "PreviousCommand", "PlayPauseCommand", "NextCommand",
-             "StopCommand", "BeginSeekCommand", "SeekCommand":
-            return { self.model.presentMessage("自动演奏曲库功能尚未移植。") }
-        default:
-            return nil
+        case "StopCommand": return { self.model.pauseInstrument(reset: true) }
+        case "SaveProfilesCommand": return { player.saveMapping() }
+        default: return nil
         }
     }
 
@@ -640,6 +660,7 @@ final class WindowsUISession {
 
     private static let documentation = [
         "GoToWikiUrlCommand": "doc.html",
+        "GoToAutoFishingUrlCommand": "feats/task/fish.html",
         "GoToAutoMusicGameUrlCommand": "feats/task/music.html",
         "GoToAutoFightUrlCommand": "feats/task/domain.html",
         "GoToPathingUrlCommand": "feats/autos/pathing.html",

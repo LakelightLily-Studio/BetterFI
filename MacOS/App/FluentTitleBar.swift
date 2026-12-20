@@ -16,11 +16,14 @@ struct FluentTitleBar: View {
     let bridge: FluentWindowBridge
     var displayTitle: String? = nil
     var closeOnly = false
+    var useSourceIcon = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             HStack(spacing: 8) {
-                if let image = Self.applicationIcon {
+                if useSourceIcon, let symbol = source?.property("Icon")?.first("SymbolIcon")?["Symbol"] {
+                    FluentIcon(symbol: symbol, size: 16)
+                } else if let image = Self.applicationIcon {
                     Image(nsImage: image).resizable().scaledToFit().frame(width: 16, height: 16)
                         .accessibilityHidden(true)
                 }

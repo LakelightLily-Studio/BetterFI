@@ -32,6 +32,7 @@ struct BetterFI: App {
                 openSkillCooldownRules: { openWindow(id: SkillCooldownRuleWindow.sceneID) },
                 onAttachWindow: { appDelegate.mainWindow = $0 }
             )
+            .onAppear { appDelegate.shutdown = model.shutdown }
             .onDisappear(perform: model.stopCapture)
         }
         .windowStyle(.hiddenTitleBar)
@@ -54,7 +55,7 @@ struct BetterFI: App {
         }
 
         WindowGroup("选择捕获窗口", id: CaptureWindowPicker.sceneID, for: CaptureWindowPicker.Purpose.self) { $purpose in
-            if let purpose {
+            if let purpose, model.gameControlScheme == .betterGI {
                 CaptureWindowPicker(purpose: purpose, model: model) { target in
                     capturePreview = (UUID(), target)
                     openWindow(id: CapturePreviewWindow.sceneID)
@@ -64,6 +65,14 @@ struct BetterFI: App {
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
         .defaultSize(width: 620, height: 410)
+        .commandsRemoved()
+
+        Window("演奏设置", id: InstrumentSettingsWindow.sceneID) {
+            InstrumentSettingsWindow(model: model)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 720, height: 760)
         .commandsRemoved()
 
         pickRuleScene(.blacklist)
@@ -86,7 +95,7 @@ struct BetterFI: App {
         .commandsRemoved()
 
         Window("测试图像捕获", id: CapturePreviewWindow.sceneID) {
-            if let capturePreview {
+            if let capturePreview, model.gameControlScheme == .betterGI {
                 CapturePreviewWindow(target: capturePreview.target).id(capturePreview.id)
             } else {
                 ContentUnavailableView("尚未选择窗口", systemImage: "macwindow")

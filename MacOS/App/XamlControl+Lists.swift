@@ -3,7 +3,11 @@ import SwiftUI
 extension XamlControl {
     @ViewBuilder func list(_ options: [String: String]) -> some View {
         let source = XamlElement.binding(options["ItemsSource"])
-        if source == "ScriptGroups" {
+        if page == "MusicPage", source == "ViewModel.MusicItemsView" {
+            instrumentList()
+        } else if page == "MusicSettingsWindow" {
+            instrumentSettingsList(source)
+        } else if source == "ScriptGroups" {
             ScriptGroupSidebarList(session: session, theme: theme)
         } else {
             standardList(source)

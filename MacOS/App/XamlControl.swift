@@ -168,6 +168,9 @@ struct XamlControl: View {
             let hidden = allowedAxes(horizontal: options["HorizontalScrollBarVisibility"] == "Hidden",
                                      vertical: options["VerticalScrollBarVisibility"] == "Hidden")
             FluentScrollView(axes: axes, hiddenIndicators: hidden) { group(children) }
+        case "TextBlock" where page == "MusicPage" && session.model.gameControlScheme == .faritone &&
+            children.contains(where: { XamlElement.binding($0["Text"]) == "ViewModel.CurrentMusicItem.Instrument" }):
+            instrumentOutputControl()
         case "TextBlock", "Label", "AccessText", "Run", "Hyperlink": text(options)
         case "SymbolIcon", "SymbolIconFilled", "FontIcon": icon(node)
         case "ImageIcon", "Image": image(options["Source"])
@@ -176,6 +179,7 @@ struct XamlControl: View {
             actionButton(options)
         case "DropDownButton", "SplitButton", "Menu": flyout(options)
         case "ToggleSwitch", "CheckBox", "RadioButton": toggle(options)
+        case "NumberBox" where page == "MusicSettingsWindow": instrumentNumber(options)
         case "TextBox", "PasswordBox", "NumberBox", "RichTextBox", "AutoSuggestBox": field(options)
         case "ComboBox", "MultiSelectComboBox", "CascadeSelector", "ComboBoxWithPopup": combo(options)
         case "CombatStrategyPicker" where XamlElement.binding(options["Strategy"]) == "Config.AutoFightConfig.StrategyName":

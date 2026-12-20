@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import os
@@ -134,6 +135,13 @@ actor FaritoneRouteTelemetry {
             let v: Int?
             let pages: [String]?
             let snapshot, status: String?
+            /// 只有原生钓鱼查询包含阶段和控件。
+            let fishing: FaritoneFishing?
+            let entities: [FaritonePondFish]?
+            let camera: State.Camera?
+            /// ui.inspect 仅用于核对 7.3 主界面的钓鱼动作栏。
+            let children: [FishingHUDNode]?
+            let truncated: Bool?
             let expires_ms: UInt64?
             let opened: String?
             let closed, page, reason: String?
@@ -162,6 +170,8 @@ actor FaritoneRouteTelemetry {
             let slots: [Int]?
             let evidence, identity, source: String?
             let matched, submitted, verified: Bool?
+            /// 自由演奏回执中的完整和弦。
+            let keys: String?
             let slot: Int?
         }
 
@@ -218,7 +228,20 @@ actor FaritoneRouteTelemetry {
         }
     }
 
-    private static let build = "7.2.0+1257"
+    /// 按选中的游戏进程协商。离线宿主没有游戏包，使用当前构建。
+    private static func gameBuild(pid: Int32) throws -> String {
+        guard let url = NSRunningApplication(processIdentifier: pid)?.bundleURL,
+              let bundle = Bundle(url: url), bundle.bundleIdentifier == "com.miHoYo.Yuanshen",
+              let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              let number = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String else {
+            return "7.3.0+1277"
+        }
+        let build = version + "+" + number
+        guard ["7.3.0+1277", "7.2.0+1257"].contains(build) else {
+            throw Failure(message: "当前 Faritone 不支持原神构建 \(build)。")
+        }
+        return build
+    }
     private static let maxFrame = 16_384
     private static let maxAge = Duration.milliseconds(250)
     private let socketPath: String
@@ -286,7 +309,17 @@ actor FaritoneRouteTelemetry {
 
     func connectControl(expectedPID: Int32, requiring methods: Set<String>) async throws -> Bool {
         do {
-            let supported = try await negotiate(expectedPID: expectedPID, until: .now + .seconds(3))
+            let deadline = ContinuousClock.now + .seconds(3)
+            var supported = try await negotiate(expectedPID: expectedPID, until: deadline)
+            // 从实时拾取切换到钓鱼时，插件可能还没处理完上一连接的释放。
+            // 只重试握手，执行交互后绝不重发。
+            let inputs = methods.intersection(["gathering.execute", "gathering.fishing_press"])
+            while supported.isSuperset(of: methods), inputs.contains(where: { capabilities[$0]?.reason == "E_BUSY" }),
+                  .now + .milliseconds(300) < deadline {
+                close()
+                try await Task.sleep(for: .milliseconds(150))
+                supported = try await negotiate(expectedPID: expectedPID, until: deadline)
+            }
             guard supported.isSuperset(of: methods) else { close(); return false }
             for method in methods where capabilities[method]?.available != true {
                 throw Failure(message: "Faritone \(method) 暂不可用（\(capabilities[method]?.reason ?? "未知原因")）。")
@@ -296,6 +329,187 @@ actor FaritoneRouteTelemetry {
         } catch {
             close()
             throw error
+        }
+    }
+
+    /// 国服乐器的快捷栏图标名。绮筵之鼓复用 220051，未知档案只能手动装备。
+    private static let instrumentIcons = ["风物之诗琴": 220025, "镜花之琴": 220044, "老旧的诗琴": 220066,
+                                          "绮筵之鼓": 220051, "晚风圆号": 220097, "聚聚鼓": 220111,
+                                          "悠可琴": 220112, "余音": 220116, "跃律琴": 220117, "谐律键琴": 220129]
+
+    /// 背包一次只提交一个动作。每次等待下一状态，失败时绝不补点或点击卸下。
+    func equipInstrument(_ name: String, check: @escaping @MainActor @Sendable () throws -> Void) async throws {
+        guard let item = Self.instrumentIcons[name], capabilities["instrument.bag"]?.available == true else {
+            throw MapRouteError("无法自动装备「\(name)」，请手动打开乐器，关闭自动换装后播放。")
+        }
+        let icon = "UI_ItemIcon_\(item)"
+        try await check()
+        var initial = try await pageState()
+        var scene: Int?
+        // 通用页面接口将乐器页标为 unknown，必须由专用接口确认后才能退出。
+        let leavingInstrument = initial.page == "unknown"
+        if leavingInstrument {
+            guard let state = try await operation("instrument.bag", params: ["name": name, "action": "status"], check: check),
+                  state.status == "playing", state.name == name, let id = state.scene_id, id != 0 else {
+                throw MapRouteError("未确认当前乐器页，请从大世界或背包启动。")
+            }
+            scene = id
+            let reply = try await operation("instrument.bag", params: ["name": name, "action": "leave", "scene_id": id], check: check)
+            guard reply?.submitted == true, reply?.name == name, reply?.action == "leave" else {
+                throw MapRouteError("退出乐器页的回执无效，未重复操作。")
+            }
+            for _ in 0..<25 {
+                try await Task.sleep(for: .milliseconds(160))
+                try await check()
+                initial = try await pageState()
+                if initial.valid { break }
+            }
+            guard initial.valid, initial.page == "hud" else { throw MapRouteError("退出乐器后未确认返回大世界。") }
+        }
+        guard initial.valid, ["hud", "bag"].contains(initial.page) else {
+            throw MapRouteError("自动换装请从大世界、背包或乐器页启动。")
+        }
+        if initial.page == "hud" {
+            try await check()
+            // 同一乐器无需进背包。此处快照仅作判断，实际按键前再取一次最新令牌。
+            if let snapshot = try await avatarState(), let id = snapshot.scene_id {
+                guard scene == nil || scene == id else { throw MapRouteError("场景已变化，停止换装。") }
+                scene = id
+                if snapshot.gadget?.icon == icon {
+                    return try await activateEquippedInstrument(name, icon: icon, scene: id, recovering: leavingInstrument, check: check)
+                }
+            }
+            try await check()
+            try await changePage("bag", opening: true, from: initial)
+        }
+        var sent = Set<String>()
+        var returnedToWorld = false
+        let deadline = ContinuousClock.now + .seconds(8)
+        while ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(200))
+            // 替换成功后游戏可能自行关闭背包。转场期间只读页面，不能再点返回或重复装备。
+            if sent.contains("equip") {
+                try await check()
+                let page = try await pageState()
+                guard page.valid else { continue }
+                if page.page == "hud" {
+                    returnedToWorld = true
+                    break
+                }
+                guard page.page == "bag" else { throw MapRouteError("装备后页面已改变，未使用道具。") }
+            }
+            let status: Frame.Reply?
+            do {
+                status = try await operation("instrument.bag", params: ["name": name, "action": "status"], check: check)
+            } catch let error as Failure where sent.contains("equip") && error.message.contains("E_NOT_READY") {
+                // 在页面快照和状态请求之间背包也可能消失，下一轮重新核对页面。
+                continue
+            }
+            guard let frame = status, frame.name == name, let current = frame.scene_id, current != 0, scene == nil || scene == current else {
+                throw MapRouteError("背包或场景已变化，停止换装。")
+            }
+            scene = current
+            let action: String
+            switch frame.status {
+            case "other_tab": action = "tab"
+            case "select": action = "select"
+            case "replace": action = "equip"
+            case "equipped": action = "close"
+            case "loading": continue
+            default: throw MapRouteError("未识别乐器装备状态。")
+            }
+            if sent.contains(action) { continue }
+            guard !sent.contains("equip") || action == "close",
+                  !sent.contains("select") || action != "tab" else { throw MapRouteError("选中的乐器已改变，未继续操作。") }
+            let reply = try await operation("instrument.bag", params: ["name": name, "action": action, "scene_id": current], check: check)
+            guard reply?.submitted == true, reply?.name == name, reply?.action == action else {
+                throw MapRouteError("乐器换装回执无效，未重复操作。")
+            }
+            sent.insert(action)
+            if action == "close" { break }
+        }
+        guard returnedToWorld || sent.contains("close"), let scene else {
+            if sent.contains("equip") { throw MapRouteError("已请求装备「\(name)」，但按钮没有变为「卸下」，未重复点击。") }
+            if sent.contains("select") { throw MapRouteError("背包未选中「\(name)」。请手动选中该乐器后重试。") }
+            throw MapRouteError("未确认已装备「\(name)」，请检查背包小道具页。")
+        }
+        try await activateEquippedInstrument(name, icon: icon, scene: scene, recovering: leavingInstrument, check: check)
+    }
+
+    /// 离开演奏页后，背包可能先于快捷键恢复。仅在大世界持续不变时允许再次尝试。
+    private func activateEquippedInstrument(_ name: String, icon: String, scene: Int, recovering: Bool,
+                                            check: @escaping @MainActor @Sendable () throws -> Void) async throws {
+        if recovering {
+            try await Task.sleep(for: .seconds(1))
+            try await check()
+        }
+        var lastIcon: String?
+        var previousRevision: String?
+        var attempts = 0
+        for _ in 0..<20 {
+            try await Task.sleep(for: .milliseconds(180))
+            try await check()
+            let page = try await pageState()
+            if let previousRevision, !page.valid || page.page != "hud" || page.revision != previousRevision {
+                throw MapRouteError("使用乐器后页面已变化，未再次按 Z。")
+            }
+            guard page.valid, page.page == "hud", let sample = try await avatarState() else { continue }
+            guard sample.scene_id == scene else { throw MapRouteError("场景已变化，停止使用乐器。") }
+            lastIcon = sample.gadget?.icon
+            guard sample.gadget?.key_z == true, lastIcon == icon else {
+                if attempts > 0 { throw MapRouteError("乐器或快捷键已改变，未再次按 Z。") }
+                continue
+            }
+            // 旧插件的 usable 可能为空。每次都取新快照和一次性令牌，不重发旧请求。
+            guard sample.gadget?.usable != false, sample.token != nil else { continue }
+            let token = try consumeToken(sample, method: "gadget.activate")
+            let reply = try await operation("gadget.activate", params: ["version": 2, "token": token, "icon": icon], check: check)
+            guard reply?.submitted == true, reply?.evidence == "input_released" else {
+                throw MapRouteError("未确认乐器快捷键已释放。")
+            }
+            attempts += 1
+            previousRevision = page.revision
+            Self.routeLog.notice("使用乐器 \(name, privacy: .public)，第 \(attempts) 次 Z 已释放。")
+            // 只有连续 12 次都看到唯一的大世界页才补按。转场、弹窗或不完整的树只等待，不再输入。
+            var unchanged = true
+            for frame in 1...20 {
+                try await Task.sleep(for: .milliseconds(150))
+                let root = try await operation("ui.inspect", params: ["path": [Int]()], check: check)
+                let pages = root?.ready == true && root?.truncated != true ? root?.children?.map(\.name) : nil
+                if pages == ["InLevelInstrumentPage"] { return }
+                if pages != ["InLevelMainPage"] { unchanged = false }
+                if frame == 12 && attempts < 3 && unchanged { break }
+            }
+            if !unchanged || attempts == 3 { break }
+        }
+        if attempts > 0 { throw MapRouteError("已尝试使用「\(name)」\(attempts) 次，未确认进入演奏页。") }
+        if lastIcon == "UI_Icon_Switch_QU" { throw MapRouteError("快捷栏只显示通用切换图标，无法确认目标乐器，未按 Z。") }
+        if lastIcon == icon { throw MapRouteError("「\(name)」的 Z 键尚不可用，未使用道具。") }
+        throw MapRouteError("未在快捷栏核对到「\(name)」和 Z 键，未使用道具。")
+    }
+
+    /// 单独的显示接口。跟弹不允许回退到自动演奏输入。
+    func instrumentGuide(_ keys: String, check: @escaping @MainActor @Sendable () throws -> Void) async throws {
+        do {
+            let reply = try await operation("instrument.guide", params: ["keys": keys], timeout: .milliseconds(500), check: check)
+            guard reply?.submitted == true, reply?.keys == keys else { throw MapRouteError("琴键提示回执不一致。") }
+        } catch let error as Failure where error.message.contains("E_NOT_READY") {
+            throw MapRouteError("当前页面无法显示琴键提示。请打开支持引导的自由演奏页，保持原神前台。")
+        }
+    }
+
+    /// 插件按游戏帧核验乐器页和焦点，不向通用键盘接口回退。
+    func instrumentKeys(_ keys: String, background: Bool = false, check: @escaping @MainActor @Sendable () throws -> Void) async throws {
+        var params: [String: Any] = ["keys": keys]
+        if background {
+            guard capabilities["instrument.background"]?.available == true else {
+                throw MapRouteError("当前插件不支持后台演奏，请更新 Faritone 或切换到前台。")
+            }
+            params["background"] = true
+        }
+        let reply = try await operation("instrument.keys", params: params, timeout: .milliseconds(450), check: check)
+        guard reply?.submitted == true, reply?.keys == keys, (reply?.background ?? false) == background else {
+            throw MapRouteError("乐器按键回执不一致，演奏已停止。")
         }
     }
 
@@ -320,32 +534,291 @@ actor FaritoneRouteTelemetry {
             throw Failure(message: "Faritone 当前场景或角色不允许按下 \(key)。")
         }
         if key == "MouseLeft", try currentMotion() != .gliding { throw Failure(message: "下落攻击前已离开滑翔状态。") }
+        try await submitKey(key, milliseconds: milliseconds, sequence: sequence, timestamp: state.ts ?? 0, check: check)
+    }
+
+    /// 共用插件的前台按键租约和松键回执，各入口分别核验动作前提。
+    private func submitKey(_ key: String, milliseconds: Int, sequence: UInt64, timestamp: UInt64,
+                           check: @escaping @MainActor @Sendable () throws -> Void) async throws {
         let timeout = milliseconds + 1000
         let result = try await operation("combat.action", params: ["version": 1, "key": key, "confirm": "input",
             "duration_ms": milliseconds, "timeout_ms": timeout], timeout: .milliseconds(timeout + 1000), check: check)
         guard result?.version == 1, result?.confirm == "input", result?.submitted == true,
               result?.key_up == true, result?.confirmed == nil, (result?.baseline_seq ?? 0) >= sequence,
-              let submitted = result?.submitted_ms, submitted >= (state.ts ?? 0) else {
+              let submitted = result?.submitted_ms, submitted >= timestamp else {
             throw Failure(message: "Faritone 未确认 \(key) 已按下并释放，停止执行。")
         }
     }
 
-    func interactWithOption(named names: Set<String>, check: @escaping @MainActor @Sendable () throws -> Void) async throws -> Bool {
-        var selectedName: String?
+    /// 7.3 钓鱼和大世界共用 InLevelMainPage。沿活动节点名查找，不依赖固定索引。
+    private func fishingHUD(check: @escaping @MainActor @Sendable () throws -> Void) async throws -> FaritoneFishing.Phase {
+        func rows(_ path: [Int]) async throws -> [FishingHUDNode]? {
+            guard let reply = try await operation("ui.inspect", params: ["path": path], check: check),
+                  reply.ready == true, reply.truncated != true, path.isEmpty || reply.page == "InLevelMainPage",
+                  let items = reply.children, items.count <= 192, items.allSatisfy({ (0..<192).contains($0.index) }),
+                  Set(items.map(\.index)).count == items.count else { return nil }
+            return items
+        }
+        func child(_ name: String, in items: [FishingHUDNode]) -> Int? {
+            let matches = items.filter { $0.name == name }
+            return matches.count == 1 ? matches[0].index : nil
+        }
+        guard let roots = try await rows([]), roots.count == 1, let root = child("InLevelMainPage", in: roots),
+              let page = try await rows([root]), let group = child("GrpMainPage", in: page),
+              let main = try await rows([root, group]), let map = child("MapInfo", in: main),
+              let info = try await rows([root, group, map]), child("BtnExitDungeon", in: info) != nil,
+              let container = child("ActionPanelContainer", in: main) else { return .unknown }
+        var path = [root, group, container]
+        for name in ["ActionBtnPanel", "GrpSkill"] {
+            guard let nodes = try await rows(path), let index = child(name, in: nodes) else { return .unknown }
+            path.append(index)
+        }
+        guard let slots = try await rows(path), slots.count == 3,
+              let one = child("Skill1Grp", in: slots), let three = child("Skill3Grp", in: slots),
+              child("Skill4Grp", in: slots) != nil else { return .unknown }
+        var primary = path + [one]
+        for name in ["Slot1", "ActionBtn_Skill1(Clone)"] {
+            guard let nodes = try await rows(primary), let index = child(name, in: nodes) else { return .unknown }
+            primary.append(index)
+        }
+        guard let buttons = try await rows(primary), buttons.filter({ $0.name == "ImgHighlight" }).count == 1,
+              buttons.contains(where: { $0.name == "ImgHighlight" && $0.button == true }),
+              let third = try await rows(path + [three]), let slot = child("Slot3", in: third),
+              let content = try await rows(path + [three, slot]) else { return .unknown }
+        if content.isEmpty && third.count == 1 { return .waiting }
+        guard child("Slot3Key", in: third) != nil, content.count == 1, content[0].name == "ActionBtn_Skill2(Clone)",
+              content[0].components?.contains("MonoBattleBtn") == true else { return .unknown }
+        return .ready
+    }
+
+    /// 一次有限的水平转向，复测活鱼方位后才允许沿原流程抛竿。
+    private func alignFishing(bait: FaritoneBait, scene: Int, canTurn: Bool,
+                              check: @escaping @MainActor @Sendable () throws -> Void,
+                              report: @escaping @MainActor @Sendable (String) -> Void) async throws -> Bool {
+        let started = ContinuousClock.now
+        guard let frame = try await operation("gathering.get_state", params: ["v": 1, "include_pond": true], check: check),
+              frame.v == 1, frame.ready == true, frame.in_world == true, frame.scene_id == scene,
+              frame.pages == ["InLevelMainPage"], let facing = frame.camera?.heading_deg,
+              let fish = frame.entities, let ts = frame.ts, let expiry = frame.expires_ms, expiry > ts,
+              expiry - ts <= 200, ContinuousClock.now - started < .milliseconds(expiry - ts) else {
+            throw MapRouteError("无法确认当前鱼群和镜头方向，未抛竿。")
+        }
+        guard let target = FaritonePondFish.target(fish, bait: bait, facing: facing) else {
+            let names = Set(fish.compactMap { $0.bait?.title }).sorted().joined(separator: "、")
+            guard canTurn, names.isEmpty else {
+                throw MapRouteError("前方未找到适用「\(bait.title)」的鱼，未抛竿。附近可用鱼饵：\(names.isEmpty ? "未知" : names)")
+            }
+            await report("未读到已知鱼种，沿当前朝向抛竿。")
+            return false
+        }
+        let error = abs(MapRouteCalibration.angleDifference(target.heading, facing))
+        await report("附近 \(fish.count) 条鱼，匹配「\(bait.title)」，水平偏差 \(Int(error.rounded()))°。")
+        if error <= 5 { return false }
+        guard canTurn, capabilities["nav.turn"]?.supported == true else {
+            throw MapRouteError("目标鱼已偏离抛竿方向，未抛竿。")
+        }
+        let params: [String: Any] = ["nav_version": 1, "scene": "Level", "max_age_ms": 200,
+                                     "heading_deg": target.heading, "tolerance_deg": 2, "timeout_ms": 2500]
+        guard let reply = try await operation("nav.turn", params: params, timeout: .seconds(4), check: check),
+              reply.nav_version == 1, reply.confirmed == true, let heading = reply.heading_deg,
+              (0..<360).contains(heading), abs(MapRouteCalibration.angleDifference(target.heading, heading)) <= 2 else {
+            throw MapRouteError("钓鱼水平转向未确认，未抛竿。")
+        }
+        return true
+    }
+
+    /// 只接受插件提供的原生钓鱼状态和短期令牌。旧插件继续使用已有的入口交互。
+    func runFishing(expectedPID: Int32, bait: FaritoneBait, settings: AutoFishingSettings,
+                    check: @escaping @MainActor @Sendable () throws -> Void,
+                    report: @escaping @MainActor @Sendable (String) -> Void) async throws -> String {
+        defer { close() }
+        guard settings[.whole] > 0 else { throw MapRouteError("钓鱼任务超时设置为 0 秒，未开始操作。") }
+        let deadline = ContinuousClock.now + .seconds(settings[.whole])
+        let validate: @MainActor @Sendable () throws -> Void = {
+            try Task.checkCancellation()
+            guard ContinuousClock.now < deadline else { throw MapRouteError("钓鱼任务已达到时间上限。") }
+            try check()
+        }
+        let supported = try await connectControl(expectedPID: expectedPID, requiring: ["gathering.fishing", "gathering.fishing_press"])
+        if !supported {
+            await report("当前插件仅支持钓鱼入口，正在核对交互选项…")
+            let entered = try await enterFishing(expectedPID: expectedPID, check: validate)
+            return entered ? "旧版 Faritone 已进入钓鱼页。需更新插件才能继续原生操作。"
+                : "旧版 Faritone 已提交交互，未确认进入钓鱼页。"
+        }
+        var progress = FaritoneFishingProgress(bait: bait, biteTimeout: .seconds(settings[.bite]))
         var scene: Int?
-        for _ in 0..<2 {
+        var lastStatus: String?
+        var missingSince: ContinuousClock.Instant?
+        var unavailableSince: ContinuousClock.Instant?
+        var lastObservation: String?
+        var observedPanel = false
+        var equipped = bait
+        var aimed = false
+        while true {
+            try await validate()
+            let started = ContinuousClock.now
+            // 切换面板时可能暂时没有活动页。只重读状态，不重发刚才的交互。
+            guard let response = try await operation("gathering.fishing", params: ["v": 1], check: validate) else {
+                if let unavailableSince, started - unavailableSince >= .seconds(3) {
+                    throw MapRouteError("Faritone 连续 3 秒无法读取钓鱼页面，已停止。")
+                }
+                unavailableSince = unavailableSince ?? started
+                try await Task.sleep(for: .milliseconds(150))
+                continue
+            }
+            unavailableSince = nil
+            guard response.v == 1, let current = response.scene_id, current != 0, scene == nil || scene == current,
+                  let pages = response.pages, let state = response.fishing, state.controls.count <= 32,
+                  let ts = response.ts, let expiry = response.expires_ms, expiry > ts, expiry - ts <= 200 else {
+                throw MapRouteError("Faritone 钓鱼数据不完整或场景已改变，已停止。")
+            }
+            scene = current
+            // 只在控件状态变化时记录原生标识，不记录令牌或页面正文。
+            let observation = state.summary(pages: pages)
+            if observation != lastObservation {
+                Logger(subsystem: "io.bettergi.mac.prototype", category: "Fishing").notice("\(observation, privacy: .public)")
+                lastObservation = observation
+            }
+            let world = pages == ["InLevelMainPage"]
+            let panel = pages.count == 1 && pages[0].localizedCaseInsensitiveContains("fish")
+            guard state.phase == .unknown || (state.phase == .world ? world : panel) else {
+                throw MapRouteError("钓鱼页面与阶段不一致，未执行操作。")
+            }
+            if panel { observedPanel = true }
+            if state.phase == .prepare, bait == .current {
+                equipped = state.selected_bait.flatMap(FaritoneBait.init(rawValue:)) ?? .current
+            }
+            let step: FaritoneFishingProgress.Step
+            if observedPanel && world && progress.submitted.contains("start") {
+                let phase = try await fishingHUD(check: validate)
+                step = try progress.mainHUD(phase)
+            } else {
+                if observedPanel && world { throw MapRouteError("已返回大世界，停止钓鱼。") }
+                step = try progress.next(state)
+            }
+            let message: String
+            switch step {
+            case .enter:
+                guard capabilities["gathering.execute"] != nil,
+                      try await submitOption(named: ["钓鱼", "Fishing"], expectedScene: current, check: validate) == current else {
+                    throw MapRouteError("未确认唯一钓鱼选项，请站在钓鱼点。")
+                }
+                progress.accepted("enter")
+                message = "已提交钓鱼交互，等待准备页。"
+            case .cast:
+                // 转向完成后回到循环重新读取动作栏，避免旧画面触发输入。
+                if capabilities["gathering.pond"]?.available == true, equipped != .current {
+                    let turned = try await alignFishing(bait: equipped, scene: current, canTurn: !aimed,
+                                                        check: validate, report: report)
+                    if turned {
+                        aimed = true
+                        continue
+                    }
+                }
+                // 读取动作栏跨越多个游戏帧，输入前重新核验场景、角色和时限。
+                let checked = ContinuousClock.now
+                guard capabilities["combat.action"]?.available == true,
+                      let actor = try await operation("combat.state", params: ["version": 1], check: validate),
+                      actor.version == 1, actor.in_world == true, actor.observed != nil, actor.defeated != true,
+                      actor.interrupted != true, let sequence = actor.seq, sequence > 0, let timestamp = actor.ts,
+                      let fresh = try await operation("gathering.fishing", params: ["v": 1], check: validate),
+                      fresh.v == 1, fresh.scene_id == current, fresh.pages == pages, fresh.fishing?.phase == .world,
+                      ContinuousClock.now - checked < .milliseconds(200), ContinuousClock.now - started < .milliseconds(850) else {
+                    throw MapRouteError("抛竿前无法确认游戏状态或读取超时，未操作。")
+                }
+                try await submitKey("MouseLeft", milliseconds: 85, sequence: sequence, timestamp: timestamp, check: validate)
+                progress.accepted("cast")
+                message = "已沿当前朝向短按抛竿，正在确认动作栏变化。"
+            case .press(let action):
+                guard let token = state.token(for: action, bait: bait),
+                      ContinuousClock.now - started < .milliseconds(expiry - ts) else {
+                    if let missingSince, ContinuousClock.now - missingSince >= .seconds(3) {
+                        throw MapRouteError(action == "select_bait" ? "未读到可用的「\(bait.title)」材料 ID，请检查鱼饵或手动选择。"
+                            : "未读到唯一且可用的钓鱼控件（\(action)），已停止。")
+                    }
+                    missingSince = missingSince ?? .now
+                    try await Task.sleep(for: .milliseconds(150))
+                    continue
+                }
+                missingSince = nil
+                let reply = try await operation("gathering.fishing_press", params: ["v": 1, "token": token], check: validate)
+                guard reply?.v == 1, reply?.submitted == true, reply?.action == action, reply?.scene_id == current else {
+                    throw MapRouteError("未收到有效的钓鱼操作回执，不重复操作。")
+                }
+                if action == "lift" { return "已提交提竿，请手动控制鱼条。尚未确认渔获。" }
+                progress.accepted(action)
+                message = switch action {
+                case "start": "已点击开始钓鱼，等待进入。"
+                case "open_bait": "正在打开换饵面板…"
+                case "select_bait": "正在核对选中的「\(bait.title)」…"
+                default: "已确认鱼饵，等待换饵面板关闭。"
+                }
+            case .wait(let value):
+                missingSince = nil
+                message = value
+            }
+            if message != lastStatus {
+                lastStatus = message
+                await report(message)
+            }
+            try await Task.sleep(for: .milliseconds(state.phase == .waiting ? 100 : 200))
+        }
+    }
+
+    /// 独立钓鱼仅提交经过快照核对的入口交互。插件不提供鱼饵和鱼条时由玩家接手。
+    func enterFishing(expectedPID: Int32, check: @escaping @MainActor @Sendable () throws -> Void) async throws -> Bool {
+        defer { close() }
+        guard try await connectControl(expectedPID: expectedPID, requiring: ["gathering.get_state", "gathering.execute"]) else {
+            throw Failure(message: "Faritone 缺少钓鱼交互接口，请检查插件版本。")
+        }
+        guard let scene = try await submitOption(named: ["钓鱼", "Fishing"], check: check) else {
+            throw Failure(message: "Faritone 没有读到钓鱼选项，请站在出现钓鱼提示的位置。")
+        }
+        // queued 只说明交互已入队。后续只读页面，不重发交互，也不根据等待时间推断成功。
+        let deadline = ContinuousClock.now + .seconds(5)
+        while .now < deadline {
+            try await Task.sleep(for: .milliseconds(200))
+            let state = try await operation("gathering.get_state", params: ["v": 1, "include_options": false], check: check)
+            guard state?.v == 1, state?.ready == true, state?.scene_id == scene, let pages = state?.pages else {
+                return false
+            }
+            if pages.contains(where: { $0.localizedCaseInsensitiveContains("fish") }) { return true }
+            if pages != ["InLevelMainPage"] { return false }
+        }
+        return false
+    }
+
+    /// 其他采集入口沿用是否提交成功的返回值。
+    func interactWithOption(named names: Set<String>, check: @escaping @MainActor @Sendable () throws -> Void) async throws -> Bool {
+        try await submitOption(named: names, check: check) != nil
+    }
+
+    /// 返回已提交选项所属场景，供调用方核验后续页面。
+    private func submitOption(named names: Set<String>, expectedScene: Int? = nil, check: @escaping @MainActor @Sendable () throws -> Void) async throws -> Int? {
+        var selectedName: String?
+        var scene: Int? = expectedScene
+        // 切回游戏后先等待可操作快照。只有尚未提交选择时才允许重新读取。
+        let deadline = ContinuousClock.now + .seconds(2)
+        while true {
             let started = ContinuousClock.now
             guard let state = try await operation("gathering.get_state", params: ["v": 1, "include_options": true], check: check),
                   state.v == 1, state.ready == true, state.in_world == true, state.pages == ["InLevelMainPage"],
-                  let currentScene = state.scene_id, scene == nil || scene == currentScene,
-                  let snapshot = state.snapshot, UUID(uuidString: snapshot) != nil,
+                  let currentScene = state.scene_id, scene == nil || scene == currentScene else {
+                throw Failure(message: "Faritone 尚未确认原神主界面或场景已变化。")
+            }
+            scene = currentScene
+            if selectedName == nil, state.snapshot == nil || state.options?.isEmpty != false, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(120))
+                continue
+            }
+            guard let snapshot = state.snapshot, UUID(uuidString: snapshot) != nil,
                   let timestamp = state.ts, let expiry = state.expires_ms, expiry > timestamp,
                   expiry - timestamp <= 200, ContinuousClock.now - started < .milliseconds(expiry - timestamp) else {
                 throw Failure(message: "Faritone 采集场景或交互快照无效。")
             }
-            scene = currentScene
             let options = state.options ?? []
-            if options.isEmpty && selectedName == nil { return false }
+            if options.isEmpty && selectedName == nil { return nil }
             let matches = options.filter { names.contains($0.name) }
             guard matches.count == 1, let option = matches.first, UUID(uuidString: option.token) != nil,
                   selectedName == nil || (option.name == selectedName && option.selected) else {
@@ -354,7 +827,7 @@ actor FaritoneRouteTelemetry {
             let reply = try await operation("gathering.execute", params: ["v": 1, "op": "interact",
                 "snapshot": snapshot, "token": option.token], check: check)
             guard reply?.v == 1 else { throw Failure(message: "Faritone 采集回执版本不符。") }
-            if reply?.status == "queued" { return true }
+            if reply?.status == "queued" { return currentScene }
             guard reply?.status == "selection_pending", selectedName == nil else { break }
             selectedName = option.name
             try await Task.sleep(for: .milliseconds(100))
@@ -861,11 +1334,12 @@ actor FaritoneRouteTelemetry {
 
     private func negotiate(expectedPID: Int32, until deadline: ContinuousClock.Instant) async throws -> Set<String> {
         failure = nil
+        let build = try Self.gameBuild(pid: expectedPID)
         try await openSocket(until: deadline)
-        var hello: [String: Any] = ["protocol_version": 1, "game_build": Self.build]
+        var hello: [String: Any] = ["protocol_version": 1, "game_build": build]
         if let token { hello["token"] = token }
         let reply = try await request(id: "hello", method: "hello", params: hello, until: deadline)
-        guard reply.protocol_version == 1, reply.game_build == Self.build else {
+        guard reply.protocol_version == 1, reply.game_build == build else {
             throw Failure(message: "Faritone 的协议版本或游戏构建不兼容。")
         }
         guard reply.pid == expectedPID else {
@@ -1084,6 +1558,12 @@ actor FaritoneRouteTelemetry {
                     Self.routeLog.notice("\(method, privacy: .public) 回执耗时 \(elapsed) ms。")
                 }
                 if let error = reply.error {
+                    // 格子不在列表、页面变化和控件不可用都会拒绝选择，不能据此断言玩家未拥有。
+                    if method == "instrument.bag", error.code == "E_NOT_READY",
+                       params["action"] as? String == "select", let name = params["name"] as? String {
+                        throw MapRouteError("无法在小道具页选中「\(name)」。请让目标乐器出现在列表中，或在演奏设置中改选已有乐器。")
+                    }
+                    if method == "gathering.fishing", error.code == "E_NOT_READY" { return nil }
                     if method == "map.regions", error.code == "E_TIMEOUT" {
                         Self.routeLog.notice("区域列表只读请求在游戏队列中过期，重新获取。")
                         return nil

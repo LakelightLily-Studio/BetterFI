@@ -6,6 +6,7 @@ struct WindowsPageView: View {
     let theme: FluentTheme
     let session: WindowsUISession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openWindow) private var openWindow
     @State private var entered = false
 
     var body: some View {
@@ -13,7 +14,23 @@ struct WindowsPageView: View {
             let presentation = XamlPresentation(page: name, resources: XamlResources(document: document, theme: theme),
                                                 theme: theme, session: session, item: WindowsPageDefaults.values(for: name))
             Group {
-                if name == "HotKeyPage" {
+                if name == "MusicPage" {
+                    // 原版工具栏有多列固定宽度。窄窗口保留全部操作，不压缩到侧栏外。
+                    GeometryReader { geometry in
+                        if geometry.size.width < 740 {
+                            FluentScrollView(axes: .horizontal) {
+                                XamlControl(node: document, presentation: presentation)
+                                    .frame(width: 740, height: geometry.size.height)
+                            }
+                        } else {
+                            XamlControl(node: document, presentation: presentation)
+                        }
+                    }
+                    .onAppear {
+                        session.openInstrumentSettings = { [openWindow] in openWindow(id: InstrumentSettingsWindow.sceneID) }
+                        session.model.instrument.loadOnce()
+                    }
+                } else if name == "HotKeyPage" {
                     FluentScrollView {
                         AutoStoryShortcutPage(shortcuts: session.model.storyShortcuts, theme: theme)
                     }

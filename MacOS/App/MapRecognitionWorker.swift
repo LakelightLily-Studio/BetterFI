@@ -47,13 +47,16 @@ actor MapRecognitionWorker {
         }
     }
 
+    /// 路线和脚本即使误调了识别接口，也不能在原生方案下启动识别子进程。
+    private let scheme: GameControlScheme
     private let scene: MapRouteScene
     private let method: String
     private var process: Process?
     private var input: FileHandle?
     private var output: FileHandle?
 
-    init(scene: MapRouteScene, method: String) {
+    init(scene: MapRouteScene, method: String, scheme: GameControlScheme = .betterGI) {
+        self.scheme = scheme
         self.scene = scene
         self.method = method
     }
@@ -69,7 +72,8 @@ actor MapRecognitionWorker {
 
     /// 传输一张图片并解码一条结果。
     func recognize<Result: Decodable & Sendable>(_ type: Result.Type, command: Command, image: CGImage) async throws -> Result {
-        try await request(type, command: command, payload: encode(image, command: command))
+        try requireVisualScheme()
+        return try await request(type, command: command, payload: encode(image, command: command))
     }
 
     func chooseCombatAction(_ state: ConditionalCombatStrategy.Evaluation) async throws -> Int? {
@@ -80,9 +84,15 @@ actor MapRecognitionWorker {
         try await request(AutoComboPlanner.Profiles.self, command: .comboProfiles, payload: JSONEncoder().encode(party))
     }
 
+    /// 同时拦截无图的特征预热和位置提示请求。
+    private func requireVisualScheme() throws {
+        guard scheme == .betterGI else { throw MapRouteError("Faritone 模式禁止启动图像识别进程。") }
+    }
+
     private func request<Result: Decodable & Sendable>(_ type: Result.Type, command: Command, payload: Data) async throws -> Result {
         do {
             try Task.checkCancellation()
+            try requireVisualScheme()
             try start()
             guard let input, let output else { throw MapRouteError("地图识别进程未启动。") }
             guard payload.count <= 16_000_000 else { throw MapRouteError("识别进程请求过大。") }

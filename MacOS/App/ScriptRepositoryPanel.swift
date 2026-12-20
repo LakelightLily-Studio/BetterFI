@@ -6,7 +6,7 @@ struct ScriptRepositoryPanel: View {
     let session: WindowsUISession
     let theme: FluentTheme
     let popup: FluentPopupCenter
-    let bridge: FluentWindowBridge
+    let close: () -> Void
     @AppStorage("ScriptRepo.Channel") private var channel = "CNB"
     @AppStorage("ScriptRepo.Custom") private var custom = ""
     @State private var username = ""
@@ -82,7 +82,7 @@ struct ScriptRepositoryPanel: View {
                             if result == .alertFirstButtonReturn { update(); return }
                             if result != .alertSecondButtonReturn { return }
                         }
-                        bridge.close()
+                        close()
                         DispatchQueue.main.async { session.routeWindows.show(.library, in: session) }
                     }
                 } label: { button("BookStar24", "打开仓库") }.buttonStyle(FluentButtonStyle(appearance: .accent))

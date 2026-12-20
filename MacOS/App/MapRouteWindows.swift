@@ -7,7 +7,6 @@ final class MapRouteWindows: NSObject, NSWindowDelegate {
     enum Page: String {
         case settings = "地图追踪设置", repository = "脚本仓库", tools = "地图追踪开发者工具"
         case viewer = "地图", editor = "地图路径点编辑器", library = "Genshin Copilot Scripts | BetterGI 脚本本地中央仓库"
-        var modal: Bool { self == .settings || self == .repository }
         var size: CGSize {
             switch self {
             case .settings: .init(width: 1000, height: 500)
@@ -34,7 +33,7 @@ final class MapRouteWindows: NSObject, NSWindowDelegate {
         let bounds = screen?.visibleFrame ?? CGRect(origin: .zero, size: page.size)
         let maximized = page == .editor || (page == .library && (bounds.width <= 1600 || bounds.height <= 900))
         let rect = maximized ? bounds : CGRect(origin: .zero, size: page.size).intersection(CGRect(origin: .zero, size: bounds.size))
-        let window = NSWindow(contentRect: rect, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+        let window = NSWindow(contentRect: rect, styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.title = page.rawValue
         window.isReleasedWhenClosed = false
@@ -47,21 +46,21 @@ final class MapRouteWindows: NSObject, NSWindowDelegate {
         default: NSSize(width: 640, height: 380)
         }
         if page == .viewer { window.level = .floating }
-        if page == .repository { window.styleMask.remove([.resizable, .miniaturizable]) }
-        let host = NSHostingView(rootView: MapWindowContent(page: page, session: session))
+        // 保留 AppKit 标题栏和系统按钮，网页及下拉层只占用内容区。
+        window.collectionBehavior.insert(.fullScreenPrimary)
+        let host = NSHostingView(rootView: MapWindowContent(page: page, session: session, close: { [weak window] in window?.performClose(nil) }))
         host.sizingOptions = []
         window.contentView = host
         windows[page] = window
-        if !maximized { window.center() }
+        if maximized { window.setFrame(bounds, display: false) } else { window.center() }
         if page == .library { window.setFrameAutosaveName("MapLocalRepository") }
         window.makeKeyAndOrderFront(nil)
-        if page.modal { NSApp.runModal(for: window) }
     }
 
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow,
               let page = windows.first(where: { $0.value === window })?.key else { return }
-        if NSApp.modalWindow === window { NSApp.stopModal() }
+        window.makeFirstResponder(nil)
         windows[page] = nil
         window.contentView = nil
         if page == .settings {
@@ -75,7 +74,7 @@ final class MapRouteWindows: NSObject, NSWindowDelegate {
 private struct MapWindowContent: View {
     let page: MapRouteWindows.Page
     let session: WindowsUISession
-    @State private var bridge = FluentWindowBridge()
+    let close: () -> Void
     @StateObject private var popup = FluentPopupCenter()
     @Environment(\.colorScheme) private var scheme
     @AppStorage("MapPathing.RecordMapName") private var scene = MapRouteScene.teyvat.rawValue
@@ -83,7 +82,6 @@ private struct MapWindowContent: View {
     var body: some View {
         let theme = FluentTheme(dark: scheme == .dark)
         VStack(spacing: 0) {
-            FluentTitleBar(source: nil, bridge: bridge, displayTitle: page.rawValue, closeOnly: page == .repository)
             Group {
                 switch page {
                 case .tools:
@@ -98,7 +96,7 @@ private struct MapWindowContent: View {
                         Button("录制编辑器") { session.routeWindows.show(.editor, in: session) }
                     }.padding(17)
                 case .settings: PathingSettingsPanel(workspace: session.model.maps, theme: theme, popup: popup, scheme: session.model.gameControlScheme)
-                case .repository: ScriptRepositoryPanel(session: session, theme: theme, popup: popup, bridge: bridge)
+                case .repository: ScriptRepositoryPanel(session: session, theme: theme, popup: popup, close: close)
                 case .viewer: MapLiveViewer(model: session.model, scene: MapRouteScene(rawValue: scene) ?? .teyvat)
                 case .editor, .library: RouteWebPage(session: session, editor: page == .editor, scene: $scene)
                 }
@@ -106,10 +104,10 @@ private struct MapWindowContent: View {
         }
         .font(fluentFont()).foregroundStyle(theme.text)
         .buttonStyle(FluentButtonStyle()).toggleStyle(FluentToggleStyle())
-        .background { FluentWindowMaterial() }.ignoresSafeArea(.container, edges: .top)
+        .background { FluentWindowMaterial() }
         .background { FluentPopupRootProbe(center: popup).allowsHitTesting(false) }
         .overlay(alignment: .topLeading) { FluentPopupHost(center: popup) }
-        .onExitCommand { if popup.presentation != nil { popup.close() } else { bridge.close() } }
+        .onExitCommand { if popup.presentation != nil { popup.close() } else { close() } }
     }
 }
 

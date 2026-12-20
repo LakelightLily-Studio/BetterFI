@@ -23,6 +23,7 @@ struct FluentComboBox: View {
             HStack(spacing: 0) {
                 Text(selection.isEmpty ? placeholder : selection)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.72)
                     .truncationMode(.tail)
                 Spacer(minLength: 8)
                 FluentIcon(symbol: "ChevronDown24", size: 11)
@@ -68,7 +69,8 @@ struct FluentComboBox: View {
                                     .frame(width: 3, height: 16)
                             }
                             Text(option)
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 20)
                         }
                         .padding(.horizontal, 10)
@@ -100,7 +102,7 @@ struct FluentComboBox: View {
             return
         }
         guard let frame = source.frame else { return }
-        let width = max(132, frame.width)
+        let width = max(260, frame.width)
         open = true
         popupCenter.present(
             anchor: CGPoint(x: frame.minX, y: frame.minY - 1),

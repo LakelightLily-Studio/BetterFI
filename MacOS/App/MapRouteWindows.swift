@@ -9,7 +9,7 @@ final class MapRouteWindows: NSObject, NSWindowDelegate {
         case viewer = "地图", editor = "地图路径点编辑器", library = "Genshin Copilot Scripts | BetterGI 脚本本地中央仓库"
         var size: CGSize {
             switch self {
-            case .settings: .init(width: 1000, height: 500)
+            case .settings: .init(width: 1120, height: 500)
             case .repository: .init(width: 410, height: 420)
             case .tools: .init(width: 320, height: 260)
             case .viewer: .init(width: 512, height: 512)
@@ -63,6 +63,7 @@ final class MapRouteWindows: NSObject, NSWindowDelegate {
         window.minSize = switch page {
         case .repository: NSSize(width: 400, height: 370)
         case .tools: page.size
+        case .settings: NSSize(width: 1000, height: 420)
         case .viewer: NSSize(width: 300, height: 300)
         default: NSSize(width: 640, height: 380)
         }

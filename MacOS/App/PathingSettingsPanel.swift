@@ -41,7 +41,7 @@ struct PathingSettingsPanel: View {
                     ForEach($workspace.options.avatarRules) { $rule in
                         HStack(spacing: 10) {
                             grip(rule.id)
-                            select("条件", ["队伍中角色"], "队伍中角色", 100) { _ in }
+                            select("条件", ["队伍中角色"], "队伍中角色", 145) { _ in }
                             select("匹配", ["包含"], "包含", 80) { _ in }
                             MultipleNames(value: $rule.names, choices: CombatStrategyLibrary.routeAvatarNames, theme: theme)
                             Text("则角色执行").foregroundStyle(theme.tertiary)
@@ -133,11 +133,12 @@ private struct MultipleNames: View {
             open.toggle()
         } label: {
             HStack {
-                Text(value.isEmpty ? "请选择" : value).lineLimit(1).truncationMode(.tail)
+            Text(value.isEmpty ? "请选择" : value)
+                .lineLimit(1).minimumScaleFactor(0.72).truncationMode(.tail)
                 Spacer()
                 FluentIcon(symbol: "ChevronDown24", size: 11)
             }
-        }.frame(width: 300)
+        }.frame(width: 300).help(value.isEmpty ? "请选择" : value)
         .popover(isPresented: $open) {
             VStack {
                 TextField("搜索", text: $search).modifier(FluentFieldStyle())

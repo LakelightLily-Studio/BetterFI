@@ -301,7 +301,7 @@ final class AutoFightTask {
         return hud
     }
 
-    private static func knownAvatar(_ name: String?) -> CombatStrategyLibrary.Avatar? {
+    private nonisolated static func knownAvatar(_ name: String?) -> CombatStrategyLibrary.Avatar? {
         guard let name, let avatar = CombatStrategyLibrary.avatar(named: name), avatar.nameEn != "Unknown" else { return nil }
         return avatar
     }
@@ -851,7 +851,7 @@ final class AutoFightTask {
             let snapshot = ConditionalCombatStrategy.Evaluation.Snapshot(
                 time: seconds(now - start), sinceCheck: seconds(now - lastCheck),
                 active: selectedSlot.flatMap(name(at:)), party: party.sorted(),
-                burstReady: skills.burstReady.compactMap(name(at:)), skillCooldown: cooldown,
+                burstReady: skills.burstReady.compactMap { name(at: $0) }, skillCooldown: cooldown,
                 lowHealth: skills.lowHealth)
             let id = try await worker.chooseCombatAction(.init(actionNames: actionNames, choices: choices,
                                                                state: snapshot, lastAction: completed))

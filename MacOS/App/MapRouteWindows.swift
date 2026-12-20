@@ -22,6 +22,27 @@ final class MapRouteWindows: NSObject, NSWindowDelegate {
     private var windows: [Page: NSWindow] = [:]
     weak var session: WindowsUISession?
 
+    /// 编辑器可能仍在载入，完成后按点击顺序交付，关闭时丢弃旧请求。
+    private var pendingRoutes: [(String, String)] = []
+    var openInEditor: ((String, String) -> Void)? {
+        didSet {
+            if let openInEditor {
+                for (json, path) in pendingRoutes { openInEditor(json, path) }
+            }
+            pendingRoutes.removeAll()
+        }
+    }
+
+    /// 传递规范化 JSON 和库内相对路径，保留网页编辑器的保存目录。
+    func edit(_ route: MapRoute, in session: WindowsUISession) throws {
+        guard !route.libraryPath.isEmpty else { throw MapRouteError("请先将路线导入任务目录") }
+        let json = String(decoding: try route.encoded(), as: UTF8.self)
+        let path = route.libraryPath.joined(separator: "/")
+        show(.editor, in: session)
+        if let openInEditor { openInEditor(json, path) }
+        else { pendingRoutes.append((json, path)) }
+    }
+
     func show(_ page: Page, in session: WindowsUISession) {
         self.session = session
         if let existing = windows[page] {
@@ -66,6 +87,7 @@ final class MapRouteWindows: NSObject, NSWindowDelegate {
         if page == .settings {
             do { try session?.model.maps.saveOptions() } catch { session?.model.showMapError(error) }
         }
+        if page == .editor { openInEditor = nil }
         if page == .editor, session?.model.maps.isRecording == true { session?.model.stopRouteRecording() }
         if page == .editor || page == .library { session?.refreshRoutes() }
     }

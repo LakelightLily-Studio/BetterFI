@@ -528,8 +528,7 @@ final class WindowsUISession {
     func openRoute(_ file: URL) {
         guard model.soloTaskStartBlockReason == nil else { return }
         do {
-            try model.maps.open(file)
-            routeWindows.show(.editor, in: self)
+            try routeWindows.edit(MapRouteLibrary.read(file), in: self)
         } catch { model.showMapError(error) }
     }
 

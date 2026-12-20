@@ -64,6 +64,22 @@ struct RouteWebPage: NSViewRepresentable {
         })();
         """
 
+        /// 等页面脚本安装后再导入，参数通过 WebKit 传递，文件内容不拼入脚本。
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard parent.editor, webView.window != nil, webView.url?.path == document?.path else { return }
+            parent.session.routeWindows.openInEditor = { [weak webView] json, path in
+                guard let webView else { return }
+                webView.callAsyncJavaScript("await window.betterFIOpen(JSON.parse(json), path);",
+                    arguments: ["json": json, "path": path], in: nil, in: .page) { [weak webView] result in
+                    if case .failure(let error) = result, let window = webView?.window {
+                        let alert = NSAlert(error: error)
+                        alert.messageText = "无法打开路线「\(path)」"
+                        alert.beginSheetModal(for: window)
+                    }
+                }
+            }
+        }
+
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
             guard let url = action.request.url else { decisionHandler(.cancel); return }
@@ -142,7 +158,7 @@ struct RouteWebPage: NSViewRepresentable {
                 }
                 return String(decoding: try JSONSerialization.data(withJSONObject: rows), as: UTF8.self)
             case "ReadFile" where file.pathExtension.lowercased() == "json":
-                return try String(contentsOf: file, encoding: .utf8)
+                return String(decoding: try MapRouteLibrary.read(file).encoded(), as: UTF8.self)
             case "WriteFile" where file.pathExtension.lowercased() == "json":
                 guard let content = args.dropFirst().first as? String else { throw MapRouteError("缺少路线内容") }
                 try MapRouteLibrary.save(MapRoute(data: Data(content.utf8)), to: file)

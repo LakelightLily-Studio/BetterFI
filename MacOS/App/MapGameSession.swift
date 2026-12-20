@@ -417,11 +417,15 @@ final class MapGameSession {
         event.post(tap: .cghidEventTap)
     }
 
-    /// 确认识别帧所属的原神窗口仍有效，再依据该帧执行战斗输入。
+    /// 两种方案都检查取消、前台和原窗口归属。只有识图输入依赖截图时的窗口位置。
     func checkCombatInput() throws {
         try checkForeground()
-        let bounds = try windowBounds()
-        guard lastWindowBounds == bounds else { throw WindowMoved() }
+        try Self.validateCombatWindow(try windowBounds(), captured: lastWindowBounds, native: nativeAvatars)
+    }
+
+    /// 原生动作由游戏进程执行，台前调度缩放和窗口平移不影响动作坐标。
+    static func validateCombatWindow(_ current: CGRect, captured: CGRect?, native: Bool) throws {
+        guard native || captured == current else { throw WindowMoved() }
     }
 
     /// 路线按键和相对鼠标输入只需要同一目标窗口和可复用的画面尺寸。

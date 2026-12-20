@@ -133,6 +133,15 @@ enum FaritoneIPCChecks {
             fatalError("取消没有停止按键")
         } catch is CancellationError { precondition(count == 1) }
 
+        let originalBounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        try MapGameSession.validateCombatWindow(originalBounds, captured: originalBounds, native: false)
+        for changed in [originalBounds.offsetBy(dx: 40, dy: 20), originalBounds.insetBy(dx: 300, dy: 200)] {
+            try MapGameSession.validateCombatWindow(changed, captured: originalBounds, native: true)
+            do {
+                try MapGameSession.validateCombatWindow(changed, captured: originalBounds, native: false)
+                fatalError("识图战斗不能复用移动或缩放之前的截图")
+            } catch is MapGameSession.WindowMoved {}
+        }
         let game = MapGameSession(app: .current, nativeWindow: 0)
         do {
             _ = try await game.capture()

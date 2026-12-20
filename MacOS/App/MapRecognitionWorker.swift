@@ -92,7 +92,7 @@ actor MapRecognitionWorker {
     private func request<Result: Decodable & Sendable>(_ type: Result.Type, command: Command, payload: Data) async throws -> Result {
         do {
             try Task.checkCancellation()
-            try requireVisualScheme()
+            if command != .comboProfiles && command != .combatCondition { try requireVisualScheme() }
             try start()
             guard let input, let output else { throw MapRouteError("地图识别进程未启动。") }
             guard payload.count <= 16_000_000 else { throw MapRouteError("识别进程请求过大。") }
@@ -129,7 +129,7 @@ actor MapRecognitionWorker {
                 else if count == 0 { throw MapRouteError("地图识别进程已退出。请检查地图资源和运行库。") }
                 else if errno != EAGAIN && errno != EINTR { throw MapRouteError("读取地图识别结果失败。") }
                 else { try await Task.sleep(for: .milliseconds(4)) }
-                let responseLimit = command == .comboProfiles ? 16_384 : 4096
+                let responseLimit = command == .comboProfiles ? 262_144 : 4096
                 guard response.count <= responseLimit else { throw MapRouteError("地图识别结果格式异常。") }
             }
             return try JSONDecoder().decode(type, from: response)
@@ -227,6 +227,10 @@ actor MapRecognitionWorker {
         worker.executableURL = recognition.appending(path: "BetterFI.Mac.Recognition")
         worker.arguments = ["--map-stream", recognition.appending(path: "MapAssets").path,
                             resources.appending(path: "Teleport").path, scene.rawValue, method]
+        if scheme == .faritone {
+            worker.executableURL = resources.appending(path: "CombatLogic/BetterFI.CombatLogic")
+            worker.arguments = []
+        }
         let request = Pipe()
         let response = Pipe()
         worker.standardInput = request

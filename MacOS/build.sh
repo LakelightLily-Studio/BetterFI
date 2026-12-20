@@ -72,6 +72,12 @@ cp -X "$icon_build/Assets.car" "$contents/Resources/Assets.car"
     "-p:BetterGIModelAssetsVersion=$model_assets_version" \
     --output "$contents/Resources/Recognition"
 
+# 无图策略计算进程独立发布，不链接视觉依赖。
+"$dotnet_path" publish "$project_dir/CombatLogic/BetterFI.CombatLogic.csproj" \
+    --configuration Release --runtime osx-arm64 --self-contained true --nologo \
+    --output "$contents/Resources/CombatLogic"
+"$contents/Resources/CombatLogic/BetterFI.CombatLogic" --self-test
+
 for key in F E G L; do
     cp "$repo_dir/BetterGenshinImpact/GameTask/AutoPick/Assets/1920x1080/$key.png" "$contents/Resources/$key.png"
 done

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);MACOS_RECOGNITION</DefineConstants>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Recognition/CombatConditionSession.cs" />
+    <Compile Include="../Recognition/CombatComboCatalog.cs" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoFight/Script/CombatConditionProgram.cs" Link="Shared/CombatConditionProgram.cs" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoCombo/ComboBuild/AvatarProfiles.cs" Link="Shared/AvatarProfiles.cs" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoCombo/ComboBuild/FishRelief/FishReliefEnvelope.cs" Link="Shared/FishReliefEnvelope.cs" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoCombo/ComboBuild/FishRelief/FishReliefGateway.cs" Link="Shared/FishReliefGateway.cs" />
+  </ItemGroup>
+</Project>

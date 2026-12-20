@@ -2090,7 +2090,10 @@ final class GameProbeModel {
 
     private func prepareMapGame(_ app: NSRunningApplication) async throws -> MapGameSession {
         let windowID = captureConnection?.window.id
-        if gameControlScheme != .faritone {
+        if gameControlScheme == .faritone {
+            // 独立战斗、建树和脚本可以直接启动，不顺带开启实时触发器。
+            if let warning = faritoneRelay.start() { throw MapRouteError(warning) }
+        } else {
             try requireScreenAccess()
             try requireInputAccess()
         }

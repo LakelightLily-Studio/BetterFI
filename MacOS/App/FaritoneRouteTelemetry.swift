@@ -328,9 +328,9 @@ actor FaritoneRouteTelemetry {
         do {
             let deadline = ContinuousClock.now + .seconds(3)
             var supported = try await negotiate(expectedPID: expectedPID, until: deadline)
-            // 从实时拾取切换到钓鱼时，插件可能还没处理完上一连接的释放。
+            // 从实时拾取切换到钓鱼或战斗时，插件可能还没处理完上一连接的释放。
             // 只重试握手，执行交互后绝不重发。
-            let inputs = methods.intersection(["gathering.execute", "gathering.fishing_press"])
+            let inputs = methods.intersection(["gathering.execute", "gathering.fishing_press", "combat.action"])
             while supported.isSuperset(of: methods), inputs.contains(where: { capabilities[$0]?.reason == "E_BUSY" }),
                   .now + .milliseconds(300) < deadline {
                 close()
@@ -1746,30 +1746,41 @@ actor FaritoneRouteTelemetry {
         withUnsafeMutableBytes(of: &address.sun_path) { destination in
             path.withUnsafeBytes { destination.copyBytes(from: $0) }
         }
-        descriptor = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard descriptor >= 0, fcntl(descriptor, F_SETFL, O_NONBLOCK) == 0 else {
-            throw Failure(message: "无法创建 Faritone 本机连接。")
-        }
-        var suppressSignal: Int32 = 1
-        guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &suppressSignal, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
-            throw Failure(message: "无法设置 Faritone 套接字。")
-        }
-        let connected = withUnsafePointer(to: &address) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        // 中继冷启动或游戏重启时套接字可能暂未监听。仅在发送 hello 前重试。
+        while true {
+            try Task.checkCancellation()
+            descriptor = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            guard descriptor >= 0, fcntl(descriptor, F_SETFL, O_NONBLOCK) == 0 else {
+                throw Failure(message: "无法创建 Faritone 本机连接。")
             }
-        }
-        if connected != 0 {
-            guard errno == EINPROGRESS else {
-                throw Failure(message: "无法连接 Faritone。请确认插件与本机中继正在运行。")
+            var suppressSignal: Int32 = 1
+            guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &suppressSignal, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+                throw Failure(message: "无法设置 Faritone 套接字。")
             }
-            var pending = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
-            while Darwin.poll(&pending, 1, 0) == 0 { try await delay(until: deadline) }
-            var error: Int32 = 0
-            var size = socklen_t(MemoryLayout<Int32>.size)
-            guard getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &error, &size) == 0, error == 0 else {
-                throw Failure(message: "无法连接 Faritone。请确认插件与本机中继正在运行。")
+            let connected = withUnsafePointer(to: &address) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
             }
+            if connected != 0 {
+                let code = errno
+                if (code == ENOENT || code == ECONNREFUSED), .now + .milliseconds(100) < deadline {
+                    closeSocket()
+                    try await Task.sleep(for: .milliseconds(100))
+                    continue
+                }
+                guard code == EINPROGRESS else {
+                    throw Failure(message: "无法连接 Faritone。请确认插件与本机中继正在运行。")
+                }
+                var pending = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
+                while Darwin.poll(&pending, 1, 0) == 0 { try await delay(until: deadline) }
+                var error: Int32 = 0
+                var size = socklen_t(MemoryLayout<Int32>.size)
+                guard getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &error, &size) == 0, error == 0 else {
+                    throw Failure(message: "无法连接 Faritone。请确认插件与本机中继正在运行。")
+                }
+            }
+            break
         }
         var uid: uid_t = 0
         var gid: gid_t = 0

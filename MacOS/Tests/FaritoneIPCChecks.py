@@ -9,14 +9,29 @@ import uuid
 from pathlib import Path
 
 
-def run_mock(executable, scenario, features, script):
+def run_mock(executable, scenario, features, script, *, cold_start=False):
     with tempfile.TemporaryDirectory(prefix='bfi-ipc-', dir='/tmp') as directory, socket.socket(socket.AF_UNIX) as server:
         address = directory + '/control.sock'
-        server.bind(address)
-        server.listen(1)
+        if not cold_start:
+            server.bind(address)
+            server.listen(1)
         server.settimeout(5)
         with subprocess.Popen([executable, scenario, address, str(os.getpid())]) as client:
             try:
+                if cold_start:
+                    # 客户端先启动，中继延迟监听，首次握手时实时拾取尚未释放输入。
+                    time.sleep(0.4)
+                    server.bind(address)
+                    server.listen(1)
+                    busy, _ = server.accept()
+                    with busy, busy.makefile('rb') as stream:
+                        hello = json.loads(stream.readline())
+                        assert hello['method'] == 'hello'
+                        caps = [dict(name=name, supported=True, available=name != 'combat.action',
+                                     reason='E_BUSY' if name == 'combat.action' else None) for name in features]
+                        result = dict(hello['params'], pid=os.getpid(), capabilities=caps)
+                        busy.sendall((json.dumps(dict(id=hello['id'], result=result)) + '\n').encode())
+                        assert stream.readline() == b''
                 connection, _ = server.accept()
                 connection.settimeout(5)
                 with connection, connection.makefile('rb') as reader:
@@ -451,6 +466,7 @@ if __name__ == '__main__':
                  dict(version=1, confirm='input', submitted=True, key_up=True, baseline_seq=42, submitted_ms=101))
         exchange('combat.state', dict(version=1), dict(observed, expires_ms=100))
     run_mock(args.executable, 'native-combat', {'combat.state': True, 'combat.action': True}, native_combat)
+    run_mock(args.executable, 'native-combat', {'combat.state': True, 'combat.action': True}, native_combat, cold_start=True)
     def guide(exchange):
         for keys in ('ZAQ', 'Q', ''):
             exchange('instrument.guide', dict(keys=keys), dict(submitted=True, keys=keys))

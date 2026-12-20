@@ -54,7 +54,7 @@ final class MapRouteWindows: NSObject, NSWindowDelegate {
         let bounds = screen?.visibleFrame ?? CGRect(origin: .zero, size: page.size)
         let maximized = page == .editor || (page == .library && (bounds.width <= 1600 || bounds.height <= 900))
         let rect = maximized ? bounds : CGRect(origin: .zero, size: page.size).intersection(CGRect(origin: .zero, size: bounds.size))
-        let window = NSWindow(contentRect: rect, styleMask: [.titled, .closable, .miniaturizable, .resizable],
+        let window = NSWindow(contentRect: rect, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         window.title = page.rawValue
         window.isReleasedWhenClosed = false
@@ -97,6 +97,7 @@ private struct MapWindowContent: View {
     let page: MapRouteWindows.Page
     let session: WindowsUISession
     let close: () -> Void
+    @State private var bridge = FluentWindowBridge()
     @StateObject private var popup = FluentPopupCenter()
     @Environment(\.colorScheme) private var scheme
     @AppStorage("MapPathing.RecordMapName") private var scene = MapRouteScene.teyvat.rawValue
@@ -104,6 +105,7 @@ private struct MapWindowContent: View {
     var body: some View {
         let theme = FluentTheme(dark: scheme == .dark)
         VStack(spacing: 0) {
+            FluentTitleBar(source: nil, bridge: bridge, displayTitle: page.rawValue)
             Group {
                 switch page {
                 case .tools:
@@ -127,6 +129,7 @@ private struct MapWindowContent: View {
         .font(fluentFont()).foregroundStyle(theme.text)
         .buttonStyle(FluentButtonStyle()).toggleStyle(FluentToggleStyle())
         .background { FluentWindowMaterial() }
+        .ignoresSafeArea(.container, edges: .top)
         .background { FluentPopupRootProbe(center: popup).allowsHitTesting(false) }
         .overlay(alignment: .topLeading) { FluentPopupHost(center: popup) }
         .onExitCommand { if popup.presentation != nil { popup.close() } else { close() } }

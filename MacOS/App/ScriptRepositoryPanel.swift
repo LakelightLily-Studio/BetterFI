@@ -69,7 +69,7 @@ struct ScriptRepositoryPanel: View {
                     Button { chooseArchive() } label: { Label("选择zip文件导入", systemImage: "doc.zipper") }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(12)
+            .frame(maxWidth: .infinity, alignment: .topLeading).padding(12)
             .background { FluentCardBackground(theme: theme).clipShape(.rect(cornerRadius: 8)) }
             .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(theme.stroke) }
             if !feedback.isEmpty { Text(feedback).font(fluentFont(12)).lineLimit(2).help(feedback).foregroundStyle(theme.secondary) }

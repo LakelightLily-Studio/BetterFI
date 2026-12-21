@@ -10,7 +10,7 @@ final class MapRouteWindows: NSObject, NSWindowDelegate {
         var size: CGSize {
             switch self {
             case .settings: .init(width: 1120, height: 500)
-            case .repository: .init(width: 410, height: 420)
+            case .repository: .init(width: 410, height: 374)
             case .tools: .init(width: 320, height: 260)
             case .viewer: .init(width: 512, height: 512)
             case .editor: .init(width: 1366, height: 768)
@@ -61,16 +61,18 @@ final class MapRouteWindows: NSObject, NSWindowDelegate {
         window.delegate = self
         window.isRestorable = false
         window.minSize = switch page {
-        case .repository: NSSize(width: 400, height: 370)
+        case .repository: NSSize(width: 400, height: 50)
         case .tools: page.size
         case .settings: NSSize(width: 1000, height: 420)
         case .viewer: NSSize(width: 300, height: 300)
         default: NSSize(width: 640, height: 380)
         }
         if page == .viewer { window.level = .floating }
-        // 保留 AppKit 标题栏和系统按钮，网页及下拉层只占用内容区。
+        // 提前绑定自绘标题栏，让首次布局也能调整所属窗口。
+        let bridge = FluentWindowBridge()
+        bridge.attach(window)
         window.collectionBehavior.insert(.fullScreenPrimary)
-        let host = NSHostingView(rootView: MapWindowContent(page: page, session: session, close: { [weak window] in window?.performClose(nil) }))
+        let host = NSHostingView(rootView: MapWindowContent(page: page, session: session, bridge: bridge))
         host.sizingOptions = []
         window.contentView = host
         windows[page] = window
@@ -97,8 +99,8 @@ final class MapRouteWindows: NSObject, NSWindowDelegate {
 private struct MapWindowContent: View {
     let page: MapRouteWindows.Page
     let session: WindowsUISession
-    let close: () -> Void
-    @State private var bridge = FluentWindowBridge()
+    let bridge: FluentWindowBridge
+    @State private var repositoryHeight: CGFloat = 0
     @StateObject private var popup = FluentPopupCenter()
     @Environment(\.colorScheme) private var scheme
     @AppStorage("MapPathing.RecordMapName") private var scene = MapRouteScene.teyvat.rawValue
@@ -121,19 +123,41 @@ private struct MapWindowContent: View {
                         Button("录制编辑器") { session.routeWindows.show(.editor, in: session) }
                     }.padding(17)
                 case .settings: PathingSettingsPanel(workspace: session.model.maps, theme: theme, popup: popup, scheme: session.model.gameControlScheme)
-                case .repository: ScriptRepositoryPanel(session: session, theme: theme, popup: popup, close: close)
+                case .repository: ScriptRepositoryPanel(session: session, theme: theme, popup: popup, close: bridge.close)
                 case .viewer: MapLiveViewer(model: session.model, scene: MapRouteScene(rawValue: scene) ?? .teyvat)
                 case .editor, .library: RouteWebPage(session: session, editor: page == .editor, scene: $scene)
                 }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }.frame(maxWidth: .infinity, maxHeight: page == .repository ? nil : .infinity, alignment: .topLeading)
         }
+        // 对应原版 SizeToContent=Height，测量标题栏、页签、反馈及底部按钮的总高度。
+        .fixedSize(horizontal: false, vertical: page == .repository)
+        .onGeometryChange(for: CGFloat.self) { geometry in
+            page == .repository ? ceil(geometry.size.height) : 0
+        } action: { height in
+            repositoryHeight = height
+            fitRepository(height)
+        }
+        .onChange(of: bridge.isZoomed) { if !bridge.isZoomed { fitRepository(repositoryHeight) } }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .font(fluentFont()).foregroundStyle(theme.text)
         .buttonStyle(FluentButtonStyle()).toggleStyle(FluentToggleStyle())
         .background { FluentWindowMaterial() }
         .ignoresSafeArea(.container, edges: .top)
         .background { FluentPopupRootProbe(center: popup).allowsHitTesting(false) }
         .overlay(alignment: .topLeading) { FluentPopupHost(center: popup) }
-        .onExitCommand { if popup.presentation != nil { popup.close() } else { close() } }
+        .onExitCommand { if popup.presentation != nil { popup.close() } else { bridge.close() } }
+    }
+
+    /// 保持窗口顶边稳定，切换页签时不移动标题栏，也不打断手动最大化。
+    private func fitRepository(_ height: CGFloat) {
+        guard page == .repository, height > 0, !bridge.isZoomed,
+              let window = bridge.window, !window.styleMask.contains(.fullScreen) else { return }
+        var frame = window.frame
+        guard abs(frame.height - height) >= 1 else { return }
+        frame.origin.y = frame.maxY - height
+        frame.size.height = height
+        if let screen = window.screen { frame.origin.y = max(frame.minY, screen.visibleFrame.minY) }
+        window.setFrame(frame, display: true)
     }
 }
 

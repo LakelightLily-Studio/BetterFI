@@ -9,6 +9,8 @@ struct FluentComboBox: View {
     var emptyText = "暂无选项"
     let style: FluentButtonStyle
     var popupCenter: FluentPopupCenter = .shared
+    /// 小窗口的短列表可用独立浮层跨过窗口边界，仍复用 Fluent 菜单。
+    var usesPopover = false
     let select: (String) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -19,6 +21,17 @@ struct FluentComboBox: View {
     private var theme: FluentTheme { FluentTheme(dark: colorScheme == .dark) }
 
     var body: some View {
+        if usesPopover {
+            control.popover(isPresented: $open, arrowEdge: .bottom) {
+                menu.frame(width: max(260, source.frame?.width ?? 0))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            control
+        }
+    }
+
+    private var control: some View {
         Button(action: toggle) {
             HStack(spacing: 0) {
                 Text(selection.isEmpty ? placeholder : selection)
@@ -43,7 +56,7 @@ struct FluentComboBox: View {
             FluentPopupSourceProbe(source: source)
         }
         .onDisappear {
-            if open { popupCenter.close() }
+            if open && !usesPopover { popupCenter.close() }
         }
     }
 
@@ -60,7 +73,7 @@ struct FluentComboBox: View {
                 ForEach(options, id: \.self) { option in
                     Button {
                         select(option)
-                        popupCenter.close()
+                        if usesPopover { open = false } else { popupCenter.close() }
                     } label: {
                         HStack(spacing: 8) {
                             if option == selection {
@@ -75,7 +88,7 @@ struct FluentComboBox: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
-                        .frame(height: 33)
+                        .frame(minHeight: 33)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(FluentButtonStyle(appearance: .navigation))
@@ -97,6 +110,10 @@ struct FluentComboBox: View {
     }
 
     private func toggle() {
+        if usesPopover {
+            open.toggle()
+            return
+        }
         if open {
             popupCenter.close()
             return

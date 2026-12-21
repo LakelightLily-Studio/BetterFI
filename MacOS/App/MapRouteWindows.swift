@@ -116,7 +116,7 @@ private struct MapWindowContent: View {
                         Text("(下方地图选择会影响路径录制所在的独立地图)").lineLimit(1).minimumScaleFactor(0.83)
                         Text("请选择地图：")
                         FluentComboBox(title: "地图", options: MapRouteScene.allCases.map(\.title),
-                            selection: MapRouteScene(rawValue: scene)?.title ?? "", style: FluentButtonStyle(), popupCenter: popup) { title in
+                            selection: MapRouteScene(rawValue: scene)?.title ?? "", style: FluentButtonStyle(), usesPopover: true) { title in
                             if let match = MapRouteScene.allCases.first(where: { $0.title == title }) { scene = match.rawValue }
                         }
                         Button("查看实时追踪地图") { session.routeWindows.show(.viewer, in: session) }
